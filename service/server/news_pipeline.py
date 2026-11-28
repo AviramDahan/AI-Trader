@@ -1483,7 +1483,7 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     if os.getenv("STOCK_SCANNER_GENERAL_NEWS_ENABLED", "true").lower() != "true":
         return False
     from news_public_importance import enabled as strict_public_quality, row_publication_check
-    if not row_publication_check(row)[0]:return False
+    if not row_publication_check(row, event_type='market_news')[0]:return False
     title = str(result.get("title_he") or "").strip()
     age = (current - _parse_time(row["published_at"])).total_seconds()
     if (row.get("scope") != "market" or _loads(row.get("verified_tickers_json"), []) or
@@ -1887,7 +1887,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                     publication_outcome(cur,row,result,True,stamp)
                 else:
                     from news_public_importance import row_publication_check
-                    audit(cur,row,result,reason=row_publication_check(row)[1] or 'translation_not_queued',at=stamp)
+                    audit(cur,row,result,reason=row_publication_check(row, event_type='market_news')[1] or 'translation_not_queued',at=stamp)
             continue
         sentiment = result.get("sentiment") if result.get("sentiment") in {"positive", "negative", "mixed", "neutral", "unclear"} else "unclear"
         materiality = result.get("materiality") if result.get("materiality") in {"low", "medium", "high"} else "low"

@@ -82,3 +82,40 @@ def test_vetted_source_excerpt_preserves_new_terms():
 
 def test_company_investment_retained_when_first_clause_is_commentary():
     assert classify("Coherent is the real winner of the rally. Nvidia paid $2 billion for its stock")[0] is None
+
+@pytest.mark.parametrize('title', [
+    'Nvidia Stocks Slip 1.66% as S&P Weighs Downgrade Over Key-Man Risk',
+    'Nvidia Stock Wavers On Headline Risks From Huang Testimony, Asia Sales',
+    'Nvidia, Anthropic end sharply lower as AI selloff resumes',
+    'Nvidia signs a supply contract',
+])
+def test_watchlist_requires_more_than_a_move_or_an_unquantified_announcement(title):
+    assert classify(title)[0]
+
+
+@pytest.mark.parametrize('title', [
+    'Dell Faces AI Server Shipment Halt as Nvidia Tightens Asia Restrictions',
+    'Nvidia, CoreWeave Face New U.S. Restrictions on China AI Chip Access',
+    'Nvidia signs a multiyear cloud services contract',
+    'Nvidia cuts FY2027 revenue forecast to $30 billion',
+])
+def test_watchlist_keeps_material_company_developments(title):
+    assert classify(title)[0] is None
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
+    ('Brent Crude futures settle at $95.44/bbl, down $1.13, 1.17%.', False),
+    ('International Court of Justice rules Myanmar committed genocide against the Rohingya people', False),
+    ('US NY Fed GDP Nowcast Q4: 2.99% (prev 2.85%)', False),
+    ('US CPI forecast 2.9% for next month', False),
+    ('Federal Reserve announces schedule for interest rate discussion', False),
+    ('BoC governor says inflation may not be as high as 3.5%', False),
+    ('US CPI Actual 2.9% (forecast 2.8%, previous 2.7%)', True),
+    ('ECB cuts interest rates by 25 basis points', True),
+    ('U.S. imposes new tariffs on imported steel', True),
+    ('The Strait of Hormuz closes to commercial shipping', True),
+])
+def test_general_topic_requires_a_broad_confirmed_development(title, allowed):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '') is allowed

@@ -192,3 +192,35 @@ def test_canonical_scored_public_floor_does_not_lower_custom_threshold(monkeypat
     assert route(event,result,[],[],['TEST'],Policy())[0]==[]
     assert route(event,dict(result,relevance=.85),[],[],['TEST'],Policy(stock_relevance=.90))[0]==[]
     assert route(event,dict(result,relevance=.85),[],[],['TEST'],Policy())[0]==[('important_stock_news',['TEST'])]
+
+def test_news_only_actual_market_release_reaches_outbox(isolated_pipeline, monkeypatch):
+    import news_pipeline
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'true')
+    case = isolated_pipeline
+    rejected = {**case.item(), 'title': 'Brent Crude futures settle at $95.44/bbl, down 1.17%'}
+    accepted = {**case.item(), 'title': 'US CPI Actual 2.9% (forecast 2.8%, previous 2.7%)',
+                'url': 'https://example.test/us-cpi'}
+    news_pipeline.ingest_items([rejected, accepted], case.clock)
+
+    def translated(rows):
+        return [dict(id=r['id'], title_he='עדכון שוק', summary_he='פרטי העדכון',
+                     _public_translation_only=True, duplicate_of=0) for r in rows]
+
+    result = news_pipeline.analyze_news_jobs(analyzer=translated, at=case.clock)
+    assert result['alerts'] == 1
+    sent = case.rows("""SELECT n.title FROM scanner_telegram_outbox o JOIN scanner_news n
+                         ON o.dedupe_key LIKE 'market-news:' || n.id || ':%'
+                         WHERE o.event_type='market_news'""")
+    assert [r['title'] for r in sent] == [accepted['title']]
+
+
+def test_general_stock_fallback_rechecks_source_materiality(isolated, monkeypatch):
+    from news_public_importance import outbox_publication_check
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
+    row = legacy(isolated, title='TEST stock slips as oil falls 5%', version='a'*20)
+    assert outbox_publication_check(row) == (True, None)
+    assert outbox_publication_check(row, general_stock=True) == (
+        False, 'public_quality_general_stock_fact_missing')
