@@ -76,10 +76,25 @@ def source_importance(title, excerpt=''):
     return False,'public_quality_importance_not_established'
 
 
-def row_publication_check(row):
+def row_publication_check(row, *, event_type=None):
     if not enabled():return True,None
     from news_quality import source_facts
     facts=source_facts(row)
+    if event_type == 'market_news':
+        from operation_mode import news_only
+        if news_only():
+            from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
+            from news_topic_materiality import market_has_material_fact
+            from telegram_topics import thread_id_for_event
+
+            title, excerpt = facts['title'], facts['source_excerpt']
+            if (analyst_enabled() and thread_id_for_event('analyst_update')
+                    and is_analyst_update(title, excerpt)):
+                return source_importance(title, excerpt)
+            from news_official_macro import bulletin
+            if bulletin(row, excerpt) or market_has_material_fact(title, excerpt):
+                return True, None
+            return False, 'public_quality_market_fact_missing'
     return source_importance(facts['title'],facts['source_excerpt'])
 
 
@@ -89,7 +104,7 @@ def event_publication_check(event):
     return source_importance(event.get('title'),event.get('source_excerpt',''))
 
 
-def outbox_publication_check(row):
+def outbox_publication_check(row, *, general_stock=False):
     """Recheck retained pending public messages; never replay/rewrite sent keys."""
     if not enabled() or row.get('event_type') not in ('stock_news','market_news'):return True,None
     from database import get_db_connection
@@ -133,5 +148,23 @@ def outbox_publication_check(row):
                 if (type(relevance) not in (int,float) or not math.isfinite(relevance)
                         or not minimum<=relevance<=1 or record.get('materiality') not in ('medium','high')):
                     return False,'public_quality_below_public_threshold'
-            return row_publication_check(record)
+            if general_stock and row['event_type']=='stock_news':
+                from operation_mode import news_only
+                if news_only():
+                    from news_pipeline import _company_for_ticker, _notification_subject
+                    from news_watchlist_editorial import decision
+
+                    for ticker in selected:
+                        company = _company_for_ticker(c.cursor(), ticker)
+                        if (_notification_subject(record, ticker, company, watchlist=True)
+                                and not decision(record, ticker, company)[0]):
+                            break
+                    else:
+                        return False, 'public_quality_general_stock_fact_missing'
+            if row['event_type']=='market_news':
+                from operation_mode import news_only
+                from news_topic_materiality import proposed_status_preserved
+                if news_only() and not proposed_status_preserved(record.get('title'), record.get('title_he')):
+                    return False, 'public_quality_proposal_status_missing'
+            return row_publication_check(record, event_type=row['event_type'])
     except (ValueError,TypeError,KeyError):return False,'public_quality_source_version_unverified'

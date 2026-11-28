@@ -209,7 +209,8 @@ def decision(row, ticker, company):
             material = None
         elif excerpt:
             material = replace(material, values=material.values | _value_set(excerpt))
-    consequence = bool(has_material_event or _direct_consequence(title, subject))
+    direct_consequence = _direct_consequence(title, subject)
+    consequence = has_material_event or direct_consequence
     comparison = re.search(r'\b(?:trades? like|compared (?:with|to)|unlike)\b', title, re.I)
     if tail and (PRICE_MOVE.search(lead) or comparison) and not subject(lead) and not consequence:
         return 'watchlist_incidental_subject', None
@@ -222,6 +223,11 @@ def decision(row, ticker, company):
         return 'watchlist_incidental_subject', None
     if not leadership and PRICE_ONLY.search(lead) and not (separate_fact or consequence or source_importance(title)[0]):
         return 'watchlist_price_only', None
+    from news_topic_materiality import watchlist_has_material_fact
+
+    if not watchlist_has_material_fact(title, subject=subject, named_event=has_material_event or bool(leadership),
+                                      direct_consequence=direct_consequence):
+        return 'watchlist_material_fact_missing', None
     return None, material or (MaterialEvent(leadership, frozenset()) if leadership else None)
 
 def already_covered(conn, issuer_tickers, key, row, now, *, company, delivery_id=None):

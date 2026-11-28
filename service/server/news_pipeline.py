@@ -353,6 +353,53 @@ def _fetch_federal_reserve(state: dict[str, Any], at: datetime) -> dict[str, Any
             "coverage": "All Federal Reserve Board press releases; shared official RSS metadata, not full articles"}
 
 
+def _fetch_bea(state: dict[str, Any], at: datetime) -> dict[str, Any]:
+    from news_official_macro import bulletin, pce_evidence, release_kind
+    from operation_mode import news_only
+
+    if not news_only():
+        return {"items": [], "status": "disabled", "coverage": "Official news-only macro releases"}
+    user_agent = OFFICIAL_USER_AGENT
+    content, meta = _request("https://apps.bea.gov/rss/rss.xml", state, user_agent)
+    output, errors = [], []
+    oldest = at - timedelta(hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24))
+    if content is not None:
+        for item in _rss_items(content, "bea", "U.S. Bureau of Economic Analysis", "market"):
+            if not oldest <= _parse_time(item["published_at"]) <= at:
+                continue
+            kind = release_kind(item["url"])
+            if kind == "pce":
+                try:
+                    # One fixed-host release request, with no fetch of arbitrary
+                    # links discovered inside the page.
+                    with requests.Session() as session:
+                        session.trust_env = False
+                        with session.get(item["url"], headers={"User-Agent": user_agent},
+                                         allow_redirects=False, stream=True, timeout=(5, 10)) as response:
+                            if response.status_code != 200:
+                                raise ValueError("bea_release_http_status")
+                            data = bytearray()
+                            for chunk in response.iter_content(16384):
+                                data.extend(chunk)
+                                if len(data) > 512 * 1024:
+                                    raise ValueError("bea_release_too_large")
+                    item["source_excerpt"] = pce_evidence(item["url"], _strip_markup(data.decode("utf-8")))
+                    if not item["source_excerpt"]:
+                        raise ValueError("bea_pce_evidence_missing")
+                except (ValueError, OSError, requests.RequestException) as exc:
+                    errors.append("bea_release:" + type(exc).__name__)
+                    continue
+            if kind and bulletin(item, item["source_excerpt"]):
+                output.append(item)
+    if errors:
+        # Retry the original RSS entry if its independently loaded evidence was
+        # unavailable. Already delivered release URLs retain their existing keys.
+        meta = {**meta, "etag": "", "last_modified": ""}
+    return {"items": output, **meta, "errors": errors,
+            "status": "degraded" if errors else "not_modified" if content is None else "ok",
+            "coverage": "Official BEA GDP and PCE price-index releases"}
+
+
 def _fetch_bls(state: dict[str, Any], at: datetime) -> dict[str, Any]:
     user_agent = feed_settings()["sec_user_agent"] or "AI-Trader paper scanner (https://github.com/AviramDahan/AI-Trader)"
     feeds = (
@@ -791,6 +838,7 @@ PROVIDERS: dict[str, Callable[[dict[str, Any], datetime], dict[str, Any]]] = {
     "sec_edgar": _fetch_sec,
     "federal_reserve": _fetch_federal_reserve,
     "bls": _fetch_bls,
+    "bea": _fetch_bea,
     "fda": _fetch_fda,
     "ftc": _fetch_ftc,
     "doj": _fetch_doj,
@@ -1100,6 +1148,8 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             cur.execute('SELECT verified_tickers_json FROM scanner_news WHERE id=?', (news_id,))
             verified = set(_loads(cur.fetchone()['verified_tickers_json'], [])) | set(item['tickers'])
             cur.execute('UPDATE scanner_news SET verified_tickers_json=? WHERE id=?', (_json(sorted(verified)), news_id))
+        if not existing and item['provider'] == 'bea' and final_scope == 'market':
+            _publish_official_macro(cur, news_id, item, current, stamp)
     return {"received": len(items), "inserted": inserted, "sources": sources, "linked": linked,
             "duplicates": duplicates, "rejected_invalid": rejected_invalid, "rejected_date": rejected_date}
 
@@ -1359,6 +1409,14 @@ def run_feed_cycle(provider_fetchers: dict[str, Callable[[dict[str, Any], dateti
     return summary
 
 
+def _local_outage(exc: Exception) -> bool:
+    from ai_routing import LocalUnavailable
+    from operation_mode import news_only
+
+    return (news_only() and isinstance(exc, LocalUnavailable)
+            and exc.local_failure_reason != 'local_context_capacity')
+
+
 def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from news_quality import analyze_one
     from news_evidence import review
@@ -1367,6 +1425,9 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         try:
             output.append(review(row, analyze_one))
         except Exception as exc:
+            if _local_outage(exc):
+                output.append({'id': row['id'], '_local_outage': True})
+                break
             # One malformed response must never poison every item in a batch.
             output.append({**getattr(exc, 'news_evidence_meta', {}), 'id': row['id'], '_error': type(exc).__name__ + ':' +
                            (str(exc) if str(exc).startswith(('news_', 'openrouter_transport_failed:', 'provider_http_')) else __import__('retry_policy').detail(exc)),
@@ -1478,13 +1539,36 @@ def _telegram_bulletin_text(text: str) -> str:
     return re.sub(r'[ \t]{2,}', ' ', text).strip()
 
 
+def _publish_official_macro(cur, news_id, item, current, stamp):
+    from news_official_macro import bulletin
+    from news_public_importance import enabled as strict_quality
+    from operation_mode import news_only
+
+    if not news_only() or not strict_quality():
+        return
+    parts = bulletin(item, item.get("source_excerpt"))
+    if not parts:
+        return
+    row = dict(cur.execute("SELECT * FROM scanner_news WHERE id=?", (news_id,)).fetchone())
+    title, summary = parts
+    result = {"title_he": title, "summary_he": summary, "_official_macro": True}
+    if _queue_general_bulletin(cur, row, result, current, stamp, translation_only=True):
+        cur.execute("""UPDATE scanner_news SET title_he=?,summary_he=?,analysis_status='public_translated',
+                    analyzed_at=?,updated_at=? WHERE id=?""", (title, summary, stamp, stamp, news_id))
+        cur.execute("UPDATE scanner_news_jobs SET status='done',updated_at=? WHERE news_id=?", (stamp, news_id))
+
+
 def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_only=False) -> bool:
     """General news is separate from trade-impact alerts; never replay old backlog."""
     if os.getenv("STOCK_SCANNER_GENERAL_NEWS_ENABLED", "true").lower() != "true":
         return False
     from news_public_importance import enabled as strict_public_quality, row_publication_check
-    if not row_publication_check(row)[0]:return False
+    if not row_publication_check(row, event_type='market_news')[0]:return False
     title = str(result.get("title_he") or "").strip()
+    from news_topic_materiality import proposed_status_preserved
+    from operation_mode import news_only
+    if strict_public_quality() and news_only() and not proposed_status_preserved(row.get("title"), title):
+        return False
     age = (current - _parse_time(row["published_at"])).total_seconds()
     if (row.get("scope") != "market" or _loads(row.get("verified_tickers_json"), []) or
             row.get("provider") not in PROVIDERS or (not translation_only and result.get("related") is not True) or
@@ -1525,6 +1609,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         ON CONFLICT(news_id,channel,ticker,event_version) DO NOTHING""", (row["id"], version, stamp))
     if not cur.rowcount:
         return False
+    if result.get("_official_macro") is True:
+        from scanner_engine import enqueue_telegram
+        return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news",
+                                f"📰 {title}\n{result['summary_he']}", published_at=row["published_at"])
     if macro_figures:
         from news_macro_bulletins import render
         from scanner_engine import enqueue_telegram
@@ -1730,6 +1818,21 @@ def analyze_news_jobs(limit: int | None = None, analyzer: Callable[[list[dict[st
         NEWS_ANALYSIS_LOCK.release()
 
 
+def _expire_public_news_jobs(cur, stamp, cutoff):
+    """Retire a bounded historical batch without deleting its source records."""
+    rows = cur.execute("""SELECT j.id job_id,n.id news_id FROM scanner_news_jobs j
+        JOIN scanner_news n ON n.id=j.news_id
+        WHERE j.status IN ('pending','retry') AND n.published_at<?
+        ORDER BY n.published_at,j.id LIMIT 250""", (cutoff,)).fetchall()
+    if not rows:
+        return
+    slots = ','.join('?' for _ in rows)
+    cur.execute(f"UPDATE scanner_news_jobs SET status='stale_skipped',updated_at=? WHERE id IN ({slots})",
+                (stamp, *(row['job_id'] for row in rows)))
+    cur.execute(f"UPDATE scanner_news SET analysis_status='stale_skipped',updated_at=? WHERE id IN ({slots})",
+                (stamp, *(row['news_id'] for row in rows)))
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     current, stamp = _now(at), _z(at)
     limit = limit or feed_settings()["analysis_batch"]
@@ -1738,7 +1841,15 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         # comparison. A long multi-item generation cannot starve fresh news.
         limit = 1
     conn = get_db_connection(); cur = conn.cursor()
+    from operation_mode import news_only
+
+    public_cutoff = _z(current - timedelta(
+        hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24))) if news_only() else ''
+    if public_cutoff:
+        _begin_news_ingestion(cur)
     _queue_legacy_priority_news(cur, current, stamp)
+    if public_cutoff:
+        _expire_public_news_jobs(cur, stamp, public_cutoff)
     conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
     catchup_slot = int(cur.fetchone()['n']) % 5 == 4
@@ -1749,11 +1860,12 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
          WHERE l.news_id=n.id AND t.status='open' AND t.is_shadow=0 ORDER BY t.id LIMIT 1) thesis
         FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id
         WHERE j.status IN ('pending','retry') AND j.next_attempt_at<=?
+          AND n.published_at>=?
         ORDER BY (CASE WHEN n.scope='market' THEN 90 ELSE j.priority END
           + MIN(30, MAX(0, (julianday(?) - julianday(j.created_at))*1440))
           + CASE WHEN n.scope='market' AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
-          j.id LIMIT ?""", (stamp, stamp, fresh_cutoff, catchup_slot, fresh_cutoff, limit))
+          j.id LIMIT ?""", (stamp, public_cutoff, stamp, fresh_cutoff, catchup_slot, fresh_cutoff, limit))
     rows = [dict(row) for row in cur.fetchall()]; conn.close()
     if not rows:
         from scanner_engine import set_service_status
@@ -1781,6 +1893,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
+        if _local_outage(exc):
+            return _defer_news_for_local_outage()
         conn = get_db_connection(); cur = conn.cursor()
         for row in rows:
             attempts = int(row["attempts"]) + 1
@@ -1794,10 +1908,21 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         from scanner_engine import set_service_status
         set_service_status("news_ai", "error", type(exc).__name__)
         return {"analyzed": 0, "alerts": 0, "errors": [type(exc).__name__]}
+    outage = any(isinstance(result, dict) and result.get('_local_outage') is True for result in results)
+    if outage:
+        # Preserve both the interrupted article and any remaining jobs in this
+        # batch. Durable analysis stages already saved by the reviewer survive.
+        completed = {result['id'] for result in results if isinstance(result, dict)
+                     and 'id' in result and not result.get('_local_outage')}
+        rows = [row for row in rows if row['id'] in completed]
+    if outage and not rows:
+        return _defer_news_for_local_outage()
     with get_db_connection() as conn:
         cur = conn.cursor()
         _begin_news_ingestion(cur)
         analyzed, alerts, errors = _persist_news_analysis(cur, rows, results, current, stamp, at)
+    if outage:
+        return _defer_news_for_local_outage(analyzed, alerts, errors)
     from scanner_engine import set_service_status
     conn = get_db_connection()
     unresolved = conn.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='retry'").fetchone()['n']
@@ -1805,6 +1930,19 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     set_service_status("news_ai", ("degraded" if analyzed else "error") if unresolved else "ok",
                        f"analyzed={analyzed} alerts_queued={alerts} unresolved={unresolved}", success=analyzed > 0)
     return {"analyzed": analyzed, "alerts": alerts, "errors": errors}
+
+
+def _defer_news_for_local_outage(analyzed=0, alerts=0, errors=()):
+    from news_local_backoff import failed, remaining
+    from scanner_engine import set_service_status
+
+    # Reuse the news-only cooldown after a failed readiness or transport
+    # check. Waiting for the PC does not consume an article's retry budget.
+    if not remaining():
+        failed()
+    set_service_status("news_ai", "backoff", "Waiting for local inference", success=False)
+    return {"analyzed": analyzed, "alerts": alerts, "errors": list(errors),
+            "deferred": True, "retry_after_seconds": remaining()}
 
 
 def _persist_news_analysis(cur, rows, results, current, stamp, at):
@@ -1887,7 +2025,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                     publication_outcome(cur,row,result,True,stamp)
                 else:
                     from news_public_importance import row_publication_check
-                    audit(cur,row,result,reason=row_publication_check(row)[1] or 'translation_not_queued',at=stamp)
+                    audit(cur,row,result,reason=row_publication_check(row, event_type='market_news')[1] or 'translation_not_queued',at=stamp)
             continue
         sentiment = result.get("sentiment") if result.get("sentiment") in {"positive", "negative", "mixed", "neutral", "unclear"} else "unclear"
         materiality = result.get("materiality") if result.get("materiality") in {"low", "medium", "high"} else "low"

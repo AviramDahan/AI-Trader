@@ -192,3 +192,86 @@ def test_canonical_scored_public_floor_does_not_lower_custom_threshold(monkeypat
     assert route(event,result,[],[],['TEST'],Policy())[0]==[]
     assert route(event,dict(result,relevance=.85),[],[],['TEST'],Policy(stock_relevance=.90))[0]==[]
     assert route(event,dict(result,relevance=.85),[],[],['TEST'],Policy())[0]==[('important_stock_news',['TEST'])]
+
+def test_news_only_actual_market_release_reaches_outbox(isolated_pipeline, monkeypatch):
+    import news_pipeline
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'true')
+    case = isolated_pipeline
+    rejected = {**case.item(), 'title': 'Brent Crude futures settle at $95.44/bbl, down 1.17%'}
+    accepted = {**case.item(), 'title': 'US CPI Actual 2.9% (forecast 2.8%, previous 2.7%)',
+                'url': 'https://example.test/us-cpi'}
+    news_pipeline.ingest_items([rejected, accepted], case.clock)
+
+    def translated(rows):
+        return [dict(id=r['id'], title_he='עדכון שוק', summary_he='פרטי העדכון',
+                     _public_translation_only=True, duplicate_of=0) for r in rows]
+
+    result = news_pipeline.analyze_news_jobs(analyzer=translated, at=case.clock)
+    assert result['alerts'] == 1
+    sent = case.rows("""SELECT n.title FROM scanner_telegram_outbox o JOIN scanner_news n
+                         ON o.dedupe_key LIKE 'market-news:' || n.id || ':%'
+                         WHERE o.event_type='market_news'""")
+    assert [r['title'] for r in sent] == [accepted['title']]
+
+
+def test_general_stock_fallback_rechecks_source_materiality(isolated, monkeypatch):
+    from news_public_importance import outbox_publication_check
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
+    row = legacy(isolated, title='TEST stock slips as oil falls 5%', version='a'*20)
+    assert outbox_publication_check(row) == (True, None)
+    assert outbox_publication_check(row, general_stock=True) == (
+        False, 'public_quality_general_stock_fact_missing')
+
+def test_official_gdp_and_pce_publish_even_while_local_inference_is_offline(isolated_pipeline, monkeypatch):
+    import news_pipeline
+    from news_public_importance import outbox_publication_check
+    from unittest.mock import Mock
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'true')
+    case = isolated_pipeline
+    entries = [
+        {'title': 'GDP (Second Estimate) and Corporate Profits, 3rd Quarter 2026',
+         'url': 'https://www.bea.gov/news/2026/gdp-second-estimate-and-corporate-profits-3rd-quarter-2026',
+         'source_excerpt': 'Real gross domestic product (GDP) increased at an annual rate of 4.3 percent in the third quarter of 2026.'},
+        {'title': 'Personal Income and Outlays, October 2026',
+         'url': 'https://www.bea.gov/news/2026/personal-income-and-outlays-october-2026',
+         'source_excerpt': 'From the same month one year ago, the PCE price index for October increased 3.8 percent. '
+                           'Excluding food and energy, the PCE price index increased 3.3 percent from one year ago.'},
+    ]
+    items = [{**case.item(), **entry, 'provider': 'bea', 'publisher': 'BEA'} for entry in entries]
+    unavailable = Mock(side_effect=AssertionError('Official values never use AI'))
+    monkeypatch.setattr(news_pipeline, '_default_analyzer', unavailable)
+    news_pipeline.ingest_items(items, case.clock)
+    news_pipeline.ingest_items(items, case.clock)
+    rows = case.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news' ORDER BY id")
+    assert len(rows) == 2 and '4.3%' in rows[0]['message']
+    assert '3.8%' in rows[1]['message'] and '3.3%' in rows[1]['message']
+    assert all(outbox_publication_check(row) == (True, None) for row in rows)
+    jobs = case.rows('SELECT status,attempts FROM scanner_news_jobs ORDER BY id')
+    assert jobs == [{'status': 'done', 'attempts': 0}] * 2
+    unavailable.assert_not_called()
+
+def test_official_pce_requires_exact_source_and_release_month():
+    from news_official_macro import bulletin, pce_evidence
+
+    url = 'https://www.bea.gov/news/2026/personal-income-and-outlays-october-2026'
+    evidence = ('From the same month one year ago, the PCE price index for October increased 3.8 percent . '
+                'Excluding food and energy, the PCE price index increased 3.3 percent from one year ago.')
+    assert pce_evidence(url, evidence) == evidence
+    assert not pce_evidence(url, evidence.replace('October', 'November'))
+    assert not pce_evidence(url, evidence + ' ' + evidence)
+    assert not bulletin({'provider': 'telegram_channels', 'url': url}, evidence)
+    assert not bulletin({'provider': 'bea', 'url': url.replace('www.bea.gov', 'www.bea.gov.example')}, evidence)
+
+
+def test_proposal_cannot_be_rendered_as_enacted_tariffs():
+    from news_topic_materiality import proposed_status_preserved
+
+    source = 'USTR proposes new tariffs on 14 trading partners'
+    assert proposed_status_preserved(source, 'ארה״ב מציעה מכסים חדשים')
+    assert not proposed_status_preserved(source, 'ארה״ב הטילה מכסים חדשים')

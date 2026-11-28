@@ -1858,16 +1858,23 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
                                         (duplicate,row['id']))
                     report_conn.commit()
                     continue
+        from news_analyst_routing import enabled as analyst_enabled, analyst_for_outbox, prior_analyst_delivery, BROAD_TYPES
+        from news_direction_routing import enabled as directional_enabled, direction_for_outbox
         from news_public_importance import outbox_publication_check
-        allowed, publication_reason = outbox_publication_check(row)
+
+        stock_direction = None
+        general_stock = False
+        analyst_hint = analyst_for_outbox(row) if analyst_enabled() and row['event_type'] in BROAD_TYPES else False
+        if row['event_type']=='stock_news' and directional_enabled():
+            stock_direction = direction_for_outbox(row)
+            general_stock = stock_direction is None and not analyst_hint
+        allowed, publication_reason = outbox_publication_check(row, general_stock=general_stock)
         if not allowed:
             with get_db_connection() as importance_conn:
                 importance_conn.execute("UPDATE scanner_telegram_outbox SET status='cancelled',last_error=? WHERE id=? AND status='sending'",
                                         (publication_reason,row['id']))
                 importance_conn.commit()
             continue
-        from news_analyst_routing import enabled as analyst_enabled, analyst_for_outbox, prior_analyst_delivery, BROAD_TYPES
-        analyst_hint = analyst_for_outbox(row) if analyst_enabled() and row['event_type'] in BROAD_TYPES else False
         if analyst_hint and delivery_type(row['event_type'],row['message'],analyst_update=analyst_hint,company_report=report_hint)=='analyst_update':
             with get_db_connection() as analyst_conn:
                 duplicate=prior_analyst_delivery(analyst_conn,row)
@@ -1895,17 +1902,16 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
             from community_discussions import dispatch
             result = dispatch(row)
         else:
-            from news_direction_routing import enabled as directional_enabled, direction_for_outbox
             if results_only_enabled() and row['event_type'] in NEWS_TYPES:
                 result=send_telegram(row['message'],cfg,row['event_type'],company_report=report_hint,
                     analyst_update=analyst_hint if analyst_enabled() else None,
-                    stock_direction=direction_for_outbox(row) if row['event_type']=='stock_news' and directional_enabled() else None)
+                    stock_direction=stock_direction)
             elif analyst_enabled() and row['event_type'] in BROAD_TYPES:
                 result = send_telegram(row['message'], cfg, row['event_type'],analyst_update=analyst_hint,
-                                       stock_direction=direction_for_outbox(row) if row['event_type']=='stock_news' and directional_enabled() else None)
+                                       stock_direction=stock_direction)
             elif row['event_type'] == 'stock_news' and directional_enabled():
                 result = send_telegram(row['message'], cfg, row['event_type'],
-                                       stock_direction=direction_for_outbox(row))
+                                       stock_direction=stock_direction)
             else:
                 result = send_telegram(row["message"], cfg, row["event_type"])
         conn = get_db_connection(); cur = conn.cursor()
