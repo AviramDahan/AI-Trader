@@ -108,6 +108,7 @@ def test_watchlist_keeps_material_company_developments(title):
     ('International Court of Justice rules Myanmar committed genocide against the Rohingya people', False),
     ('US NY Fed GDP Nowcast Q4: 2.99% (prev 2.85%)', False),
     ('US CPI forecast 2.9% for next month', False),
+    ('Stock futures could soar if Fed cuts interest rates', False),
     ('Federal Reserve announces schedule for interest rate discussion', False),
     ('BoC governor says inflation may not be as high as 3.5%', False),
     ('US CPI Actual 2.9% (forecast 2.8%, previous 2.7%)', True),
@@ -119,3 +120,26 @@ def test_general_topic_requires_a_broad_confirmed_development(title, allowed):
     from news_topic_materiality import market_has_material_fact
 
     assert market_has_material_fact(title, '') is allowed
+
+@pytest.mark.parametrize('title', [
+    'Nasdaq cuts losses after Fed cuts interest rates by 25 basis points',
+    'Brent crude futures settle higher after the Strait of Hormuz closes to commercial shipping',
+])
+def test_market_reaction_does_not_hide_confirmed_development(title):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '')
+
+
+@pytest.mark.parametrize(('title', 'ticker', 'company'), [
+    ('Micron shares jump after Micron reports Q2 revenue of $9 billion',
+     'MU', 'Micron Technology'),
+    ('Novo Nordisk Phase 3 trial meets its primary endpoint', 'NVO', 'Novo Nordisk'),
+])
+def test_watchlist_keeps_confirmed_results_and_trial_endpoints(title, ticker, company):
+    assert classify(title, ticker, company)[0] is None
+
+
+def test_trial_expectation_is_not_an_outcome():
+    assert classify('Novo Nordisk expects its Phase 3 trial to meet its primary endpoint',
+                    'NVO', 'Novo Nordisk')[0]

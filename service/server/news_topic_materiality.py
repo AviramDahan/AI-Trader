@@ -37,6 +37,10 @@ _CONTRACT_SCALE = re.compile(
     r'\b(?:multi[- ]?year|long[- ]term|(?:exclusive|government)\s+contract)\b)', re.I)
 _SHIPMENT_HALT = re.compile(r'\b(?:shipment|production|deliveries)\b.{0,20}\b(?:halt|suspend)\w*\b', re.I)
 _RESTRICTION_ACTION = re.compile(r'\b(?:tightens?|expands?|imposes?)\b.{0,55}\brestrictions?\b', re.I)
+_CLINICAL_OUTCOME = re.compile(
+    r'\b(?:phase\s+[1-3]|late[- ]stage)\b.{0,45}\b(?:trial|study)\b.{0,40}\b'
+    r'(?:meets?|met|miss(?:es|ed)?|fails? to meet|failed to meet)\b.{0,35}\b'
+    r'(?:primary|co-primary) endpoints?\b', re.I)
 _BUSINESS_IMPACT = re.compile(
     r'\b(?:halts?|suspends?|cancel|block|orders?|purchases?|buys?|paid|invest(?:s|ed)?|'
     r'restrictions?|blacklists?|shipment halt|agreement|contract)\b', re.I)
@@ -70,7 +74,10 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
     """Require a concrete business development in the original headline."""
     if _OPINION.search(title):
         return False
-    if named_event or has_reported_results(title):
+    if named_event:
+        return True
+    earnings_clauses = re.split(r'\b(?:as|after|despite)\b', title, flags=re.I)
+    if any(subject(clause) and has_reported_results(clause) for clause in earnings_clauses):
         return True
     for clause in re.split(r';|\b(?:but|while)\b', title, flags=re.I):
         if _PROJECTION.search(clause):
@@ -78,6 +85,9 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
         company = _COMPANY_ACTION.search(clause)
         regulator = _ISSUER_REGULATORY.search(clause)
         contract = _MAJOR_CONTRACT.search(clause)
+        clinical = _CLINICAL_OUTCOME.search(clause)
+        if clinical and subject(clause[:clinical.start()]):
+            return True
         if contract and subject(clause[:contract.start()]) and _CONTRACT_SCALE.search(clause[contract.start():]):
             return True
         restriction = _RESTRICTION_ACTION.search(clause)
@@ -97,11 +107,14 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
 def market_has_material_fact(title, excerpt):
     """A broad macro release, economic decision or market disruption."""
     title = ' '.join(str(title or '').split())[:1000]
-    if _OPINION.search(title) or _MARKET_RECAP.search(title):
+    if _OPINION.search(title):
         return False
     if releases(title, excerpt):
         return True
-    for clause in re.split(r';|\b(?:but|while)\b', title, flags=re.I):
+    factual_headline = re.split(r'\bif\b', title, maxsplit=1, flags=re.I)[0]
+    for clause in re.split(r';|\b(?:but|while|after|as)\b', factual_headline, flags=re.I):
+        if _MARKET_RECAP.search(clause):
+            continue
         claim = clause.split('(', 1)[0]
         if (re.search(r'\b(?:forecasts?|predictions?|polls?|previews?)\b', claim, re.I)
                 and not re.search(r'\bactual\b', claim, re.I)):
