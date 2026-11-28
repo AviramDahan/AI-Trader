@@ -353,6 +353,53 @@ def _fetch_federal_reserve(state: dict[str, Any], at: datetime) -> dict[str, Any
             "coverage": "All Federal Reserve Board press releases; shared official RSS metadata, not full articles"}
 
 
+def _fetch_bea(state: dict[str, Any], at: datetime) -> dict[str, Any]:
+    from news_official_macro import bulletin, pce_evidence, release_kind
+    from operation_mode import news_only
+
+    if not news_only():
+        return {"items": [], "status": "disabled", "coverage": "Official news-only macro releases"}
+    user_agent = OFFICIAL_USER_AGENT
+    content, meta = _request("https://apps.bea.gov/rss/rss.xml", state, user_agent)
+    output, errors = [], []
+    oldest = at - timedelta(hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24))
+    if content is not None:
+        for item in _rss_items(content, "bea", "U.S. Bureau of Economic Analysis", "market"):
+            if not oldest <= _parse_time(item["published_at"]) <= at:
+                continue
+            kind = release_kind(item["url"])
+            if kind == "pce":
+                try:
+                    # One fixed-host release request, with no fetch of arbitrary
+                    # links discovered inside the page.
+                    with requests.Session() as session:
+                        session.trust_env = False
+                        with session.get(item["url"], headers={"User-Agent": user_agent},
+                                         allow_redirects=False, stream=True, timeout=(5, 10)) as response:
+                            if response.status_code != 200:
+                                raise ValueError("bea_release_http_status")
+                            data = bytearray()
+                            for chunk in response.iter_content(16384):
+                                data.extend(chunk)
+                                if len(data) > 512 * 1024:
+                                    raise ValueError("bea_release_too_large")
+                    item["source_excerpt"] = pce_evidence(item["url"], _strip_markup(data.decode("utf-8")))
+                    if not item["source_excerpt"]:
+                        raise ValueError("bea_pce_evidence_missing")
+                except (ValueError, OSError, requests.RequestException) as exc:
+                    errors.append("bea_release:" + type(exc).__name__)
+                    continue
+            if kind and bulletin(item, item["source_excerpt"]):
+                output.append(item)
+    if errors:
+        # Retry the original RSS entry if its independently loaded evidence was
+        # unavailable. Already delivered release URLs retain their existing keys.
+        meta = {**meta, "etag": "", "last_modified": ""}
+    return {"items": output, **meta, "errors": errors,
+            "status": "degraded" if errors else "not_modified" if content is None else "ok",
+            "coverage": "Official BEA GDP and PCE price-index releases"}
+
+
 def _fetch_bls(state: dict[str, Any], at: datetime) -> dict[str, Any]:
     user_agent = feed_settings()["sec_user_agent"] or "AI-Trader paper scanner (https://github.com/AviramDahan/AI-Trader)"
     feeds = (
@@ -791,6 +838,7 @@ PROVIDERS: dict[str, Callable[[dict[str, Any], datetime], dict[str, Any]]] = {
     "sec_edgar": _fetch_sec,
     "federal_reserve": _fetch_federal_reserve,
     "bls": _fetch_bls,
+    "bea": _fetch_bea,
     "fda": _fetch_fda,
     "ftc": _fetch_ftc,
     "doj": _fetch_doj,
@@ -1100,6 +1148,8 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             cur.execute('SELECT verified_tickers_json FROM scanner_news WHERE id=?', (news_id,))
             verified = set(_loads(cur.fetchone()['verified_tickers_json'], [])) | set(item['tickers'])
             cur.execute('UPDATE scanner_news SET verified_tickers_json=? WHERE id=?', (_json(sorted(verified)), news_id))
+        if not existing and item['provider'] == 'bea' and final_scope == 'market':
+            _publish_official_macro(cur, news_id, item, current, stamp)
     return {"received": len(items), "inserted": inserted, "sources": sources, "linked": linked,
             "duplicates": duplicates, "rejected_invalid": rejected_invalid, "rejected_date": rejected_date}
 
@@ -1489,6 +1539,25 @@ def _telegram_bulletin_text(text: str) -> str:
     return re.sub(r'[ \t]{2,}', ' ', text).strip()
 
 
+def _publish_official_macro(cur, news_id, item, current, stamp):
+    from news_official_macro import bulletin
+    from news_public_importance import enabled as strict_quality
+    from operation_mode import news_only
+
+    if not news_only() or not strict_quality():
+        return
+    parts = bulletin(item, item.get("source_excerpt"))
+    if not parts:
+        return
+    row = dict(cur.execute("SELECT * FROM scanner_news WHERE id=?", (news_id,)).fetchone())
+    title, summary = parts
+    result = {"title_he": title, "summary_he": summary, "_official_macro": True}
+    if _queue_general_bulletin(cur, row, result, current, stamp, translation_only=True):
+        cur.execute("""UPDATE scanner_news SET title_he=?,summary_he=?,analysis_status='public_translated',
+                    analyzed_at=?,updated_at=? WHERE id=?""", (title, summary, stamp, stamp, news_id))
+        cur.execute("UPDATE scanner_news_jobs SET status='done',updated_at=? WHERE news_id=?", (stamp, news_id))
+
+
 def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_only=False) -> bool:
     """General news is separate from trade-impact alerts; never replay old backlog."""
     if os.getenv("STOCK_SCANNER_GENERAL_NEWS_ENABLED", "true").lower() != "true":
@@ -1496,6 +1565,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     from news_public_importance import enabled as strict_public_quality, row_publication_check
     if not row_publication_check(row, event_type='market_news')[0]:return False
     title = str(result.get("title_he") or "").strip()
+    from news_topic_materiality import proposed_status_preserved
+    from operation_mode import news_only
+    if strict_public_quality() and news_only() and not proposed_status_preserved(row.get("title"), title):
+        return False
     age = (current - _parse_time(row["published_at"])).total_seconds()
     if (row.get("scope") != "market" or _loads(row.get("verified_tickers_json"), []) or
             row.get("provider") not in PROVIDERS or (not translation_only and result.get("related") is not True) or
@@ -1536,6 +1609,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         ON CONFLICT(news_id,channel,ticker,event_version) DO NOTHING""", (row["id"], version, stamp))
     if not cur.rowcount:
         return False
+    if result.get("_official_macro") is True:
+        from scanner_engine import enqueue_telegram
+        return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news",
+                                f"📰 {title}\n{result['summary_he']}", published_at=row["published_at"])
     if macro_figures:
         from news_macro_bulletins import render
         from scanner_engine import enqueue_telegram

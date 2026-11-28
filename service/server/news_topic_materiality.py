@@ -56,8 +56,7 @@ _MACRO_RELEASE = re.compile(
     r'\b(?:CPI|PPI|PCE|GDP|inflation|payrolls?|unemployment|jobless claims|'
     r'retail sales|industrial production|PMI|ISM|consumer confidence|crude (?:oil )?inventor(?:y|ies))\b'
     r'.{0,65}(?:\b(?:actual|rises?|rose|falls?|fell|surges?|drops?|declines?|increases?|'
-    r'grew|shrinks?|expands?|contracts?)\b.{0,30}[-+]?\d|\s*:\s*[-+]?\d|\d+(?:\.\d+)?\s*%)|'
-    r'\bofficially enters? (?:a )?(?:technical )?recession\b', re.I)
+    r'grew|shrinks?|expands?|contracts?)\b.{0,30}[-+]?\d|\s*:\s*[-+]?\d|\d+(?:\.\d+)?\s*%)', re.I)
 _MARKET_POLICY = re.compile(
     r'\b(?:announces?|imposes?|enacts?|extends?|raises?|lowers?|suspends?|'
     r'lifts?|removes?|signs?|adopts?|approves?|blocks?)\b.{0,75}\b'
@@ -68,6 +67,34 @@ _MARKET_POLICY = re.compile(
     r'\b(?:closes?|closed|reopens?|reopened|blocks?|shuts?)\b.{0,65}\b'
     r'(?:Strait of Hormuz|Suez Canal|Red Sea shipping|Panama Canal)\b|'
     r'\b(?:triggers?|triggered|trips?|tripped)\b.{0,35}\bcircuit breaker\b', re.I)
+
+
+_TARIFF_PROPOSAL = re.compile(
+    r'\b(?:USTR|U\.?S\.? Trade Representative|Trump administration)\b.{0,45}\b'
+    r'(?:proposes?|proposed|publishes? (?:a )?proposal for)\b.{0,90}\btariffs?\b', re.I)
+_TARIFF_SCOPE = re.compile(
+    r'\b(?:\d{1,3}%|\d{1,2} (?:major )?trading partners?|after (?:a )?trade probe|'
+    r'section 301|for (?:the )?European Union|on (?:Chinese|EU) (?:goods|imports))\b', re.I)
+_SHIPPING_REPORT = re.compile(
+    r'^(?:(?:JUST IN|BREAKING)\s*:\s*)?(?:UKMTO|United Kingdom Maritime Trade Operations)\b\s*[:–-]?\s*'
+    r'.{0,65}\b(?:tanker|cargo ship|commercial vessel|bulk carrier)\b'
+    r'.{0,35}\b(?:struck|hit|damaged|attacked|seized)\b.{0,70}\b'
+    r'(?:Hormuz|Red Sea|Suez|Bab el[- ]Mandeb)\b', re.I)
+
+_RECESSION_CLAIM = re.compile(r'\btechnical recession\b', re.I)
+_RECESSION_EVIDENCE = re.compile(
+    r'\b(?:two consecutive quarters of (?:GDP )?contraction|GDP contracts? for (?:a )?second consecutive quarter)\b',
+    re.I,
+)
+_PROPOSAL_HE = re.compile(r'מציע|מציעה|מציעים|הציע|הציעה|הצעת|הצעה|מוצע')
+
+
+def tariff_proposal(title):
+    return bool(_TARIFF_PROPOSAL.search(title or '') and _TARIFF_SCOPE.search(title or ''))
+
+
+def proposed_status_preserved(title, translated):
+    return not tariff_proposal(title) or bool(_PROPOSAL_HE.search(translated or ''))
 
 
 def watchlist_has_material_fact(title, *, subject, named_event, direct_consequence):
@@ -107,11 +134,14 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
 def market_has_material_fact(title, excerpt):
     """A broad macro release, economic decision or market disruption."""
     title = ' '.join(str(title or '').split())[:1000]
-    if _OPINION.search(title):
+    if _OPINION.search(title) or (_RECESSION_CLAIM.search(title) and not _RECESSION_EVIDENCE.search(title)):
         return False
     if releases(title, excerpt):
         return True
     factual_headline = re.split(r'\bif\b', title, maxsplit=1, flags=re.I)[0]
+    shipping = _SHIPPING_REPORT.search(factual_headline)
+    if shipping and not _PROJECTION.search(shipping[0]):
+        return True
     for clause in re.split(r';|\b(?:but|while|after|as)\b', factual_headline, flags=re.I):
         if _MARKET_RECAP.search(clause):
             continue
@@ -120,6 +150,8 @@ def market_has_material_fact(title, excerpt):
                 and not re.search(r'\bactual\b', claim, re.I)):
             continue
         if not _PROJECTION.search(clause) and any(
-                pattern.search(clause) for pattern in (_CENTRAL_BANK, _MACRO_RELEASE, _MARKET_POLICY)):
+                pattern.search(clause) for pattern in (_CENTRAL_BANK, _MACRO_RELEASE, _MARKET_POLICY, _RECESSION_EVIDENCE)):
+            return True
+        if not _PROJECTION.search(clause) and tariff_proposal(clause):
             return True
     return False

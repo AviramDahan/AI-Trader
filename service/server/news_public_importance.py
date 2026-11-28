@@ -91,7 +91,8 @@ def row_publication_check(row, *, event_type=None):
             if (analyst_enabled() and thread_id_for_event('analyst_update')
                     and is_analyst_update(title, excerpt)):
                 return source_importance(title, excerpt)
-            if market_has_material_fact(title, excerpt):
+            from news_official_macro import bulletin
+            if bulletin(row, excerpt) or market_has_material_fact(title, excerpt):
                 return True, None
             return False, 'public_quality_market_fact_missing'
     return source_importance(facts['title'],facts['source_excerpt'])
@@ -160,5 +161,10 @@ def outbox_publication_check(row, *, general_stock=False):
                             break
                     else:
                         return False, 'public_quality_general_stock_fact_missing'
+            if row['event_type']=='market_news':
+                from operation_mode import news_only
+                from news_topic_materiality import proposed_status_preserved
+                if news_only() and not proposed_status_preserved(record.get('title'), record.get('title_he')):
+                    return False, 'public_quality_proposal_status_missing'
             return row_publication_check(record, event_type=row['event_type'])
     except (ValueError,TypeError,KeyError):return False,'public_quality_source_version_unverified'

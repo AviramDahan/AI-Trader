@@ -143,3 +143,17 @@ def test_watchlist_keeps_confirmed_results_and_trial_endpoints(title, ticker, co
 def test_trial_expectation_is_not_an_outcome():
     assert classify('Novo Nordisk expects its Phase 3 trial to meet its primary endpoint',
                     'NVO', 'Novo Nordisk')[0]
+
+@pytest.mark.parametrize(('title','allowed'), [
+    ('USTR proposes new tariffs on 14 trading partners', True),
+    ('USTR proposes new tariffs', False),
+    ('US could announce tariffs today', False),
+    ('UKMTO: Tanker struck while transiting Hormuz eastbound Nov. 22nd', True),
+    ('Rumor: a tanker was struck in Hormuz', False),
+    ('France officially enters a technical recession', False),
+    ('France GDP contracts for a second consecutive quarter', True),
+])
+def test_recent_general_news_replay_keeps_attributed_events_and_requires_recession_evidence(title, allowed):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '') is allowed
