@@ -1319,6 +1319,61 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_modified")
         self.assertEqual(result["items"], [])
 
+    def test_news_only_resumes_fresh_jobs_without_spending_attempts(self):
+        from ai_routing import LocalUnavailable
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS': '6',
+               'STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS': '1'}
+        returned = self.clock + timedelta(days=2)
+        fresh = {**self.item('yahoo_priority', 'https://example.test/today', 'NVDA'),
+                 'title': 'Nvidia confirms a new supply contract',
+                 'published_at': returned.isoformat()}
+        old = {**self.item('yahoo_priority', 'https://example.test/weekend', 'NVDA'),
+               'title': 'Nvidia announces a historical expansion',
+               'published_at': self.clock.isoformat()}
+        during = returned - timedelta(hours=1)
+        still_fresh = {**self.item('yahoo_priority', 'https://example.test/still-fresh', 'NVDA'),
+                       'title': 'Nvidia confirms an investment in a new facility',
+                       'published_at': during.isoformat()}
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([old], self.clock)
+            with patch('news_evidence.review', side_effect=LocalUnavailable('offline')):
+                for _ in range(3):
+                    result = news_pipeline.analyze_news_jobs(at=self.clock)
+                    self.assertTrue(result['deferred'])
+            self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs'),
+                             [{'status': 'pending', 'attempts': 0}])
+            news_pipeline.ingest_items([still_fresh], during)
+            with patch('news_evidence.review', side_effect=LocalUnavailable('still offline')):
+                self.assertTrue(news_pipeline.analyze_news_jobs(at=during)['deferred'])
+            news_pipeline.ingest_items([fresh], returned)
+            calls = []
+
+            def ready(rows):
+                calls.extend(row['title'] for row in rows)
+                return self.strong_analyzer(rows)
+
+            result = news_pipeline.analyze_news_jobs(analyzer=ready, at=returned)
+            self.assertEqual(result['analyzed'], 2)
+            self.assertCountEqual(calls, [still_fresh['title'], fresh['title']])
+            self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs ORDER BY id'),
+                             [{'status': 'stale_skipped', 'attempts': 0},
+                              {'status': 'done', 'attempts': 1},
+                              {'status': 'done', 'attempts': 1}])
+
+    def test_local_context_capacity_keeps_normal_retry_policy(self):
+        from ai_routing import LocalUnavailable
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS': '1'}
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([self.item('yahoo_priority', 'https://example.test/capacity')], self.clock)
+            capacity = LocalUnavailable('fixture', reason='local_context_capacity')
+            with patch('news_evidence.review', side_effect=capacity):
+                result = news_pipeline.analyze_news_jobs(at=self.clock)
+        self.assertFalse(result.get('deferred'))
+        self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs'),
+                         [{'status': 'failed', 'attempts': 1}])
+
     def test_atom_uses_original_published_time_and_skips_missing_timestamp(self):
         atom = b"""<feed xmlns="http://www.w3.org/2005/Atom">
         <entry><title>Old official release</title><link href="https://official.test/old"/>

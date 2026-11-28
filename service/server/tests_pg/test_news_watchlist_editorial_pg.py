@@ -56,3 +56,31 @@ def test_watchlist_same_fact_survives_separate_source_and_does_not_block_new_fac
             WHERE o.event_type='watchlist_news' ORDER BY o.id
             """).fetchall()
         assert [row['title'] for row in queued] == [titles[index] for index in kept]
+
+def test_news_outage_waits_without_attempt_and_expires_weekend_jobs(pg, monkeypatch):
+    from ai_routing import LocalUnavailable
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS', '6')
+    monkeypatch.setenv('STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS', '1')
+    monkeypatch.delenv('NEWS_EVENTS_RUNTIME', raising=False)
+    at = datetime(2026, 11, 27, 14, tzinfo=timezone.utc)
+    news_pipeline.ingest_items([dict(title='Micron opens a new facility', url='https://example.test/friday',
+        provider='yahoo_priority', publisher='Fixture Wire', tickers=['MU'], published_at=at.isoformat())], at)
+
+    def offline(rows):
+        raise LocalUnavailable('offline')
+
+    result = news_pipeline.analyze_news_jobs(analyzer=offline, at=at)
+    assert result['deferred']
+    with database.get_db_connection() as conn:
+        job = conn.execute("SELECT status,attempts FROM scanner_news_jobs").fetchone()
+        assert dict(job) == {'status': 'pending', 'attempts': 0}
+
+    def unexpected(rows):
+        pytest.fail('The expired article must not enter analysis')
+
+    news_pipeline.analyze_news_jobs(analyzer=unexpected, at=at + timedelta(days=2))
+    with database.get_db_connection() as conn:
+        job = conn.execute("SELECT status,attempts FROM scanner_news_jobs").fetchone()
+        assert dict(job) == {'status': 'stale_skipped', 'attempts': 0}

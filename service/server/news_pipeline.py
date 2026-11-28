@@ -1359,6 +1359,14 @@ def run_feed_cycle(provider_fetchers: dict[str, Callable[[dict[str, Any], dateti
     return summary
 
 
+def _local_outage(exc: Exception) -> bool:
+    from ai_routing import LocalUnavailable
+    from operation_mode import news_only
+
+    return (news_only() and isinstance(exc, LocalUnavailable)
+            and exc.local_failure_reason != 'local_context_capacity')
+
+
 def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from news_quality import analyze_one
     from news_evidence import review
@@ -1367,6 +1375,9 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         try:
             output.append(review(row, analyze_one))
         except Exception as exc:
+            if _local_outage(exc):
+                output.append({'id': row['id'], '_local_outage': True})
+                break
             # One malformed response must never poison every item in a batch.
             output.append({**getattr(exc, 'news_evidence_meta', {}), 'id': row['id'], '_error': type(exc).__name__ + ':' +
                            (str(exc) if str(exc).startswith(('news_', 'openrouter_transport_failed:', 'provider_http_')) else __import__('retry_policy').detail(exc)),
@@ -1730,6 +1741,21 @@ def analyze_news_jobs(limit: int | None = None, analyzer: Callable[[list[dict[st
         NEWS_ANALYSIS_LOCK.release()
 
 
+def _expire_public_news_jobs(cur, stamp, cutoff):
+    """Retire a bounded historical batch without deleting its source records."""
+    rows = cur.execute("""SELECT j.id job_id,n.id news_id FROM scanner_news_jobs j
+        JOIN scanner_news n ON n.id=j.news_id
+        WHERE j.status IN ('pending','retry') AND n.published_at<?
+        ORDER BY n.published_at,j.id LIMIT 250""", (cutoff,)).fetchall()
+    if not rows:
+        return
+    slots = ','.join('?' for _ in rows)
+    cur.execute(f"UPDATE scanner_news_jobs SET status='stale_skipped',updated_at=? WHERE id IN ({slots})",
+                (stamp, *(row['job_id'] for row in rows)))
+    cur.execute(f"UPDATE scanner_news SET analysis_status='stale_skipped',updated_at=? WHERE id IN ({slots})",
+                (stamp, *(row['news_id'] for row in rows)))
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     current, stamp = _now(at), _z(at)
     limit = limit or feed_settings()["analysis_batch"]
@@ -1738,7 +1764,15 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         # comparison. A long multi-item generation cannot starve fresh news.
         limit = 1
     conn = get_db_connection(); cur = conn.cursor()
+    from operation_mode import news_only
+
+    public_cutoff = _z(current - timedelta(
+        hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24))) if news_only() else ''
+    if public_cutoff:
+        _begin_news_ingestion(cur)
     _queue_legacy_priority_news(cur, current, stamp)
+    if public_cutoff:
+        _expire_public_news_jobs(cur, stamp, public_cutoff)
     conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
     catchup_slot = int(cur.fetchone()['n']) % 5 == 4
@@ -1749,11 +1783,12 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
          WHERE l.news_id=n.id AND t.status='open' AND t.is_shadow=0 ORDER BY t.id LIMIT 1) thesis
         FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id
         WHERE j.status IN ('pending','retry') AND j.next_attempt_at<=?
+          AND n.published_at>=?
         ORDER BY (CASE WHEN n.scope='market' THEN 90 ELSE j.priority END
           + MIN(30, MAX(0, (julianday(?) - julianday(j.created_at))*1440))
           + CASE WHEN n.scope='market' AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
-          j.id LIMIT ?""", (stamp, stamp, fresh_cutoff, catchup_slot, fresh_cutoff, limit))
+          j.id LIMIT ?""", (stamp, public_cutoff, stamp, fresh_cutoff, catchup_slot, fresh_cutoff, limit))
     rows = [dict(row) for row in cur.fetchall()]; conn.close()
     if not rows:
         from scanner_engine import set_service_status
@@ -1781,6 +1816,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
+        if _local_outage(exc):
+            return _defer_news_for_local_outage()
         conn = get_db_connection(); cur = conn.cursor()
         for row in rows:
             attempts = int(row["attempts"]) + 1
@@ -1794,10 +1831,21 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         from scanner_engine import set_service_status
         set_service_status("news_ai", "error", type(exc).__name__)
         return {"analyzed": 0, "alerts": 0, "errors": [type(exc).__name__]}
+    outage = any(isinstance(result, dict) and result.get('_local_outage') is True for result in results)
+    if outage:
+        # Preserve both the interrupted article and any remaining jobs in this
+        # batch. Durable analysis stages already saved by the reviewer survive.
+        completed = {result['id'] for result in results if isinstance(result, dict)
+                     and 'id' in result and not result.get('_local_outage')}
+        rows = [row for row in rows if row['id'] in completed]
+    if outage and not rows:
+        return _defer_news_for_local_outage()
     with get_db_connection() as conn:
         cur = conn.cursor()
         _begin_news_ingestion(cur)
         analyzed, alerts, errors = _persist_news_analysis(cur, rows, results, current, stamp, at)
+    if outage:
+        return _defer_news_for_local_outage(analyzed, alerts, errors)
     from scanner_engine import set_service_status
     conn = get_db_connection()
     unresolved = conn.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='retry'").fetchone()['n']
@@ -1805,6 +1853,19 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     set_service_status("news_ai", ("degraded" if analyzed else "error") if unresolved else "ok",
                        f"analyzed={analyzed} alerts_queued={alerts} unresolved={unresolved}", success=analyzed > 0)
     return {"analyzed": analyzed, "alerts": alerts, "errors": errors}
+
+
+def _defer_news_for_local_outage(analyzed=0, alerts=0, errors=()):
+    from news_local_backoff import failed, remaining
+    from scanner_engine import set_service_status
+
+    # Reuse the news-only cooldown after a failed readiness or transport
+    # check. Waiting for the PC does not consume an article's retry budget.
+    if not remaining():
+        failed()
+    set_service_status("news_ai", "backoff", "Waiting for local inference", success=False)
+    return {"analyzed": analyzed, "alerts": alerts, "errors": list(errors),
+            "deferred": True, "retry_after_seconds": remaining()}
 
 
 def _persist_news_analysis(cur, rows, results, current, stamp, at):
