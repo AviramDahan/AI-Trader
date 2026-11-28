@@ -42,3 +42,19 @@ authorship or complete coverage. All ordinary reader behavior above is retained.
 without deleting/moving prior messages or replaying news. Restart the backend after configuration.
 Legacy deployments without a personal topic retain the former shared stock-topic fallback.
 Position/watchlist exclusion in news_pipeline prevents duplicate same-ticker broad alerts.
+
+## Editorial source trial
+
+In news-only mode, the streaming reader separately observes the ID-bound
+public Nikkei Asia and TechCrunch channels for seven days from each channel's
+first successful checkpoint. Baseline cursors skip previously published
+messages. A trial preserves its cursor on restart, respects flood waits and
+never enqueues messages or uses local or paid inference. The ordinary source
+allowlist and the dedicated Trump reader keep their own cursors.
+
+Nikkei Asia is evaluated for material market or watchlist facts. TechCrunch
+is evaluated for material facts about the current watchlist. The trial keeps
+counts and at most 60 qualifying public headlines per source in
+scanner_settings. Overlap means an exact normalized case-insensitive headline
+match with recent ordinary Telegram intake, and does not establish semantic
+exclusivity. Collection stops at the end of the window.

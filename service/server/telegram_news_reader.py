@@ -118,6 +118,8 @@ async def telegram_news_stream_loop():
                         trump_ready = False  # Only the dedicated source is blocked.
                 set_service_status('news_stream','degraded' if result['errors'] else 'ok',
                                    'Live updates with 60-second cursor catch-up',success=not result['errors'])
+                from telegram_editorial_trial import collect_trial_sources
+                await collect_trial_sources(client)
                 await asyncio.sleep(60)
         except asyncio.CancelledError:
             raise
@@ -138,7 +140,12 @@ def channel_names():
     CHANNEL=source_channel()
     # At most five ordinary sources, plus this one fixed, separately approved
     # source. It is never accepted as a generic economically-filtered relay.
-    names = [name for name in names if name not in {OLD,NEW}]
+    from telegram_editorial_trial import CHANNELS
+    from operation_mode import news_only
+    reserved = {OLD, NEW}
+    if news_only():
+        reserved.update(CHANNELS)
+    names = [name for name in names if name not in reserved]
     if len(names) > 5 or any(not re.fullmatch(r'[a-z][a-z0-9_]{4,31}', x) for x in names):
         raise ValueError('Configure 1-5 public broadcast usernames')
     if enabled():

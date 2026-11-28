@@ -191,3 +191,62 @@ def test_stream_ingests_live_event_catches_up_and_disconnects(monkeypatch, tmp_p
     assert cycle.call_args.kwargs == {'telegram_stream': True}
     fake.disconnect.assert_awaited_once()
     assert status.call_args.args[1]=='ok'
+
+def test_two_editorial_sources_bootstrap_without_history_then_observe_only_new_posts(monkeypatch):
+    from telegram_editorial_trial import CHANNELS, collect_trial_sources
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    observations = {}
+    async def entity(name):
+        return SimpleNamespace(id=CHANNELS[name], username=name, broadcast=True)
+
+    fake = SimpleNamespace(get_entity=AsyncMock(side_effect=entity),
+                            get_messages=AsyncMock(return_value=[message(11)]))
+    monkeypatch.setattr('telegram_editorial_trial._read_state',
+                        lambda channel: observations.get(channel, ({}, []))[0])
+
+    def save(channel, state, posts, current):
+        observations[channel] = state, posts
+
+    monkeypatch.setattr('telegram_editorial_trial._save_observation', save)
+    asyncio.run(collect_trial_sources(fake, NOW))
+    assert set(observations) == set(CHANNELS)
+    assert all(state['last_id'] == 11 and not posts for state, posts in observations.values())
+    fake.get_messages.return_value = [message(11), message(12, text='Nvidia wins $200 million contract')]
+    asyncio.run(collect_trial_sources(fake, NOW + timedelta(minutes=1)))
+    assert all(state['last_id'] == 12 and len(posts) == 1 for state, posts in observations.values())
+    fake.get_messages.reset_mock()
+    asyncio.run(collect_trial_sources(fake, NOW + timedelta(days=7)))
+    assert all(state['status'] == 'complete' for state, posts in observations.values())
+    fake.get_messages.assert_not_called()
+
+
+def test_editorial_trial_does_not_share_the_ordinary_allowlist(monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_NEWS_SOURCE_CHANNELS',
+                       'financialjuice,walterbloomberg,watcherguru,livesquaw,nikkeiasia,techcrunchcom')
+    monkeypatch.delenv('TELEGRAM_TRUMP_CHANNEL_ENABLED', raising=False)
+    from telegram_editorial_trial import CHANNELS
+
+    assert not set(CHANNELS) & set(reader.channel_names())
+
+
+def test_trial_filters_uncertain_market_and_unrelated_startups():
+    from telegram_editorial_trial import _classify
+
+    watchlist = [{'ticker': 'NVDA', 'company': 'NVIDIA Corporation'}]
+    assert _classify('nikkeiasia', 'ECB cuts interest rates by 25 basis points', '', watchlist)[0] == 'market'
+    assert _classify('techcrunchcom', 'ECB cuts interest rates by 25 basis points', '', watchlist)[0] is None
+    assert _classify('techcrunchcom', 'Nvidia wins $200 million supply contract', '', watchlist) == ('watchlist', ['NVDA'])
+    assert _classify('techcrunchcom', 'Nvidia shares jump as startup raises funds', '', watchlist)[0] is None
+
+def test_trial_recognizes_real_source_formulations():
+    from telegram_editorial_trial import _classify
+
+    watched = [{'ticker': 'NVDA', 'company': 'NVIDIA Corporation'}]
+    assert _classify('techcrunchcom', 'Nvidia hits pause on chip shipments to Southeast Asia', '',
+                     watched) == ('watchlist', ['NVDA'])
+    title = 'Australian LNG exporters must reserve some supply to lower domestic prices'
+    assert _classify('nikkeiasia', title, 'A new law passed by Parliament sets the requirement.',
+                     watched) == ('market', [])
+    assert _classify('nikkeiasia', title, 'A new law could be approved.', watched)[0] is None

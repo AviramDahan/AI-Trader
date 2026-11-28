@@ -275,3 +275,18 @@ def test_proposal_cannot_be_rendered_as_enacted_tariffs():
     source = 'USTR proposes new tariffs on 14 trading partners'
     assert proposed_status_preserved(source, 'ארה״ב מציעה מכסים חדשים')
     assert not proposed_status_preserved(source, 'ארה״ב הטילה מכסים חדשים')
+
+def test_trial_receipt_is_stored_without_creating_publishable_work(isolated_pipeline):
+    import json
+    from telegram_editorial_trial import KEY_PREFIX, _save_observation
+
+    case = isolated_pipeline
+    items = [(case.clock.isoformat(), 'ECB cuts interest rates by 25 basis points', ''),
+             (case.clock.isoformat(), 'Wall Street opens lower', '')]
+    _save_observation('nikkeiasia', {'observed': 0, 'qualified': 0, 'exact_overlap': 0}, items, case.clock)
+    setting = case.rows('SELECT value_json FROM scanner_settings WHERE key=\'' + KEY_PREFIX + 'nikkeiasia\'')[0]
+    value = json.loads(setting['value_json'])
+    assert (value['observed'], value['qualified']) == (2, 1)
+    assert value['candidates'][0]['lane'] == 'market'
+    assert not case.rows('SELECT id FROM scanner_news_jobs')
+    assert not case.rows('SELECT id FROM scanner_telegram_outbox')
