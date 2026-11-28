@@ -42,3 +42,9 @@ authorship or complete coverage. All ordinary reader behavior above is retained.
 without deleting/moving prior messages or replaying news. Restart the backend after configuration.
 Legacy deployments without a personal topic retain the former shared stock-topic fallback.
 Position/watchlist exclusion in news_pipeline prevents duplicate same-ticker broad alerts.
+
+The news-only reader also enables the operator-approved Nikkei Asia and TechCrunch
+broadcasts. Their public channel identities are pinned and their first durable
+cursor starts at the latest visible post. Subsequent posts use the ordinary
+news filters and destinations. The configured list has room for six ordinary
+sources plus the independently configured Trump source.

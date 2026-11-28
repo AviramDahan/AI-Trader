@@ -191,3 +191,37 @@ def test_stream_ingests_live_event_catches_up_and_disconnects(monkeypatch, tmp_p
     assert cycle.call_args.kwargs == {'telegram_stream': True}
     fake.disconnect.assert_awaited_once()
     assert status.call_args.args[1]=='ok'
+
+def test_news_only_adds_both_approved_channels_to_the_existing_sources(monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_NEWS_SOURCE_CHANNELS',
+                       'financialjuice,walterbloomberg,watcherguru,livesquaw')
+    monkeypatch.delenv('TELEGRAM_TRUMP_CHANNEL_ENABLED', raising=False)
+    assert reader.channel_names() == [
+        'financialjuice', 'walterbloomberg', 'watcherguru', 'livesquaw', 'nikkeiasia', 'techcrunchcom']
+
+
+def test_editorial_sources_fence_history_then_return_normal_feed_items():
+    names = list(reader.APPROVED_EDITORIAL_CHANNELS)
+    fake = client()
+
+    async def resolve(name):
+        return SimpleNamespace(id=reader.APPROVED_EDITORIAL_CHANNELS[name], username=name, broadcast=True)
+
+    fake.get_entity.side_effect = resolve
+    first = asyncio.run(reader.collect(fake, {}, NOW, names))
+    assert not first['items']
+    assert all(item['editorial_source_id'] == reader.APPROVED_EDITORIAL_CHANNELS[name]
+               for name, item in first['checkpoint']['channels'].items())
+    fake.get_messages.return_value = [message(11)]
+    second = asyncio.run(reader.collect(fake, {'checkpoint_json': json.dumps(first['checkpoint'])}, NOW, names))
+    assert [item['publisher'] for item in second['items']] == ['Telegram @nikkeiasia', 'Telegram @techcrunchcom']
+    assert all(item['source_kind'] == 'telegram_post' for item in second['items'])
+
+
+def test_renamed_editorial_source_does_not_block_other_public_sources():
+    fake = client()
+    first = asyncio.run(reader.collect(fake, {}, NOW, ['nikkeiasia', 'oldchannel']))
+    assert first['status'] == 'degraded'
+    assert len(first['items']) == 1 and first['items'][0]['publisher'] == 'Telegram @oldchannel'
+    assert 'editorial_source_id' not in first['checkpoint']['channels']['nikkeiasia']

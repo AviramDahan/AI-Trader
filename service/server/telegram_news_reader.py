@@ -8,6 +8,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SESSION = Path(os.getenv('TELEGRAM_SESSION_PATH', str(ROOT / '.runtime/telegram-reader.session')))
+APPROVED_EDITORIAL_CHANNELS = {'nikkeiasia': 1757265907, 'techcrunchcom': 1375161109}
 MAX_DEFERRED_MEDIA = 50
 MEDIA_RETRY_SECONDS = 300
 
@@ -56,7 +57,10 @@ async def telegram_news_stream_loop():
                     entity = await client.get_entity(name)
                     if name == CHANNEL and not valid_entity(entity):
                         raise ValueError('Trump relay identity changed')
+                    _check_editorial_identity(name, entity)
                 except Exception:
+                    if name in APPROVED_EDITORIAL_CHANNELS:
+                        continue  # Its bounded polling path retries independently.
                     if name != CHANNEL:
                         raise
                     # One new feed cannot disable the established news sources.
@@ -67,6 +71,7 @@ async def telegram_news_stream_loop():
                 allowed[entity.id] = name
 
             trump_ready = False
+            editorial_ready = set()
             async def on_message(event):
                 from trump_truth_posts import source_channel_id
                 CHANNEL_ID=source_channel_id()
@@ -111,7 +116,10 @@ async def telegram_news_stream_loop():
                 if isinstance(cycle, dict) and cycle.get('providers', {}).get('telegram_channels', {}).get('status') in {'ok', 'no_new', 'degraded'}:
                     from trump_truth_posts import source_channel, activation, enabled
                     CHANNEL=source_channel()
-                    checkpoint = result.get('checkpoint', {}).get('channels', {}).get(CHANNEL, {})
+                    checkpoints = result.get('checkpoint', {}).get('channels', {})
+                    editorial_ready = {name for name in APPROVED_EDITORIAL_CHANNELS
+                                       if checkpoints.get(name, {}).get('editorial_source_id') == APPROVED_EDITORIAL_CHANNELS[name]}
+                    checkpoint = checkpoints.get(CHANNEL, {})
                     try:
                         trump_ready = enabled() and checkpoint.get('trump_activation') == activation()
                     except (KeyError, TypeError, ValueError):
@@ -136,16 +144,27 @@ def channel_names():
     from trump_truth_posts import source_channel, enabled,CHANNEL as OLD
     from trump_telegram_channel import CHANNEL as NEW
     CHANNEL=source_channel()
-    # At most five ordinary sources, plus this one fixed, separately approved
-    # source. It is never accepted as a generic economically-filtered relay.
+    # The existing list stays configurable. In news-only mode append the two
+    # approved editorial sources if they aren't already configured.
+    from operation_mode import news_only
+
     names = [name for name in names if name not in {OLD,NEW}]
-    if len(names) > 5 or any(not re.fullmatch(r'[a-z][a-z0-9_]{4,31}', x) for x in names):
-        raise ValueError('Configure 1-5 public broadcast usernames')
+    if news_only():
+        names.extend(name for name in APPROVED_EDITORIAL_CHANNELS if name not in names)
+    if len(names) > 6 or any(not re.fullmatch(r'[a-z][a-z0-9_]{4,31}', x) for x in names):
+        raise ValueError('Configure 1-6 public broadcast usernames')
     if enabled():
         names.append(CHANNEL)
     if not names:
-        raise ValueError('Configure 1-5 public broadcast usernames')
+        raise ValueError('Configure 1-6 public broadcast usernames')
     return names
+
+
+def _check_editorial_identity(name, entity):
+    expected = APPROVED_EDITORIAL_CHANNELS.get(name)
+    if expected and (getattr(entity, 'id', None) != expected or not getattr(entity, 'broadcast', False)
+                     or (getattr(entity, 'username', '') or '').lower() != name):
+        raise ValueError('Editorial source identity changed')
 
 
 def message_item(message, username, current):
@@ -177,6 +196,7 @@ async def collect(client, state, current, names):
             errors.append(name + ':backoff'); continue
         try:
             entity = await client.get_entity(name)
+            _check_editorial_identity(name, entity)
             if not getattr(entity, 'broadcast', False) or not getattr(entity, 'username', None):
                 raise ValueError('Not a public broadcast channel')
             from trump_truth_posts import source_channel, enabled, activation, valid_entity, extract
@@ -185,6 +205,12 @@ async def collect(client, state, current, names):
             if special and (not enabled() or not valid_entity(entity)):
                 raise ValueError('Trump relay disabled or identity changed')
             cursor = int(prior.get('last_id', 0))
+            editorial_id = APPROVED_EDITORIAL_CHANNELS.get(name)
+            if editorial_id and prior.get('editorial_source_id') != editorial_id:
+                latest = await client.get_messages(entity, limit=1)
+                checkpoints[name] = {'last_id': max((int(msg.id) for msg in latest), default=0),
+                                     'last_success_at': current.isoformat(), 'editorial_source_id': editorial_id}
+                continue
             if special and prior.get('trump_activation') != activation():
                 # No historical burst on initial activation/reactivation/restore.
                 # Install one latest-ID fence; live events wait until persisted.
@@ -310,6 +336,8 @@ async def collect(client, state, current, names):
                     output.append(item)
                 last_id=max(last_id,int(message.id))
             checkpoints[name] = {'last_id':last_id, 'last_success_at':current.isoformat()}
+            if editorial_id:
+                checkpoints[name]['editorial_source_id'] = editorial_id
             if special:
                 checkpoints[name].update(trump_activation=activation(), rejected=rejected,
                     coverage='relay_only_oldest_unread_50_per_cycle_primary_coverage_unknown')
