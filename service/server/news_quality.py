@@ -12,6 +12,7 @@ from database import get_db_connection
 from news_call_context import call as news_call
 
 QUALITY_VERSION = 2
+PUBLIC_EDITORIAL_VERSION = 4
 
 # Presentation guidance only. News relevance, publication thresholds and trade
 # admission remain controlled by their existing independent checks.
@@ -183,6 +184,8 @@ def _analyze_one(row):
                       thesis_effect='unchanged',quality_version=3,duplicate_of=0)
         result['analysis_seconds'] = None  # No AI call: exclude from model-time averages.
         return result
+    elif public_editorial_flow(row):
+        result = translate_public_news(row, explain=True)
     elif public_translation_only(row):
         result = translate_public_news(row)
     elif os.getenv('STOCK_SCANNER_NEWS_FAST_MARKET', 'false').lower() == 'true' and row.get('scope') == 'market' and not row.get('thesis'):
@@ -204,7 +207,15 @@ def public_translation_only(row):
             and not row.get('ticker') and not row.get('signal_id') and not row.get('thesis'))
 
 
-def translate_public_news(row):
+def public_editorial_flow(row):
+    from operation_mode import news_only
+
+    return (news_only() and os.getenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'false').lower() == 'true'
+            and not row.get('signal_id') and not row.get('thesis')
+            and (public_translation_only(row) or row.get('scope') in {'watchlist', 'universe'}))
+
+
+def translate_public_news(row, *, explain=False):
     """Translate and verify public source facts; do not assess trading impact."""
     from scanner_engine import _ollama_json
     import jsonschema
@@ -219,13 +230,25 @@ def translate_public_news(row):
         {'source':facts},1000,schema=schema,task='translation')
     jsonschema.validate(draft,schema)
     validate_object(draft,schema)
-    review_schema=object_schema({'faithful':{'type':'boolean'},'fluent_hebrew':{'type':'boolean'},
-        'unsupported_claims':{'type':'boolean'},'explanation':{'type':'string'}})
+    properties={'faithful':{'type':'boolean'},'fluent_hebrew':{'type':'boolean'},
+        'unsupported_claims':{'type':'boolean'},'explanation':{'type':'string'}}
+    explanation_instruction = ''
+    if explain:
+        properties.update({key: ANALYSIS_SCHEMA['properties'][key]
+                           for key in ('related','relevance','sentiment','materiality','interpretation_he')})
+        explanation_instruction = (
+            ' After checking the translation, write interpretation_he as one short Hebrew sentence explaining '
+            'the possible relevance of the reported event. Distinguish interpretation from fact. Use only the '
+            'source; no invented causes, external facts, predictions or recommendations. Use an empty string '
+            'if the supplied evidence does not support an explanation. Separately assess topic relevance.'
+        )
+    review_schema=object_schema(properties)
     review=news_call('public_translation_review',_ollama_json,
         'Check whether the Hebrew accurately translates only the supplied original source. '
         'Reject altered names, numbers, dates, negations, uncertainty or attribution, '
-        'unsupported facts and incomplete or malformed Hebrew. Return JSON.',
-        {'source':facts,'draft':draft},700,schema=review_schema,task='translation')
+        'unsupported facts and incomplete or malformed Hebrew.' + explanation_instruction + ' Return JSON.',
+        ({'source':facts,'draft':draft,'scope':row.get('scope')} if explain else {'source':facts,'draft':draft}),
+        900 if explain else 700,schema=review_schema,task='translation')
     jsonschema.validate(review,review_schema)
     validate_object(review,review_schema)
     if (not review['faithful'] or not review['fluent_hebrew'] or review['unsupported_claims']
@@ -246,7 +269,19 @@ def translate_public_news(row):
         jsonschema.validate(verdict,dedup_schema)
         validate_object(verdict,dedup_schema)
         duplicate=checked_duplicate(0 if verdict['material_new_fact'] else verdict['duplicate_of'],facts,peers)
-    return {**draft,'id':row['id'],'_public_translation_only':True,'duplicate_of':duplicate}
+    result = {**draft,'id':row['id'],'_public_translation_only':public_translation_only(row) if explain else True,
+              'duplicate_of':duplicate}
+    if explain:
+        interpretation = review['interpretation_he'].strip()
+        interpretation_draft = {**draft, 'summary_he': interpretation}
+        if (len(interpretation) > 220 or not re.search(r'[\u0590-\u05ff]', interpretation)
+                or not numbers_grounded(interpretation_draft, facts)
+                or not terminology_grounded(interpretation_draft, facts)):
+            interpretation = ''
+        result.update({key: review[key] for key in ('related','relevance','sentiment','materiality')},
+                      interpretation_he=interpretation, thesis_effect='unchanged',
+                      quality_version=PUBLIC_EDITORIAL_VERSION)
+    return result
 
 
 def analyze_market_fast(row):

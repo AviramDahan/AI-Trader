@@ -452,8 +452,9 @@ def review(row, analyzer):
         return error
     # A date/format change never starts a new analysis. Model/prompt/thesis and
     # routing context changes may require a fresh assessment, not fresh facts.
-    from news_quality import public_translation_only
-    cache_version = VERSION + ':public-translation-v1' if public_translation_only(row) else VERSION
+    from news_quality import public_translation_only, public_editorial_flow
+    cache_version = (VERSION + ':public-editorial-v1' if public_editorial_flow(row) else
+                     VERSION + ':public-translation-v1' if public_translation_only(row) else VERSION)
     key = digest('|'.join((cache_version, str(row['id']), version, str(row.get('thesis') or ''),
                          str(row.get('scope') or ''), str(row.get('verified_tickers_json') or ''),
                          os.getenv('OPENROUTER_NEWS_MODEL', os.getenv('OPENROUTER_MODEL', '')))))
