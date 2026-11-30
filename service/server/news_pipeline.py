@@ -763,15 +763,19 @@ def _priority_tickers(limit: int, checkpoint: dict[str, Any]) -> tuple[list[tupl
 def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]:
     import time
     from news_events.yahoo_metadata import fetch_news as fetch_recent_news
+    from news_events import yahoo_press_release
+    from news_watchlist_editorial import decision, enabled as watchlist_editorial_enabled, wire_integration_headline
     started=time.monotonic()
     selected, checkpoint, coverage = _priority_tickers(feed_settings()["yahoo_tickers"],
                                                        _loads(state.get("checkpoint_json"), {}))
-    watched = set()
-    if any(ticker in WATCHLIST_COMPANY_ALIASES for ticker, _ in selected):
+    watched = {}
+    editorial = watchlist_editorial_enabled()
+    if editorial or any(ticker in WATCHLIST_COMPANY_ALIASES for ticker, _ in selected):
         with get_db_connection() as conn:
-            watched = {row["ticker"] for row in conn.execute(
-                "SELECT ticker FROM scanner_news_watchlist WHERE enabled=1 AND ticker IN ('GOOG','GOOGL','MU')"
+            watched = {row["ticker"]: row["company"] for row in conn.execute(
+                "SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1"
             )}
+    release_attempts = {}
     output: list[dict[str, Any]] = []
     errors: list[str] = []
     received = rejected_assignment = attempted = successful = 0
@@ -786,14 +790,29 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
             for item in fetched:
                 received += 1
                 verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
-                if not verified and ticker in watched:
+                if not verified and ticker in watched and ticker in WATCHLIST_COMPANY_ALIASES:
                     verified = _notification_subject(item, ticker, company, watchlist=True)
                 if not verified:
                     rejected_assignment += 1
                     continue
                 excerpt = _strip_markup(item.get('source_excerpt') or '')[:2000]
-                output.append({**item, "provider": "yahoo_priority", "tickers": item.get('provider_tickers') or [ticker], "scope": "universe",
-                               "source_excerpt": excerpt, "source_kind": "headline_summary" if excerpt else "headline_metadata", "headline_only": True,
+                release = ''
+                related = item.get('provider_tickers') or [ticker]
+                if editorial and wire_integration_headline(item['title']):
+                    key = yahoo_press_release.candidate(item)
+                    if key and any(
+                        _notification_subject(item, symbol, watched[symbol], watchlist=True)
+                        and decision(item, symbol, watched[symbol])[0] == 'watchlist_material_fact_missing'
+                        for symbol in sorted(watched.keys() & set(related))
+                    ):
+                        if key not in release_attempts and len(release_attempts) < 3:
+                            release_attempts[key] = yahoo_press_release.load(key)
+                        release = release_attempts.get(key, '')
+                output.append({**item, "provider": "yahoo_priority", "tickers": related, "scope": "universe",
+                               "source_excerpt": release or excerpt,
+                               "source_kind": (yahoo_press_release.SOURCE_KIND if release else
+                                               "headline_summary" if excerpt else "headline_metadata"),
+                               "headline_only": not bool(release),
                                "news_category": "company"})
         except Exception as exc:
             if "429" in str(exc):
@@ -1004,6 +1023,8 @@ def _existing_news_ids(cur, items):
 
 
 def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -> dict[str, int]:
+    from news_events.yahoo_press_release import SOURCE_KIND as WIRE_RELEASE
+
     stamp = _z(current)
     inserted = sources = linked = duplicates = rejected_invalid = rejected_date = 0
     by_url, by_key = _existing_news_ids(cur, items)
@@ -1021,6 +1042,9 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             rejected_date += 1
             continue
         item["published_at"] = _z(published)
+        content_available = ("headline_and_feed_summary" if item.get("source_excerpt") else "headline_only")
+        if item["provider"] == "yahoo_priority" and item.get("source_kind") == WIRE_RELEASE:
+            content_available = WIRE_RELEASE
         max_age = timedelta(hours=_int_env("STOCK_SCANNER_NEWS_FEED_MAX_AGE_HOURS", 168, 24, 720))
         if published < current - max_age or published > current + timedelta(minutes=10):
             rejected_date += 1
@@ -1053,18 +1077,23 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                 and bool(str(old_facts.get("source_excerpt") or "").strip())
                 and not str(item.get("source_excerpt") or "").strip()
             )
+            wire_missing_on_refresh = (old_facts.get("content_available") == WIRE_RELEASE
+                                       and content_available != WIRE_RELEASE
+                                       and _normal_title(existing["title"]) == _normal_title(item["title"]))
             if (old_version and old_version != version and not same_published_content
-                    and not excerpt_missing_on_refresh
+                    and not excerpt_missing_on_refresh and not wire_missing_on_refresh
                     and _canonical_url(existing["url"]) == item["url"]):
                 facts = {"title": item["title"], "source_excerpt": item.get("source_excerpt") or "",
                          "publisher": item["publisher"], "published_at": item["published_at"],
                          "ticker_evidence": item.get('ticker_evidence', {}),
                          "news_category": item.get("news_category") or "company",
-                         "content_available": "headline_and_feed_summary" if item.get("source_excerpt") else "headline_only"}
+                         "content_available": content_available}
                 cur.execute("""UPDATE scanner_news SET title=?,source_facts_json=?,content_hash=?,
+                    source_kind=?,headline_only=?,
                     analysis_status='pending_analysis',title_he=NULL,summary_he=NULL,sentiment=NULL,materiality=NULL,
                     interpretation_he=NULL,analyzed_at=NULL,updated_at=? WHERE id=?""",
-                    (item["title"], _json(facts), version, stamp, news_id))
+                    (item["title"], _json(facts), version, item.get("source_kind") or "headline_metadata",
+                     int(item.get("headline_only", True)), stamp, news_id))
                 cur.execute("""UPDATE scanner_news_jobs SET status='pending',attempts=0,next_attempt_at=?,
                     last_error=NULL,updated_at=? WHERE news_id=?""", (stamp, stamp, news_id))
             elif not old_version:
@@ -1077,7 +1106,7 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                      _json({"title": existing["title"], "source_excerpt": item.get("source_excerpt") or "",
                             "publisher": existing["publisher"], "published_at": existing["published_at"],
                             "news_category": item.get("news_category") or "company",
-                            "content_available": "headline_and_feed_summary" if item.get("source_excerpt") else "headline_only"}),
+                            "content_available": content_available}),
                      _json(item["tickers"]), version, news_id))
         else:
             ticker = item["tickers"][0] if item["tickers"] else None
@@ -1086,7 +1115,7 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                      "publisher": item["publisher"], "published_at": item["published_at"],
                      "ticker_evidence": item.get('ticker_evidence', {}),
                      "news_category": item.get("news_category") or "company",
-                     "content_available": "headline_and_feed_summary" if item.get("source_excerpt") else "headline_only"}
+                     "content_available": content_available}
             cur.execute("""INSERT INTO scanner_news(fingerprint,signal_id,ticker,scope,title,publisher,url,published_at,
                 analysis_status,fetched_at,provider,canonical_key,original_publisher,collected_at,source_kind,headline_only,
                 source_facts_json,verified_tickers_json,alternate_sources_json,content_hash,updated_at,news_category)

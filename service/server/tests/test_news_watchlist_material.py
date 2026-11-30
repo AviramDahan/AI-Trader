@@ -10,6 +10,46 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from news_only_editorial import watchlist_parts
 from news_watchlist_editorial import decision
+from news_events.yahoo_press_release import SOURCE_KIND, candidate, release_excerpt
+
+
+@pytest.mark.parametrize(('title', 'excerpt'), [
+    ('Serve Robotics Advances Physical AI Services with NVIDIA',
+     'Serve Link has been integrated and validated on NVIDIA DRIVE AGX Thor, with production deployments with select customers planned in 2027.'),
+    ('CORSAIR and NVIDIA Announce Collaboration to Deliver Enterprise XR and AI Infrastructure',
+     'The collaboration centers on CORSAIR PRO FlexGrid VisionStream, a server platform validated against the NVIDIA RTX PRO Server architecture.\n'
+     'The CORSAIR PRO FlexGrid VisionStream is available now.'),
+])
+def test_verified_wire_deployment_enriches_watchlist_only(title, excerpt):
+    row = {'title': title, 'provider': 'yahoo_priority',
+           'source_facts_json': json.dumps({'source_excerpt': excerpt})}
+    assert decision(row, 'NVDA', 'NVIDIA Corporation')[0] == 'watchlist_material_fact_missing'
+    row['source_kind'] = SOURCE_KIND
+    assert decision(row, 'NVDA', 'NVIDIA Corporation')[0] is None
+    assert decision(row, 'NVDA', 'NVIDIA Corporation', allow_wire_integration=False)[0]
+    row['source_facts_json'] = json.dumps({'source_excerpt': excerpt.replace('validated', 'not validated')})
+    assert decision(row, 'NVDA', 'NVIDIA Corporation')[0]
+
+
+def test_yahoo_wire_verifies_same_release_and_only_recovers_article_paragraphs():
+    title = 'Serve Robotics Advances Physical AI Services with NVIDIA'
+    published = '2026-11-30T13:00:00+00:00'
+    item = {'publisher': 'GlobeNewswire', 'title': title, 'age_hours': 1, 'published_at': published,
+            'url': 'https://finance.yahoo.com/technology/ai/articles/serve-130000000.html?redirect=ignore'}
+    key = candidate(item)
+    assert key == (item['url'].split('?')[0], title, 'globenewswire', published)
+    for url in ('https://finance.yahoo.com.evil.test/a.html', 'https://user@finance.yahoo.com/a.html',
+                'https://finance.yahoo.com/a/../other.html', 'http://finance.yahoo.com/a.html'):
+        assert candidate(dict(item, url=url)) is None
+    assert candidate(dict(item, age_hours=4)) is None
+    assert candidate(dict(item, publisher='Independent Blog')) is None
+    meta = {'@type': 'NewsArticle', 'headline': title, 'datePublished': published,
+            'author': {'name': 'Serve Robotics Inc.'}, 'provider': {'name': 'GlobeNewswire'}}
+    paragraph = 'The integration was validated on NVIDIA DRIVE and is available now for developers.'
+    page = f'<script type="application/ld+json">{json.dumps(meta)}</script><div data-testid="article-body"><div><p>{paragraph}</p></div></div><p>Unrelated content</p>'
+    assert release_excerpt(page.encode(), *key[1:]) == paragraph
+    assert release_excerpt(page.encode(), title, 'business wire', published) == ''
+    assert release_excerpt(page.encode(), title, 'globenewswire', '2026-11-30T13:02:00Z') == ''
 
 
 def classify(title, ticker='NVDA', company='NVIDIA Corporation'):

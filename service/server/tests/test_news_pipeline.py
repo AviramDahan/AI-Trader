@@ -19,6 +19,27 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_verified_release_upgrades_same_row_and_survives_thin_refresh(self):
+        from news_events.yahoo_press_release import SOURCE_KIND
+
+        item = self.item(ticker='NVDA')
+        item.update(provider='yahoo_priority', source_kind='headline_metadata', headline_only=True)
+        news_pipeline.ingest_items([item], self.clock)
+        original = self.rows('SELECT id,content_hash FROM scanner_news')[0]
+        release = dict(item, source_kind=SOURCE_KIND, headline_only=False,
+                       source_excerpt='The production integration has been validated on the NVIDIA platform.')
+        news_pipeline.ingest_items([release], self.clock)
+        sql = 'SELECT id,content_hash,headline_only,source_kind,source_facts_json FROM scanner_news'
+        enriched, = self.rows(sql)
+        self.assertEqual(enriched['id'], original['id'])
+        self.assertNotEqual(enriched['content_hash'], original['content_hash'])
+        self.assertEqual(enriched['headline_only'], 0)
+        self.assertEqual(enriched['source_kind'], SOURCE_KIND)
+        self.assertEqual(json.loads(enriched['source_facts_json'])['content_available'], SOURCE_KIND)
+        news_pipeline.ingest_items([dict(item, source_excerpt='Brief Yahoo summary.')], self.clock)
+        self.assertEqual(self.rows(sql), [enriched])
+        self.assertEqual(len(self.rows('SELECT id FROM scanner_news_jobs')), 1)
+
     def test_source_ledger_preserves_yahoo_hints_without_changing_analysis_input(self):
         item=self.item(ticker='NVDA')
         news_pipeline.ingest_items([item],self.clock)
@@ -196,6 +217,33 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             result=news_pipeline._fetch_yahoo_priority({},self.clock)
         self.assertEqual(result['items'][0]['source_excerpt'],'Revenue rose.')
         self.assertTrue(result['items'][0]['headline_only'])
+
+    def test_yahoo_enriches_watched_counterparty_via_rotating_ticker(self):
+        from news_events.yahoo_press_release import SOURCE_KIND
+        from news_subscriptions import personal_delivery_message
+
+        scanner_engine.set_news_watchlist('NVDA', 'NVIDIA Corporation')
+        item = dict(self.item(), title='Serve Robotics Advances Physical AI Services with NVIDIA',
+                    url='https://finance.yahoo.com/technology/ai/articles/serve-130000000.html',
+                    publisher='GlobeNewswire', age_hours=1, provider_tickers=['SERV', 'NVDA'],
+                    source_excerpt='')
+        body = 'Serve Link has been integrated and validated on NVIDIA DRIVE, with production deployments planned in 2027.'
+        with patch.object(news_pipeline, '_priority_tickers', return_value=([('SERV', 'Serve Robotics')], {}, 'test')), \
+             patch('news_watchlist_editorial.enabled', return_value=True), \
+             patch('news_events.yahoo_metadata.fetch_news', return_value=[item, item]), \
+             patch('news_events.yahoo_press_release.load', return_value=body) as load:
+            result = news_pipeline._fetch_yahoo_priority({}, self.clock)
+        load.assert_called_once()
+        self.assertEqual(len(result['items']), 2)
+        self.assertEqual(result['items'][0]['source_excerpt'], body)
+        self.assertEqual(result['items'][0]['source_kind'], SOURCE_KIND)
+        self.assertFalse(result['items'][0]['headline_only'])
+        with patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only',
+                                     'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true'}):
+            news_pipeline.ingest_items(result['items'], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=self.strong_analyzer, at=self.clock)
+            notice, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='watchlist_news'")
+            self.assertTrue(personal_delivery_message(notice))
 
     def test_priority_rotation_reaches_universe_without_technical_candidates(self):
         scanner_engine.set_news_watchlist('INTC','Intel')
