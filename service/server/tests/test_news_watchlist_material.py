@@ -200,6 +200,28 @@ def test_recent_general_news_replay_keeps_attributed_events_and_requires_recessi
 
 
 @pytest.mark.parametrize(('title', 'allowed'), [
+    ("JUST IN: 🇮🇳 India's economy grows 7.9% in Q3 2026, remaining the world's fastest-growing major economy.", True),
+    ('DALLAS FED MFG. BUS. INDEX ACTUAL 6.80 (FORECAST 10.5, PREVIOUS 13.40) $MACRO|FJ', True),
+    ("India's economy could grow 7.9% in Q3 2026", False),
+    ("India's economy grows 7.9% in Q3 2026 if the optimistic scenario materializes", False),
+    ("An analyst forecasts India's economy grows 7.9% in Q3 2026", False),
+    ('DALLAS FED MFG. BUS. INDEX FORECAST 10.5 (PREVIOUS 13.40) $MACRO|FJ', False),
+    ('Saudi Minister Says OPEC May Delay Decision Beyond June If Uncertainty Remains - CNBC', False),
+])
+def test_actual_macro_releases_are_admissible_without_promoting_forecasts(title, allowed):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '') is allowed
+
+
+def test_title_case_acquisition_and_confirmed_oversight():
+    assert classify('CRH Agrees to Acquire Karreman Quarries in Australia', 'CRH', 'CRH plc')[0] is None
+    assert classify('The US House Intel Committee has been dropped from the Jensen Huang hearing - Politico. $NVDA|FJ')[0] is None
+    assert classify('The US House Intel Committee may be dropped from the Jensen Huang hearing - Politico. $NVDA|FJ')[0]
+    assert classify("Nvidia's CEO Huang to still testify to the leaders of the House Committees - Politico. $NVDA|FJ")[0]
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
     ('Micron Technology signs a $2 billion multi-year partnership with Atlas Systems to supply DRAM chips', True),
     ('Atlas Systems enters into a multiyear supply partnership with Micron Technology to deliver DRAM chips', True),
     ('Micron Technology signed a $2.5 billion pact with Atlas Systems to supply DRAM chips', True),

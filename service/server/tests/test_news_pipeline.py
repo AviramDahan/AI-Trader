@@ -19,6 +19,71 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_public_admission_skips_local_crime_and_delivers_actual_macro_once(self):
+        from news_public_importance import outbox_publication_check
+
+        crime = dict(self.item('doj', 'https://www.justice.gov/usao/example'),
+                     title='Syracuse Man Sentenced to 63 Months for Possession with Intent to Distribute Cocaine')
+        release = dict(self.item('telegram_channels', 'https://t.me/financialjuice/2'),
+                       title='DALLAS FED MFG. BUS. INDEX ACTUAL 6.80 (FORECAST 10.5, PREVIOUS 13.40) $MACRO|FJ')
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true'}
+        reviewed = []
+
+        def translate(rows):
+            reviewed.extend(row['title'] for row in rows)
+            return [{'id': row['id'], '_public_translation_only': True,
+                     'title_he': 'מדד הפעילות של הפד בדאלאס עמד על 6.80',
+                     'summary_he': 'הצפי היה 10.5 והנתון הקודם 13.40.'} for row in rows]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([crime, release], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock)
+            rows = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            self.assertEqual(reviewed, [release['title']])
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(outbox_publication_check(rows[0]), (True, None))
+            outcome = self.rows("SELECT status,attempts,last_error FROM scanner_news_jobs WHERE news_id=1")[0]
+            self.assertEqual(outcome, {'status': 'done', 'attempts': 0, 'last_error': 'public_quality_market_fact_missing'})
+
+    def test_market_admission_keeps_specialist_report_and_allows_later_company_review(self):
+        item = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/nvidia-3.html'),
+                    title='Nvidia shares extend premarket gains')
+        report = dict(self.item('telegram_channels', 'https://t.me/financialjuice/4'),
+                      title='Nvidia Reports Q3 FY2027 Financial Results',
+                      source_excerpt='Nvidia reported Q3 FY2027 revenue of $90 billion.')
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true'}
+        scanner_engine.set_news_watchlist('NVDA', 'NVIDIA Corporation')
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([item, report], self.clock)
+            seen = []
+
+            def analyze(rows):
+                seen.extend(row['title'] for row in rows)
+                return self.strong_analyzer(rows)
+
+            news_pipeline.analyze_news_jobs(analyzer=analyze, at=self.clock)
+            self.assertEqual(seen, [report['title']])
+            news_pipeline.ingest_items([dict(item, tickers=['NVDA'])], self.clock)
+            pending = self.rows("""SELECT n.scope,j.status,j.attempts,j.last_error
+                FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id WHERE n.title=?""",
+                (item['title'],))
+            self.assertEqual(pending, [{'scope': 'watchlist', 'status': 'pending', 'attempts': 0, 'last_error': None}])
+
+    def test_title_case_agreed_acquisition_survives_stock_delivery_recheck(self):
+        from news_public_importance import outbox_publication_check
+
+        item = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/crh-acquisition.html', 'CRH'),
+                    title='CRH Agrees to Acquire Karreman Quarries in Australia')
+        with patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only',
+                                     'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true'}):
+            news_pipeline.ingest_items([item], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=self.strong_analyzer, at=self.clock)
+            notice, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='stock_news'")
+            self.assertEqual(outbox_publication_check(notice, general_stock=True), (True, None))
+
     def test_verified_release_upgrades_same_row_and_survives_thin_refresh(self):
         from news_events.yahoo_press_release import SOURCE_KIND
 
