@@ -19,6 +19,53 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_same_day_catchup_recovers_older_unsent_item_once(self):
+        from news_catchup import recover
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        article = dict(self.item('telegram_channels', 'https://t.me/financialjuice/806'),
+                       title='ECB cuts interest rates by 25 basis points',
+                       published_at=(self.clock-timedelta(hours=8)).isoformat())
+        yesterday = dict(article, title='ECB lowers interest rates by 30 basis points',
+                         url='https://t.me/financialjuice/805',
+                         published_at=(self.clock-timedelta(days=1)).isoformat())
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true'}
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([article, yesterday], self.clock)
+            with database.get_db_connection() as conn:
+                conn.execute("UPDATE scanner_news_jobs SET status='stale_skipped'")
+            with database.get_db_connection() as conn:
+                self.assertEqual(recover(conn, self.clock, 20, apply=False)['eligible'], {'market':1})
+                self.assertEqual(recover(conn, self.clock, 20, apply=True)['queued'], 1)
+            with database.get_db_connection() as conn:
+                self.assertEqual(recover(conn, self.clock, 20, apply=True)['queued'], 0)
+            def analyze(rows):
+                self.assertEqual([row['title'] for row in rows], [article['title']])
+                return [{'id': rows[0]['id'], '_public_translation_only':True,
+                         'title_he':'הבנק המרכזי האירופי הוריד את הריבית ב־25 נקודות בסיס',
+                         'summary_he':'הריבית הופחתה.', 'interpretation_he':'הפחתת ריבית עשויה להקל את עלויות המימון.',
+                         'quality_version':PUBLIC_EDITORIAL_VERSION}]
+            news_pipeline.analyze_news_jobs(analyzer=analyze, at=self.clock)
+            notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            self.assertIn('משמעות אפשרית (AI)', notice['message'])
+
+    def test_verified_watchlist_fact_can_publish_without_model_materiality_veto(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from news_subscriptions import personal_delivery_message
+
+        scanner_engine.set_news_watchlist('NVDA', 'NVIDIA Corporation')
+        article = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/issuer-18.html', 'NVDA'),
+                       title='Nvidia Cuts FY2027 Revenue Forecast to $30 Billion')
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true'}
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([article], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                r|{'materiality':'low','quality_version':PUBLIC_EDITORIAL_VERSION}
+                for r in self.strong_analyzer(rows)], at=self.clock)
+            notice, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='watchlist_news'")
+            self.assertIn('משמעות אפשרית (AI)', personal_delivery_message(notice))
+
     def test_public_admission_skips_local_crime_and_delivers_actual_macro_once(self):
         from news_public_importance import outbox_publication_check
 

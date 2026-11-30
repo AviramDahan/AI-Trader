@@ -1506,7 +1506,9 @@ def _compact_stock_notice(row, *, heading, personal=False):
     lines = [subject, f'כותרת: {title}']
     if summary:
         lines.append(summary)
-    if row.get('headline_only'):
+    if explanation := _public_news_explanation(row):
+        lines.append(explanation)
+    elif row.get('headline_only'):
         lines.append('כותרת בלבד')
     elif personal and (interpretation := str(row.get('interpretation_he') or '').strip()):
         interpretation = re.sub(r'^פרשנות AI(?: זהירה)?:\s*', '', interpretation)
@@ -1527,8 +1529,10 @@ def _watchlist_alert_message(row: dict[str, Any]) -> str:
         original = str(row.get('title') or '')
         title, summary = qualified_copy(original, str(row.get('title_he') or original),
                                         row.get('summary_he'))
-        return '\n'.join(watchlist_parts(row['ticker'], title, summary,
-                                         headline_only=bool(row.get('headline_only'))))
+        parts = watchlist_parts(row['ticker'], title, summary, headline_only=bool(row.get('headline_only')))
+        if explanation := _public_news_explanation(row):
+            parts.append(explanation)
+        return '\n'.join(parts)
     return _compact_stock_notice(row, heading='רשימת המעקב · ללא עסקה', personal=True)
 
 
@@ -1577,6 +1581,15 @@ def _telegram_bulletin_text(text: str) -> str:
     return re.sub(r'[ \t]{2,}', ' ', text).strip()
 
 
+def _public_news_explanation(row):
+    from news_quality import PUBLIC_EDITORIAL_VERSION
+
+    text = _telegram_bulletin_text(str(row.get('interpretation_he') or '')).strip()
+    if row.get('quality_version') == PUBLIC_EDITORIAL_VERSION and 0 < len(text) <= 220:
+        return 'משמעות אפשרית (AI): ' + text
+    return ''
+
+
 def _publish_official_macro(cur, news_id, item, current, stamp):
     from news_official_macro import bulletin
     from news_public_importance import enabled as strict_quality
@@ -1608,10 +1621,13 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     if strict_public_quality() and news_only() and not proposed_status_preserved(row.get("title"), title):
         return False
     age = (current - _parse_time(row["published_at"])).total_seconds()
+    from news_catchup import active_catchup
+
     if (row.get("scope") != "market" or _loads(row.get("verified_tickers_json"), []) or
             row.get("provider") not in PROVIDERS or (not translation_only and result.get("related") is not True) or
             not re.search(r"[\u0590-\u05ff]", title) or
-            not 0 <= age <= _int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24) * 3600):
+            not (0 <= age <= _int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24) * 3600
+                 or active_catchup(row, current))):
         return False
     if not translation_only:
         try:
@@ -1657,6 +1673,8 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         from news_notice_importance import add_importance, macro_importance
         annotation = macro_importance((fact.values[0], fact.values[1]) for fact in macro_figures)
         message = add_importance(render(macro_figures), annotation, limit=3420) + f"\n\nפורסם: {_publication_time_he(row['published_at'])}"
+        if explanation := _public_news_explanation(result):
+            message += '\n' + explanation
         return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news",
                                 message, published_at=row["published_at"])
     # Keep source facts and trader-oriented interpretation visibly separate.
@@ -1694,6 +1712,8 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         parts = compact_parts(title,summary, analyst_subject_symbol(row.get('title')) if news_only() else '')
     if interpretation and not compact_analyst and len(interpretation) <= 220:
         parts.append("משמעות אפשרית לסוחר (AI): " + interpretation)
+    if not (report or compact_analyst) and (explanation := _public_news_explanation(result)):
+        parts.append(explanation)
     # General translation/source limitations live in the pinned topic notice.
     # Never remove attribution or uncertainty from the actual reported facts.
     if telegram_post:
@@ -1856,12 +1876,15 @@ def analyze_news_jobs(limit: int | None = None, analyzer: Callable[[list[dict[st
         NEWS_ANALYSIS_LOCK.release()
 
 
-def _expire_public_news_jobs(cur, stamp, cutoff):
+def _expire_public_news_jobs(cur, stamp, cutoff, day_start):
     """Retire a bounded historical batch without deleting its source records."""
+    from news_catchup import CATCHUP_VERSION
+
     rows = cur.execute("""SELECT j.id job_id,n.id news_id FROM scanner_news_jobs j
         JOIN scanner_news n ON n.id=j.news_id
         WHERE j.status IN ('pending','retry') AND n.published_at<?
-        ORDER BY n.published_at,j.id LIMIT 250""", (cutoff,)).fetchall()
+          AND (COALESCE(n.quality_version,0)<>? OR n.published_at<?)
+        ORDER BY n.published_at,j.id LIMIT 250""", (cutoff, CATCHUP_VERSION, day_start)).fetchall()
     if not rows:
         return
     slots = ','.join('?' for _ in rows)
@@ -1909,6 +1932,7 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         # comparison. A long multi-item generation cannot starve fresh news.
         limit = 1
     conn = get_db_connection(); cur = conn.cursor()
+    from news_catchup import CATCHUP_VERSION, day_start
     from operation_mode import news_only
 
     public_cutoff = _z(current - timedelta(
@@ -1917,8 +1941,11 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _begin_news_ingestion(cur)
     _queue_legacy_priority_news(cur, current, stamp)
     if public_cutoff:
-        _expire_public_news_jobs(cur, stamp, public_cutoff)
+        catchup_start = _z(day_start(current))
+        _expire_public_news_jobs(cur, stamp, public_cutoff, catchup_start)
         _retire_market_jobs_without_publishing_evidence(cur, stamp, public_cutoff)
+    else:
+        catchup_start = stamp
     conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
     catchup_slot = int(cur.fetchone()['n']) % 5 == 4
@@ -1929,12 +1956,13 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
          WHERE l.news_id=n.id AND t.status='open' AND t.is_shadow=0 ORDER BY t.id LIMIT 1) thesis
         FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id
         WHERE j.status IN ('pending','retry') AND j.next_attempt_at<=?
-          AND n.published_at>=?
+          AND (n.published_at>=? OR (n.quality_version=? AND n.published_at>=?))
         ORDER BY (CASE WHEN n.scope='market' THEN 90 ELSE j.priority END
           + MIN(30, MAX(0, (julianday(?) - julianday(j.created_at))*1440))
           + CASE WHEN n.scope='market' AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
-          j.id LIMIT ?""", (stamp, public_cutoff, stamp, fresh_cutoff, catchup_slot, fresh_cutoff, limit))
+          j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
+                            fresh_cutoff, catchup_slot, fresh_cutoff, limit))
     rows = [dict(row) for row in cur.fetchall()]; conn.close()
     if not rows:
         from scanner_engine import set_service_status
@@ -2076,9 +2104,10 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 continue
             duplicate=bool(result.get('duplicate_of'))
             cur.execute('''UPDATE scanner_news SET title_he=?,summary_he=?,sentiment=NULL,relevance=NULL,
-                impact=NULL,materiality=NULL,thesis_effect=NULL,interpretation_he=NULL,analysis_status=?,
+                impact=NULL,materiality=NULL,thesis_effect=NULL,interpretation_he=?, quality_version=?,analysis_status=?,
                 analyzed_at=?,analysis_error=NULL,duplicate_of=?,updated_at=? WHERE id=?''',
                 (str(result['title_he'])[:500],str(result['summary_he'])[:1000],
+                 result.get('interpretation_he') or None, result.get('quality_version', row.get('quality_version')),
                  'duplicate_event' if duplicate else 'public_translated',stamp,
                  result.get('duplicate_of') or None,stamp,row['id']))
             cur.execute("UPDATE scanner_news_jobs SET status='done',attempts=attempts+1,last_error=NULL,updated_at=? WHERE id=?",(stamp,row['job_id']))
@@ -2141,11 +2170,16 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             # old headlines as new Telegram alerts.
             continue
         alerts += int(_queue_general_bulletin(cur, row, result, current, stamp))
-        if (related and relevance >= feed_settings()["alert_min_relevance"] and
-                materiality in {"medium", "high"} and sentiment in {"positive", "negative", "mixed", "neutral"}):
+        model_admitted = (related and relevance >= feed_settings()["alert_min_relevance"] and
+                          materiality in {"medium", "high"} and sentiment in {"positive", "negative", "mixed", "neutral"})
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from operation_mode import news_only
+        source_watchlist = (news_only() and row.get('scope') == 'watchlist'
+                            and result.get('quality_version') == PUBLIC_EDITORIAL_VERSION)
+        if model_admitted or source_watchlist:
             cur.execute("""SELECT t.id,t.ticker,t.company FROM scanner_trade_news l JOIN scanner_trades t ON t.id=l.trade_id
                            WHERE l.news_id=? AND t.status='open' AND t.is_shadow=0 ORDER BY t.id""", (row["id"],))
-            trade_rows = [dict(value) for value in cur.fetchall()]
+            trade_rows = [dict(value) for value in cur.fetchall()] if model_admitted else []
             newly_alerted = False
             event_filter, event_values = _same_event_filter("seen", row)
             for trade in trade_rows:
@@ -2195,7 +2229,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                         continue
                     issuer_tickers = watchlist_issuer_tickers(ticker)
                     reason, fact = decision(row, ticker, watched_row["company"]) if editorial else (None, None)
-                    if reason:
+                    if reason or (not model_admitted and (not editorial or not source_watchlist)):
                         continue
                     watched_tickers.update(issuer_tickers)
                     if fact and already_covered(cur, issuer_tickers, fact, row, current, company=watched_row["company"]):
@@ -2215,7 +2249,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                 (row["id"], ticker, version, stamp))
                     alert_row = {**row, "ticker": ticker, "company": watched_row["company"],
                                  "impact": sentiment, "materiality": materiality,
-                                 "summary_he": result.get("summary_he"), "interpretation_he": result.get("interpretation_he")}
+                                 "summary_he": result.get("summary_he"), "interpretation_he": result.get("interpretation_he"),
+                                 "quality_version": result.get("quality_version", 0)}
                     alerts += int(enqueue_telegram(cur, f"watchlist-news:{row['id']}:{version}:{ticker}",
                                      "watchlist_news", _watchlist_alert_message(alert_row), published_at=row['published_at']))
 
@@ -2226,7 +2261,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             cfg = feed_settings()
             version = row.get("content_hash") or "v1"
             from news_public_importance import enabled as strict_public_quality, row_publication_check
-            broad_quality = (materiality in {"medium", "high"}
+            broad_quality = (model_admitted and materiality in {"medium", "high"}
                 and relevance >= max(cfg["broad_alert_min_relevance"],.80 if strict_public_quality() else 0)
                 and row_publication_check(row)[0])
             covered = {ticker for ticker, group in watchlist_groups.items() if watched_tickers.intersection(group)}
@@ -2253,7 +2288,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                  "title_he": result.get("title_he"),
                                  "impact": sentiment, "materiality": materiality,
                                  "summary_he": result.get("summary_he"),
-                                 "interpretation_he": result.get("interpretation_he")}
+                                 "interpretation_he": result.get("interpretation_he"),
+                                 "quality_version": result.get("quality_version", 0)}
                     alerts += int(enqueue_telegram(cur, f"stock-news:{row['id']}:{version}:{','.join(allowed)}",
                                      "stock_news", _stock_broadcast_alert_message(alert_row), published_at=row['published_at']))
 
