@@ -47,6 +47,31 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             outcome = self.rows("SELECT status,attempts,last_error FROM scanner_news_jobs WHERE news_id=1")[0]
             self.assertEqual(outcome, {'status': 'done', 'attempts': 0, 'last_error': 'public_quality_market_fact_missing'})
 
+    def test_public_translation_and_delivery_admit_executed_liquidity_operation_only(self):
+        from news_public_importance import outbox_publication_check
+
+        executed = dict(self.item('telegram_channels', 'https://t.me/financialjuice/5'),
+                        title='NY Fed Accepts $16.918 Bln Of $16.918 Bln Submitted To SRF')
+        proposed = dict(executed, url='https://t.me/financialjuice/6',
+                        title='NY Fed May Accept $16.918 Bln Of $16.918 Bln Submitted To SRF')
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true'}
+        reviewed = []
+
+        def translate(rows):
+            reviewed.extend(row['title'] for row in rows)
+            return [{'id': row['id'], '_public_translation_only': True,
+                     'title_he': 'הפד בניו יורק אישר בקשות ריפו בסך 16.918 מיליארד דולר',
+                     'summary_he': 'אושר מלוא הסכום שהוגש למתקן הריפו.'} for row in rows]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([proposed, executed], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock)
+            notice, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            self.assertEqual(outbox_publication_check(notice), (True, None))
+        self.assertEqual(reviewed, [executed['title']])
+
     def test_market_admission_keeps_specialist_report_and_allows_later_company_review(self):
         item = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/nvidia-3.html'),
                     title='Nvidia shares extend premarket gains')
