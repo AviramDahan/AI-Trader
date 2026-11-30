@@ -264,6 +264,22 @@ def test_acquisition_identity_preserves_target_across_headline_styles():
 
 
 @pytest.mark.parametrize(('title', 'allowed'), [
+    ('NY Fed Accepts $16.918 Bln Of $16.918 Bln Submitted To SRF', True),
+    ('Federal Reserve accepts $3.2 billion of $4 billion submitted to Standing Repo Facility', True),
+    ('Bank of Canada accepted C$2.5 billion of C$3 billion submitted to the overnight repo operation', True),
+    ('19 Counterparties Takes $242 Mln At Fed Reverse Repo (prev $350 Mln, 1 Bid)', True),
+    ('NY Fed May Accept $16.918 Bln Of $16.918 Bln Submitted To SRF', False),
+    ('NY Fed Opens SRF Window With A Maximum Size Of $100 Billion', False),
+    ('Example Capital Accepts $4 Billion Of $4 Billion Submitted To Repo Facility', False),
+    ('US Crude Oil Futures Settle At $82.40/Bbl, Down 68 Cents, 0.82 Pct', False),
+])
+def test_central_bank_operations_require_named_authority_and_actual_use(title, allowed):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '') is allowed
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
     ('Micron Technology signs a $2 billion multi-year partnership with Atlas Systems to supply DRAM chips', True),
     ('Atlas Systems enters into a multiyear supply partnership with Micron Technology to deliver DRAM chips', True),
     ('Micron Technology signed a $2.5 billion pact with Atlas Systems to supply DRAM chips', True),

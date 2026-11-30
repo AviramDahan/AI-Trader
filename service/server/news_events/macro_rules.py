@@ -72,6 +72,27 @@ def reported_activity_release(title):
                 or (_GDP_CHANGE.search(title) and not _CONDITIONAL_GDP.search(title)))
 
 
+_REPO_AUTHORITY = r'(?:NY Fed|New York Fed|Federal Reserve Bank of New York|'+_RATE_CENTRAL_BANK+r')'
+_REPO_OPERATION = (r'(?:SRF|(?:standing|overnight) repo (?:facility|operation)|'
+                   r'(?:overnight )?reverse repo(?: (?:facility|operation))?|ON RRP)')
+_REPO_AMOUNT = (r'(?:US\$|C\$|A\$|HK\$|NZ\$|\$|€|£|USD\s+|CAD\s+|EUR\s+|GBP\s+)'
+                r'\s*\d+(?:\.\d{1,4})?\s*(?:million|billion|trillion|mln|bln|tln)')
+_REPO_SUFFIX = r'(?:\s+(?:\$MACRO)?\|FJ|\|FJ)?\s*\.?$'
+_REPO_ALLOCATION = re.compile(
+    _ACTIVITY_PREFIX+_REPO_AUTHORITY+r'\s+(?:accepts?|accepted|allots?|allotted)\s+'
+    +_REPO_AMOUNT+r'\s+of\s+'+_REPO_AMOUNT+r'\s+(?:submitted|bid)\s+(?:to|in)\s+'
+    r'(?:the\s+)?'+_REPO_OPERATION+_REPO_SUFFIX, re.I)
+_REPO_TAKEUP = re.compile(
+    _ACTIVITY_PREFIX+r'\d+\s+counterpart(?:y|ies)\s+(?:takes?|took)\s+'
+    +_REPO_AMOUNT+r'\s+(?:at|in)\s+(?:the\s+)?'+_REPO_AUTHORITY+r'\s+'+_REPO_OPERATION+
+    r'\s*\((?:previous|prev)\s+'+_REPO_AMOUNT+r'[,;]\s*\d+\s+bids?\)'+_REPO_SUFFIX, re.I)
+
+
+def reported_liquidity_operation(title):
+    """Admit executed central-bank allocations or take-up with stated context."""
+    return bool(_REPO_ALLOCATION.fullmatch(title) or _REPO_TAKEUP.fullmatch(title))
+
+
 _POLICY_RATE = r'(?:(?:(?:key|policy|benchmark)(?: interest)?|interest|cash|repo|bank) rate)'
 _RATE_PERCENT = r'[+-]?[0-9]{1,3}(?:\.[0-9]{1,4})?%'
 FORMAL_RATE_DECISION = re.compile(
