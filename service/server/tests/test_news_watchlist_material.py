@@ -157,3 +157,24 @@ def test_recent_general_news_replay_keeps_attributed_events_and_requires_recessi
     from news_topic_materiality import market_has_material_fact
 
     assert market_has_material_fact(title, '') is allowed
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
+    ('Micron Technology signs a $2 billion multi-year partnership with Atlas Systems to supply DRAM chips', True),
+    ('Atlas Systems enters into a multiyear supply partnership with Micron Technology to deliver DRAM chips', True),
+    ('Micron Technology signed a $2.5 billion pact with Atlas Systems to supply DRAM chips', True),
+    ('Micron Technology signs a multiyear partnership with Atlas Systems to explore new opportunities', False),
+    ('Micron Technology plans to sign a $2 billion partnership with Atlas Systems to supply DRAM chips', False),
+    ('Micron Technology to enter a $2 billion partnership with Atlas Systems to supply DRAM chips', False),
+    ('Micron Technology has not signed a multiyear partnership with Atlas Systems to supply DRAM chips', False),
+    ('Micron Technology signs a $2 billion non-binding partnership with Atlas Systems to supply DRAM chips', False),
+    ('Micron Technology signs a partnership with Atlas Systems to supply DRAM chips', False),
+    ('Micron Technology signs a multiyear partnership with a customer to supply DRAM chips', False),
+    ('Atlas Systems signs a multiyear partnership with another manufacturer to supply chips that compete with Micron', False),
+    ('Micron supplier Atlas Systems signs a multiyear partnership with Vector to supply DRAM chips', False),
+    ('Micron Technology (MU) Is Part Of New Long Term DRAM Supply Talks', False),
+    ('Corsair & NVIDIA report pact to deliver enterprise XR & AI.|FJ', False),
+])
+def test_watchlist_requires_a_signed_and_specific_supply_partnership(title, allowed):
+    ticker, company = ('NVDA', 'NVIDIA Corporation') if title.startswith('Corsair') else ('MU', 'Micron Technology Inc.')
+    assert (classify(title, ticker, company)[0] is None) is allowed
