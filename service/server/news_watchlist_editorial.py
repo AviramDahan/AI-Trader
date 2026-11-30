@@ -54,9 +54,18 @@ _EXPORT = re.compile(r'\bexport (?:controls?|restrictions?|curbs?|bans?|licen[cs
 _EXPORT_PRODUCT = re.compile(r'\b(?:H20|H200|H100|A100|B200|GB200|GB300|MI300X)\b', re.I)
 _EXPORT_MARKET = re.compile(r'\b(?:china|russia|united arab emirates|saudi arabia)\b', re.I)
 _DEAL = re.compile(
-    r"\b(?P<action>agrees? to (?:buy|acquire|purchase)|signs? (?:a |an )?(?:deal|agreement) to acquire|"
+    r"(?i:\b(?P<action>agrees? to (?:buy|acquire|purchase)|signs? (?:a |an )?(?:deal|agreement) to acquire|"
     r"completes? (?:its |the )?(?:acquisition|purchase) of|closes? (?:its |the )?(?:acquisition|purchase) of)"
-    r"\s+(?P<target>[A-Z][\w&.\-'’]*(?:\s+[A-Z][\w&.\-'’]*){0,4})\b")
+    r"\s+)(?P<target>[A-Z][\w&.\-'’]*"
+    r"(?:\s+(?!(?i:in|for|from|after|amid|with|as|at)\b)(?:(?i:of)\s+)?[A-Z][\w&.\-'’]*){0,4})\b")
+_HEARING_SCOPE_CHANGE = re.compile(
+    r'^\s*(?:the )?(?:U\.?S\.? )?(?P<committee>'
+    r'(?:House|Senate|Congressional|(?:[A-Za-z-]+\s+){0,3}Parliament(?:ary)?)'
+    r'\s+[\w -]{2,55}?\s+Committee)\s+'
+    r'(?:(?:has been|was)\s+(?P<passive>dropped|removed|added)\s+(?:from|to)|'
+    r'(?P<active>withdraws?|withdrew)\s+from|(?P<join>joins?|joined))\s+'
+    r'(?:the )?(?P<hearing>[^.!?;$]{2,100}?\bhearing)\b', re.I)
+_SOURCE_TICKER_SUFFIX = re.compile(r'(?P<ticker>\$[A-Z][A-Z0-9.-]{0,9})\s*$')
 _VALUE = re.compile(r'(?<!\w)(?:[$€£]\s*\d[\d,]*(?:\.\d+)?\s*(?:trillion|billion|million|bn|m)?|'
                     r'\d[\d,]*(?:\.\d+)?\s*(?:percent|%))(?!\w)', re.I)
 _SCOPE_CHANGE = re.compile(r'\b(?:revised|amended|expanded scope|new exception|effective date|'
@@ -145,8 +154,15 @@ def _material_key(title, subject):
         target = match['target'].casefold().rstrip('.')
         if subject(lead[:match.start()]) and not subject(match['target']) and not re.search(
                 r'\b(?:assets|business|unit|division|stake|shares|from)\b', lead[match.end():], re.I):
-            phase = 'closed' if match['action'].startswith(('complete', 'close')) else 'signed'
+            phase = 'closed' if match['action'].casefold().startswith(('complete', 'close')) else 'signed'
             return MaterialEvent(('acquisition', phase, target), _value_set(lead))
+    if match := _HEARING_SCOPE_CHANGE.search(lead):
+        ticker_suffix = _SOURCE_TICKER_SUFFIX.search(lead)
+        if subject(match['hearing']) or (ticker_suffix and subject(ticker_suffix['ticker'])):
+            committee = re.sub(r'\bintel\b', 'intelligence', match['committee'].casefold())
+            removed = match['active'] or (match['passive'] or '').casefold() in {'dropped', 'removed'}
+            action = 'removed' if removed else 'added'
+            return MaterialEvent(('hearing_scope', committee, action), frozenset())
     return None
 
 

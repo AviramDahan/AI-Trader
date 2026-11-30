@@ -200,6 +200,70 @@ def test_recent_general_news_replay_keeps_attributed_events_and_requires_recessi
 
 
 @pytest.mark.parametrize(('title', 'allowed'), [
+    ("JUST IN: 🇮🇳 India's economy grows 7.9% in Q3 2026, remaining the world's fastest-growing major economy.", True),
+    ('DALLAS FED MFG. BUS. INDEX ACTUAL 6.80 (FORECAST 10.5, PREVIOUS 13.40) $MACRO|FJ', True),
+    ("India's economy could grow 7.9% in Q3 2026", False),
+    ("India's economy grows 7.9% in Q3 2026 if the optimistic scenario materializes", False),
+    ("An analyst forecasts India's economy grows 7.9% in Q3 2026", False),
+    ('DALLAS FED MFG. BUS. INDEX FORECAST 10.5 (PREVIOUS 13.40) $MACRO|FJ', False),
+    ('Saudi Minister Says OPEC May Delay Decision Beyond June If Uncertainty Remains - CNBC', False),
+])
+def test_actual_macro_releases_are_admissible_without_promoting_forecasts(title, allowed):
+    from news_topic_materiality import market_has_material_fact
+
+    assert market_has_material_fact(title, '') is allowed
+
+
+def test_title_case_acquisition_and_confirmed_oversight():
+    assert classify('CRH Agrees to Acquire Karreman Quarries in Australia', 'CRH', 'CRH plc')[0] is None
+    assert classify('The US House Intel Committee has been dropped from the Jensen Huang hearing - Politico. $NVDA|FJ')[0] is None
+    assert classify('The US House Intel Committee may be dropped from the Jensen Huang hearing - Politico. $NVDA|FJ')[0]
+    assert classify("Nvidia's CEO Huang to still testify to the leaders of the House Committees - Politico. $NVDA|FJ")[0]
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
+    ("Kenya's economy expanded 4.2% in the second quarter", True),
+    ('Peru GDP contracted by 0.6% in Q4 2026', True),
+    ('Finland GDP grows 0.7% in Q1 2026', True),
+    ('Philadelphia Federal Reserve manufacturing activity survey actual -3.1 (forecast 2.0, previous 1.2)', True),
+    ('South Korea manufacturing PMI final actual 51.1 (estimate 50.9; prev 50.6)', True),
+    ('Vietnam industrial production actual 7.5% (forecast 7.0%, previous 7.1%)', True),
+    ("Kenya's economy expanded 4.2% in Q2 in an optimistic forecast scenario", False),
+    ("Acme's economy grows 15% in the second quarter", False),
+    ('Philadelphia Fed manufacturing activity survey forecast -3.1 (previous 1.2)', False),
+    ('Bank of Acme manufacturing activity survey actual -3.1 (forecast 2.0, previous 1.2)', False),
+])
+def test_new_activity_rule_generalizes_across_economies_and_formal_release_formats(title, allowed):
+    from news_events.macro_rules import reported_activity_release
+
+    assert reported_activity_release(title) is allowed
+
+
+@pytest.mark.parametrize(('title', 'ticker', 'company', 'allowed'), [
+    ('Senate Banking Committee withdraws from the Wells Fargo oversight hearing - MarketWatch', 'WFC', 'Wells Fargo', True),
+    ('European Parliament Trade Committee joined the Apple competition hearing', 'AAPL', 'Apple Inc.', True),
+    ('Australian Parliament Industry Committee was removed from the Microsoft inquiry hearing', 'MSFT', 'Microsoft Corp.', True),
+    ('Micron Technology Completes Its Acquisition of Example Systems', 'MU', 'Micron Technology', True),
+    ('Senate Banking Committee may withdraw from the Wells Fargo oversight hearing', 'WFC', 'Wells Fargo', False),
+    ('Board Audit Committee was removed from the Apple oversight hearing', 'AAPL', 'Apple Inc.', False),
+    ('Senate Banking Committee withdraws from the Citigroup oversight hearing - Wells Fargo reacts', 'WFC', 'Wells Fargo', False),
+])
+def test_company_rules_generalize_without_matching_an_incidental_issuer(title, ticker, company, allowed):
+    assert (classify(title, ticker, company)[0] is None) is allowed
+
+def test_active_and_passive_oversight_updates_share_the_same_event():
+    active = classify('Senate Banking Committee withdraws from the Wells Fargo oversight hearing', 'WFC', 'Wells Fargo')
+    passive = classify('Senate Banking Committee was removed from the Wells Fargo oversight hearing', 'WFC', 'Wells Fargo')
+    assert active[0] is None and active == passive
+
+
+def test_acquisition_identity_preserves_target_across_headline_styles():
+    standard = classify('Acme agrees to acquire Bank of Example in Canada', 'ACME', 'Acme Inc.')
+    uppercase = classify('ACME AGREES TO ACQUIRE BANK OF EXAMPLE IN CANADA', 'ACME', 'Acme Inc.')
+    assert standard[0] is None and standard == uppercase
+
+
+@pytest.mark.parametrize(('title', 'allowed'), [
     ('Micron Technology signs a $2 billion multi-year partnership with Atlas Systems to supply DRAM chips', True),
     ('Atlas Systems enters into a multiyear supply partnership with Micron Technology to deliver DRAM chips', True),
     ('Micron Technology signed a $2.5 billion pact with Atlas Systems to supply DRAM chips', True),

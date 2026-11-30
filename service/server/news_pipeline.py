@@ -1177,6 +1177,15 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             cur.execute('SELECT verified_tickers_json FROM scanner_news WHERE id=?', (news_id,))
             verified = set(_loads(cur.fetchone()['verified_tickers_json'], [])) | set(item['tickers'])
             cur.execute('UPDATE scanner_news SET verified_tickers_json=? WHERE id=?', (_json(sorted(verified)), news_id))
+            if existing and existing['scope'] == 'market' and final_scope != 'market':
+                # A newly identified issuer must get the normal company review
+                # even if its earlier tickerless copy failed market admission.
+                cur.execute("""UPDATE scanner_news_jobs SET status='pending',next_attempt_at=?,last_error=NULL,updated_at=?
+                    WHERE news_id=? AND status='done' AND last_error='public_quality_market_fact_missing'""",
+                            (stamp, stamp, news_id))
+                if cur.rowcount:
+                    cur.execute("UPDATE scanner_news SET analysis_status='pending_analysis',updated_at=? WHERE id=?",
+                                (stamp, news_id))
         if not existing and item['provider'] == 'bea' and final_scope == 'market':
             _publish_official_macro(cur, news_id, item, current, stamp)
     return {"received": len(items), "inserted": inserted, "sources": sources, "linked": linked,
@@ -1862,6 +1871,36 @@ def _expire_public_news_jobs(cur, stamp, cutoff):
                 (stamp, *(row['news_id'] for row in rows)))
 
 
+def _retire_market_jobs_without_publishing_evidence(cur, stamp, cutoff):
+    """Check the same source facts used by publication before spending model time."""
+    from news_public_importance import enabled, row_publication_check
+    from news_quality import public_translation_only
+    from news_report_routing import is_company_report
+
+    if not enabled() or os.getenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'false').lower() != 'true':
+        return
+    rows = cur.execute("""SELECT n.*,j.id job_id FROM scanner_news_jobs j
+        JOIN scanner_news n ON n.id=j.news_id
+        WHERE j.status IN ('pending','retry') AND j.next_attempt_at<=?
+          AND n.scope='market' AND n.ticker IS NULL AND n.signal_id IS NULL
+          AND (n.verified_tickers_json IS NULL OR n.verified_tickers_json IN ('','[]'))
+          AND n.published_at>=? AND (n.quality_version IS NULL OR n.quality_version<>-2)
+        ORDER BY n.published_at DESC,j.id LIMIT 80""", (stamp, cutoff)).fetchall()
+    for record in rows:
+        row = dict(record)
+        if not public_translation_only(row):
+            continue
+        facts = _loads(row.get('source_facts_json'), {})
+        if is_company_report(row['title'], facts.get('source_excerpt', '') if isinstance(facts, dict) else ''):
+            continue
+        allowed, reason = row_publication_check(row, event_type='market_news')
+        if not allowed:
+            cur.execute("UPDATE scanner_news_jobs SET status='done',last_error=?,updated_at=? WHERE id=?",
+                        (reason, stamp, row['job_id']))
+            cur.execute("UPDATE scanner_news SET analysis_status='irrelevant',updated_at=? WHERE id=?",
+                        (stamp, row['id']))
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     current, stamp = _now(at), _z(at)
     limit = limit or feed_settings()["analysis_batch"]
@@ -1879,6 +1918,7 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     _queue_legacy_priority_news(cur, current, stamp)
     if public_cutoff:
         _expire_public_news_jobs(cur, stamp, public_cutoff)
+        _retire_market_jobs_without_publishing_evidence(cur, stamp, public_cutoff)
     conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
     catchup_slot = int(cur.fetchone()['n']) % 5 == 4

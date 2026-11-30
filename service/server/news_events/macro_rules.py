@@ -43,6 +43,35 @@ _RATE_CENTRAL_BANK = (
     r'People[\x27\u2019]s Bank of China|PBOC|Banco Central do Brasil|Bank of Israel|'
     r'Swiss National Bank|Norges Bank|Riksbank|Bank of Korea|Central Bank of Turkey)')
 _RATE_AUTHORITY = r'(?:'+_RATE_JURISDICTION+'|'+_RATE_CENTRAL_BANK+')'
+_GDP_JURISDICTION = (r'(?:'+_RATE_JURISDICTION+r'|France|French|Germany|German|Italy|Italian|'
+                     r'Spain|Spanish|Belgium|Belgian|Netherlands|Dutch|Portugal|Portuguese|'
+                     r'Greece|Greek|Austria|Austrian|Finland|Finnish|Ireland|Irish|Singapore|'
+                     r'Vietnam|Vietnamese|Egypt|Egyptian|Nigeria|Nigerian|Kenya|Kenyan)')
+_ACTIVITY_PREFIX = r'^(?:(?:JUST IN|BREAKING):?\s*)?(?:[\U0001F1E6-\U0001F1FF]{2}\s*)?'
+_GDP_CHANGE = re.compile(
+    _ACTIVITY_PREFIX+r'(?:'+_GDP_JURISDICTION+r"(?:['’]s)?\s+economy|(?:[\w.-]+\s+){0,4}GDP)\s+"
+    r'(?:grows?|grew|expands?|expanded|contracts?|contracted|shrank|shrinks?|rises?|rose|drops?|dropped|fell)\s+'
+    r'(?:by\s+)?'+_RELEASE_NUMBER+r'\s*%\s+(?:in\s+)?'
+    r'(?:Q[1-4]|(?:the\s+)?(?:first|second|third|fourth) quarter)\b', re.I)
+_ECONOMIC_INDEX_ACTUAL = re.compile(
+    _ACTIVITY_PREFIX+r'(?:(?:[A-Za-z.-]+\s+){1,4}(?:Fed|Federal Reserve)\s+'
+    r'(?:MFG\.? BUS\.? INDEX|manufacturing (?:business |activity )?(?:index|survey))|'
+    r'(?:[A-Za-z.-]+\s+){0,4}(?:(?:services|manufacturing|composite)\s+PMI|'
+    r'(?:consumer|business) confidence index|industrial production(?: index)?))'
+    r'\s+(?:(?:flash|final|preliminary)\s+)?actual\s*:?\s*'+_RELEASE_NUMBER+
+    r'\s*%?\s*\((?:forecast|est(?:imate)?)\s+'+_RELEASE_NUMBER+
+    r'\s*%?[,;]\s*(?:previous|prev)\s+'+_RELEASE_NUMBER+r'\s*%?\)'+_RELEASE_SUFFIX, re.I)
+_CONDITIONAL_GDP = re.compile(
+    r'\?|\b(?:if|may|might|could|would|expected|expects?|estimates?|forecasts?|projected|'
+    r'scenarios?|previews?|projections?)\b', re.I)
+
+
+def reported_activity_release(title):
+    """Recognize an actual economic metric with a stated period or comparison."""
+    return bool(_ECONOMIC_INDEX_ACTUAL.fullmatch(title)
+                or (_GDP_CHANGE.search(title) and not _CONDITIONAL_GDP.search(title)))
+
+
 _POLICY_RATE = r'(?:(?:(?:key|policy|benchmark)(?: interest)?|interest|cash|repo|bank) rate)'
 _RATE_PERCENT = r'[+-]?[0-9]{1,3}(?:\.[0-9]{1,4})?%'
 FORMAL_RATE_DECISION = re.compile(

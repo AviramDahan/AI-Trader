@@ -156,10 +156,14 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
 
 def market_has_material_fact(title, excerpt):
     """A broad macro release, economic decision or market disruption."""
+    from news_events.macro_rules import reported_activity_release
+
     title = ' '.join(str(title or '').split())[:1000]
     if _OPINION.search(title) or (_RECESSION_CLAIM.search(title) and not _RECESSION_EVIDENCE.search(title)):
         return False
     if releases(title, excerpt):
+        return True
+    if reported_activity_release(title):
         return True
     factual_headline = re.split(r'\bif\b', title, maxsplit=1, flags=re.I)[0]
     shipping = _SHIPPING_REPORT.search(factual_headline)
