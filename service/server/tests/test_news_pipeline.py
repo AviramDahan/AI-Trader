@@ -19,6 +19,35 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_unvetoed_market_and_watchlist_use_delivery_without_quality_thresholds(self):
+        from news_public_importance import outbox_publication_check
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from news_subscriptions import personal_delivery_message
+
+        scanner_engine.set_news_watchlist('NVDA', 'NVIDIA Corporation')
+        rows = [dict(self.item('telegram_channels', 'https://t.me/financialjuice/310'),
+                     title='Central bank press conference opening remarks'),
+                dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/nvidia.html', 'NVDA'),
+                     title='Nvidia shares extend premarket gains'),
+                dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/intel.html', 'INTC'),
+                     title='Intel discusses the agenda for its next conference')]
+        env = {'AI_TRADER_OPERATION_MODE':'news_only', 'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false'}
+
+        def analyzed(batch):
+            return [{'id':r['id'], 'related':True, 'quality_version':PUBLIC_EDITORIAL_VERSION,
+                     '_public_translation_only':r['scope']=='market', 'title_he':'עדכון קצר מהמקור',
+                     'summary_he':'המקור מסר עדכון.', 'interpretation_he':'הידיעה מתארת את העדכון.'} for r in batch]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items(rows, self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyzed, at=self.clock)['alerts'], 3)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyzed, at=self.clock)['alerts'], 0)
+            market, stock, watch = self.rows("SELECT * FROM scanner_telegram_outbox ORDER BY event_type")
+            self.assertEqual(outbox_publication_check(market), (True,None))
+            self.assertEqual(outbox_publication_check(stock, general_stock=True), (True,None))
+            self.assertIn('משמעות אפשרית (AI)', personal_delivery_message(watch))
+
     def test_same_day_catchup_recovers_older_unsent_item_once(self):
         from news_catchup import recover
         from news_quality import PUBLIC_EDITORIAL_VERSION

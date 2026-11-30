@@ -50,7 +50,7 @@ def _checkpointed(stage, function, context, args, kwargs):
     from ai_routing import MODEL, DIGEST, enabled, openrouter_fallback_enabled
     schema = kwargs.get('schema')
     stages = {'source_analysis','quality_review','editorial_repair','repair_review','event_deduplication',
-              'public_translation','public_translation_review'}
+              'public_translation','public_translation_review','public_explanation'}
     if not (context and stage in stages and isinstance(schema,dict) and enabled()
             and not openrouter_fallback_enabled()):
         return function(*args, **kwargs)

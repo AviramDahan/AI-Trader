@@ -106,7 +106,11 @@ def event_publication_check(event):
 
 def outbox_publication_check(row, *, general_stock=False):
     """Recheck retained pending public messages; never replay/rewrite sent keys."""
-    if not enabled() or row.get('event_type') not in ('stock_news','market_news'):return True,None
+    from news_quality import unvetoed_public_flow
+
+    ungated = unvetoed_public_flow()
+    if (not enabled() and not ungated) or row.get('event_type') not in ('stock_news','market_news'):
+        return True,None
     from database import get_db_connection
     from news_events.control import state
     key=row.get('dedupe_key','')
@@ -136,10 +140,12 @@ def outbox_publication_check(row, *, general_stock=False):
                         or selected!=sorted(set(selected)) or not set(selected)<=set(verified)):
                     return False,'public_quality_source_version_unverified'
             audit=c.execute('SELECT content_version FROM news_publication_audit WHERE news_id=?',(record['id'],)).fetchone()
-            version=audit['content_version'] if audit else record.get('content_hash') or 'v1'
+            version=audit['content_version'] if audit and not ungated else record.get('content_hash') or 'v1'
             if (parts[2]!=version or record.get('analysis_status') not in ('analyzed','public_translated')
                     or record.get('analysis_error') or record.get('duplicate_of')):
                 return False,'public_quality_source_version_unverified'
+            if ungated:
+                return True,None
             if record['analysis_status']!='public_translated':
                 from news_pipeline import feed_settings, _float_env
                 relevance=record.get('relevance')

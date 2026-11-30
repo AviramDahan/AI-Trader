@@ -51,6 +51,7 @@ def test_source_translation_cannot_see_thesis_or_previous_generated_text():
 def test_public_editorial_pipeline_translates_explains_then_checks_original_peers(monkeypatch):
     monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
     monkeypatch.setenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'true')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'true')
     value = row() | {'thesis':None, 'scope':'watchlist'}
     translated = {key:draft()[key] for key in ('title_he','summary_he')}
     assessed = dict(faithful=True, fluent_hebrew=True, unsupported_claims=False, explanation='ok',
@@ -63,6 +64,23 @@ def test_public_editorial_pipeline_translates_explains_then_checks_original_peer
     assert 'previous_sources' not in second and [p['id'] for p in third['previous_sources']] == [8]
     assert result['interpretation_he'] == assessed['interpretation_he']
     assert result['quality_version'] == quality.PUBLIC_EDITORIAL_VERSION
+
+
+def test_unvetoed_news_explains_without_model_quality_grading_before_deduplication(monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED', 'true')
+    monkeypatch.setenv('STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED', 'false')
+    value = row() | {'thesis': None, 'scope': 'watchlist'}
+    translated = {'title_he':'החברה מסרה עדכון קצר', 'summary_he':''}
+    with patch('news_quality.recent_events', return_value=[row()|{'id':8}]), patch('scanner_engine._ollama_json',
+            side_effect=[translated, {'interpretation_he':'החברה מסרה פרטים מוגבלים.'},
+                         {'duplicate_of':8,'material_new_fact':False}]) as model:
+        result = quality.analyze_one(value)
+    assert len(model.call_args_list) == 3
+    assert 'translation' in model.call_args_list[1].args[1]
+    assert 'previous_sources' in model.call_args_list[2].args[1]
+    assert 'materiality' not in result and 'relevance' not in result
+    assert result['duplicate_of'] == 8
 
 
 def test_invalid_boolean_fails_closed():

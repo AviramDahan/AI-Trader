@@ -435,7 +435,9 @@ def _prepare(row, now=None, fetcher=None):
 
 
 def review(row, analyzer):
-    if not enabled():
+    from news_quality import public_editorial_flow, unvetoed_public_flow
+
+    if not enabled() or (public_editorial_flow(row) and unvetoed_public_flow()):
         return analyzer(row)
     prepared = prepare(row)
     if '_evidence_terminal' in prepared:
@@ -452,7 +454,7 @@ def review(row, analyzer):
         return error
     # A date/format change never starts a new analysis. Model/prompt/thesis and
     # routing context changes may require a fresh assessment, not fresh facts.
-    from news_quality import public_translation_only, public_editorial_flow
+    from news_quality import public_translation_only
     cache_version = (VERSION + ':public-editorial-v1' if public_editorial_flow(row) else
                      VERSION + ':public-translation-v1' if public_translation_only(row) else VERSION)
     key = digest('|'.join((cache_version, str(row['id']), version, str(row.get('thesis') or ''),
