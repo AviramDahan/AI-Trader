@@ -73,6 +73,17 @@ _NON_COMPANY = re.compile(r'\b(?:affairs? during talks|personal affairs?|bought 
                           r'net worth|options bet|paper gain|hedge fund manager|national treasure)\b', re.I)
 _CONTEXT_ONLY = re.compile(r'\b(?:on hopes|tracking|following|riding|in sympathy with|on the heels of|'
                            r'sparked by|lifts? (?:chip stocks|equities))\b', re.I)
+_INTEGRATION_HEADLINE = re.compile(r'\b(?:collaboration|integration|partners? with|advances? .+ with)\b', re.I)
+_VALIDATED_PLATFORM = re.compile(
+    r'\b(?:integrated and validated|validated|certified)\s+(?:on|against|for|within)\s+(?P<platform>[^.!?;]{1,110})',
+    re.I,
+)
+_COMMERCIAL_MILESTONE = re.compile(
+    r'\b(?:is|are) available now\b|\bproduction deployments?\b.{0,100}\b20\d{2}\b', re.I)
+_AVAILABLE_PRODUCT = re.compile(
+    r'^(?:The )?(?P<name>[A-Z][\w-]*(?: [A-Z][\w-]*){1,7}) (?:is|are) available now\b')
+_UNVERIFIED_MILESTONE = re.compile(
+    r'\b(?:not|never|pending|prototype|proof of concept|demo only|subject to validation)\b', re.I)
 
 
 @dataclass(frozen=True)
@@ -186,7 +197,35 @@ def _leadership_key(title):
     return ('ceo_return', name) if len(name) >= 3 else None
 
 
-def decision(row, ticker, company):
+def wire_integration_headline(title):
+    return bool(_INTEGRATION_HEADLINE.search(title) and not UNCONFIRMED.search(title))
+
+
+def _verified_wire_integration(row, title, subject):
+    from news_events.yahoo_press_release import SOURCE_KIND
+
+    if (row.get('provider') != 'yahoo_priority' or row.get('source_kind') != SOURCE_KIND
+            or not subject(title) or not wire_integration_headline(title)):
+        return False
+    excerpt = source_facts(row)['source_excerpt']
+    sentences = re.split(r'(?<=[.!?])\s+|\n+', excerpt)
+    for index, sentence in enumerate(sentences):
+        match = _VALIDATED_PLATFORM.search(sentence)
+        if not match or not subject(match['platform']) or _UNVERIFIED_MILESTONE.search(sentence):
+            continue
+        # The commercial milestone must belong to the same product context.
+        # A separate paragraph is eligible only if it names the validated product.
+        if _COMMERCIAL_MILESTONE.search(sentence):
+            return True
+        for later in sentences[index + 1:]:
+            available = _AVAILABLE_PRODUCT.search(later)
+            if (available and available['name'] in sentence[:match.start()]
+                    and not _UNVERIFIED_MILESTONE.search(later)):
+                return True
+    return False
+
+
+def decision(row, ticker, company, *, allow_wire_integration=True):
     """Return a reason to skip the watchlist, and an optional exact event family."""
     import news_pipeline
 
@@ -227,7 +266,8 @@ def decision(row, ticker, company):
 
     if not watchlist_has_material_fact(title, subject=subject, named_event=has_material_event or bool(leadership),
                                       direct_consequence=direct_consequence):
-        return 'watchlist_material_fact_missing', None
+        if not allow_wire_integration or not _verified_wire_integration(row, title, subject):
+            return 'watchlist_material_fact_missing', None
     return None, material or (MaterialEvent(leadership, frozenset()) if leadership else None)
 
 def already_covered(conn, issuer_tickers, key, row, now, *, company, delivery_id=None):

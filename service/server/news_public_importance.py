@@ -157,7 +157,7 @@ def outbox_publication_check(row, *, general_stock=False):
                     for ticker in selected:
                         company = _company_for_ticker(c.cursor(), ticker)
                         if (_notification_subject(record, ticker, company, watchlist=True)
-                                and not decision(record, ticker, company)[0]):
+                                and not decision(record, ticker, company, allow_wire_integration=False)[0]):
                             break
                     else:
                         return False, 'public_quality_general_stock_fact_missing'
