@@ -1593,7 +1593,6 @@ def _public_news_explanation(row):
 def _publish_official_macro(cur, news_id, item, current, stamp):
     from news_official_macro import bulletin
     from news_public_importance import enabled as strict_quality
-    from news_quality import public_editorial_flow
     from operation_mode import news_only
 
     if not news_only() or not strict_quality():
@@ -1602,8 +1601,6 @@ def _publish_official_macro(cur, news_id, item, current, stamp):
     if not parts:
         return
     row = dict(cur.execute("SELECT * FROM scanner_news WHERE id=?", (news_id,)).fetchone())
-    if public_editorial_flow(row):
-        return  # The public worker adds and verifies the explanation first.
     title, summary = parts
     result = {"title_he": title, "summary_he": summary, "_official_macro": True}
     if _queue_general_bulletin(cur, row, result, current, stamp, translation_only=True):
