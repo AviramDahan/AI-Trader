@@ -99,16 +99,6 @@ _RECESSION_EVIDENCE = re.compile(
     r'\b(?:two consecutive quarters of (?:GDP )?contraction|GDP contracts? for (?:a )?second consecutive quarter)\b',
     re.I,
 )
-_COUNTRY_GDP_RELEASE = re.compile(
-    r'^(?:(?:JUST IN|BREAKING):?\s*)?(?:[\U0001F1E6-\U0001F1FF]{2}\s*)?'
-    r"(?:India|China|Japan|Germany|France|Canada|Australia|Brazil|Mexico|South Korea|"
-    r"United States|U\.?S\.?|United Kingdom|U\.?K\.?|Eurozone)(?:['’]s)?\s+(?:economy|GDP)\s+"
-    r'(?:grows?|grew|expands?|expanded|contracts?|contracted|shrank|shrinks?)\s+'
-    r'\d{1,3}(?:\.\d+)?%\s+(?:in\s+)?(?:Q[1-4]|the (?:first|second|third|fourth) quarter)\b', re.I)
-_REGIONAL_FED_ACTUAL = re.compile(
-    r'^(?:(?:JUST IN|BREAKING):?\s*)?(?:Dallas|Richmond|Philadelphia|New York|Kansas City) Fed '
-    r'(?:MFG\.? BUS\.? INDEX|manufacturing (?:business |activity )?(?:index|survey))\s+'
-    r'actual\s*:?\s*[+-]?\d{1,3}(?:\.\d+)?(?=\s|$|[),])', re.I)
 _PROPOSAL_HE = re.compile(r'מציע|מציעה|מציעים|הציע|הציעה|הצעת|הצעה|מוצע')
 
 
@@ -166,15 +156,14 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
 
 def market_has_material_fact(title, excerpt):
     """A broad macro release, economic decision or market disruption."""
+    from news_events.macro_rules import reported_activity_release
+
     title = ' '.join(str(title or '').split())[:1000]
     if _OPINION.search(title) or (_RECESSION_CLAIM.search(title) and not _RECESSION_EVIDENCE.search(title)):
         return False
     if releases(title, excerpt):
         return True
-    if _REGIONAL_FED_ACTUAL.search(title):
-        return True
-    if (_COUNTRY_GDP_RELEASE.search(title) and not _PROJECTION.search(title)
-            and not re.search(r'\b(?:if|under (?:the|a) .{0,40}scenario|forecast scenario)\b', title, re.I)):
+    if reported_activity_release(title):
         return True
     factual_headline = re.split(r'\bif\b', title, maxsplit=1, flags=re.I)[0]
     shipping = _SHIPPING_REPORT.search(factual_headline)
