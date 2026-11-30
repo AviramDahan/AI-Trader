@@ -2129,10 +2129,17 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         materiality = result.get("materiality") if result.get("materiality") in {"low", "medium", "high"} else "low"
         thesis_effect = result.get("thesis_effect") if result.get("thesis_effect") in {"supports", "weakens", "unchanged"} else "unchanged"
         related = bool(result.get("related"))
-        try:
-            relevance = max(0.0, min(1.0, float(result.get("relevance", 0))))
-        except (TypeError, ValueError):
-            relevance = 0.0
+        from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
+        unvetoed = (result.get('quality_version') == PUBLIC_EDITORIAL_VERSION and unvetoed_public_flow()
+                    and row.get('scope') in {'watchlist', 'universe'})
+        if unvetoed:
+            materiality = None  # The explanation-only path never measured importance.
+        relevance = None
+        if not unvetoed:
+            try:
+                relevance = max(0.0, min(1.0, float(result.get("relevance", 0))))
+            except (TypeError, ValueError):
+                relevance = 0.0
         title_he = str(result.get("title_he") or result.get("summary_he") or "")[:500]
         cur.execute("""UPDATE scanner_news SET title_he=?,summary_he=?,sentiment=?,relevance=?,impact=?,materiality=?,thesis_effect=?,
             interpretation_he=?,analysis_status=?,analyzed_at=?,analysis_error=NULL,updated_at=? WHERE id=?""",
@@ -2170,13 +2177,12 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             # old headlines as new Telegram alerts.
             continue
         alerts += int(_queue_general_bulletin(cur, row, result, current, stamp))
-        model_admitted = (related and relevance >= feed_settings()["alert_min_relevance"] and
+        model_admitted = (related and relevance is not None and relevance >= feed_settings()["alert_min_relevance"] and
                           materiality in {"medium", "high"} and sentiment in {"positive", "negative", "mixed", "neutral"})
-        from news_quality import PUBLIC_EDITORIAL_VERSION
         from operation_mode import news_only
         source_watchlist = (news_only() and row.get('scope') == 'watchlist'
                             and result.get('quality_version') == PUBLIC_EDITORIAL_VERSION)
-        if model_admitted or source_watchlist:
+        if model_admitted or source_watchlist or unvetoed:
             cur.execute("""SELECT t.id,t.ticker,t.company FROM scanner_trade_news l JOIN scanner_trades t ON t.id=l.trade_id
                            WHERE l.news_id=? AND t.status='open' AND t.is_shadow=0 ORDER BY t.id""", (row["id"],))
             trade_rows = [dict(value) for value in cur.fetchall()] if model_admitted else []
@@ -2228,8 +2234,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                     if ticker in watched_tickers:
                         continue
                     issuer_tickers = watchlist_issuer_tickers(ticker)
-                    reason, fact = decision(row, ticker, watched_row["company"]) if editorial else (None, None)
-                    if reason or (not model_admitted and (not editorial or not source_watchlist)):
+                    reason, fact = decision(row, ticker, watched_row["company"]) if editorial or unvetoed else (None, None)
+                    if not unvetoed and (reason or (not model_admitted and (not editorial or not source_watchlist))):
                         continue
                     watched_tickers.update(issuer_tickers)
                     if fact and already_covered(cur, issuer_tickers, fact, row, current, company=watched_row["company"]):
@@ -2261,7 +2267,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             cfg = feed_settings()
             version = row.get("content_hash") or "v1"
             from news_public_importance import enabled as strict_public_quality, row_publication_check
-            broad_quality = (model_admitted and materiality in {"medium", "high"}
+            broad_quality = unvetoed or (model_admitted and materiality in {"medium", "high"}
                 and relevance >= max(cfg["broad_alert_min_relevance"],.80 if strict_public_quality() else 0)
                 and row_publication_check(row)[0])
             covered = {ticker for ticker, group in watchlist_groups.items() if watched_tickers.intersection(group)}

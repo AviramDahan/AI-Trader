@@ -1839,9 +1839,10 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
                          (message, row['id']))
             conn.commit(); conn.close()
         from news_report_routing import delivery_type, prior_report_delivery, report_for_outbox, results_only_enabled
+        from news_quality import unvetoed_public_flow
         report_hint=report_for_outbox(row)
         from operation_mode import news_only
-        if (news_only() and row['event_type'] in NEWS_TYPES
+        if (news_only() and not unvetoed_public_flow() and row['event_type'] in NEWS_TYPES
                 and delivery_type(row['event_type'],row['message'],company_report=report_hint) == 'company_report'):
             # The reports topic has one structured SEC producer. Media copies
             # cannot reliably establish the issuer's fiscal period or consensus.
