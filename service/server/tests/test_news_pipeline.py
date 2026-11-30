@@ -689,6 +689,25 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(len(alerts), 1)
         self.assertIn("ללא עסקה", alerts[0]["message"])
 
+    def test_signed_supply_partnership_queues_one_personal_alert(self):
+        from news_subscriptions import personal_delivery_message
+
+        scanner_engine.set_news_watchlist('MU', 'Micron Technology Inc.')
+        confirmed = {**self.item('yahoo_priority', 'https://example.test/signed', 'MU'),
+                     'title': 'Micron signs a $2 billion multiyear partnership with Atlas Systems to supply DRAM chips'}
+        proposed = {**self.item('yahoo_priority', 'https://example.test/proposed', 'MU'),
+                    'title': 'Micron plans to sign a multiyear partnership with Vector Systems to supply DRAM chips'}
+        with patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only',
+                                     'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'true'}):
+            news_pipeline.ingest_items([confirmed, proposed], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=self.strong_analyzer, at=self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=self.strong_analyzer, at=self.clock + timedelta(minutes=1))
+            notices = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='watchlist_news'")
+            self.assertEqual(len(notices), 1)
+            accepted = self.rows("SELECT id FROM scanner_news WHERE url='https://example.test/signed'")[0]
+            self.assertTrue(notices[0]['dedupe_key'].startswith(f"watchlist-news:{accepted['id']}:"))
+            self.assertIn('MU', personal_delivery_message(notices[0]))
+
     def test_alphabet_sibling_routes_to_enabled_class_without_rewriting_source(self):
         from news_subscriptions import personal_delivery_message
 

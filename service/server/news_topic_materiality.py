@@ -35,6 +35,19 @@ _MAJOR_CONTRACT = re.compile(
 _CONTRACT_SCALE = re.compile(
     r'(?:[$€£]\s*\d[\d,.]*\s*(?:million|billion|mn|bn)|'
     r'\b(?:multi[- ]?year|long[- ]term|(?:exclusive|government)\s+contract)\b)', re.I)
+_SIGNED_SUPPLY_PARTNERSHIP = re.compile(
+    r'(?i:\b(?:signs?|signed|enters?|entered)\s+(?:into\s+)?'
+    r'(?P<terms>(?:[^;:.\n]|\.(?=\d)){0,90}?)\b(?:partnership|pact)\s+with\s+)'
+    r"(?P<partner>[A-Z][\w.&'’-]*(?:\s+[A-Z][\w.&'’-]*){0,6})"
+    r'(?i:\s+to\s+(?:supply|deliver|purchase|provide)\s+'
+    r'[^;.!?\n]{1,115})',
+)
+_PARTNERSHIP_UNCONFIRMED = re.compile(
+    r'\b(?:non[- ]?binding|preliminary|proposed|potential|rumou?rs?|reportedly|'
+    r'to\s+(?:sign|enter)|(?:not|never)\s+(?:signed?|entered?)|'
+    r'in talks|memorandum of understanding|MOU)\b', re.I)
+_PARTNERSHIP_INDIRECT_ACTOR = re.compile(
+    r'\b(?:supplier|competitor|rival|customer|affiliate|backed|after|amid|following)\b', re.I)
 _SHIPMENT_HALT = re.compile(r'\b(?:shipment|production|deliveries)\b.{0,20}\b(?:halt|suspend)\w*\b', re.I)
 _RESTRICTION_ACTION = re.compile(r'\b(?:tightens?|expands?|imposes?)\b.{0,55}\brestrictions?\b', re.I)
 _CLINICAL_OUTCOME = re.compile(
@@ -97,6 +110,14 @@ def proposed_status_preserved(title, translated):
     return not tariff_proposal(title) or bool(_PROPOSAL_HE.search(translated or ''))
 
 
+def _confirmed_supply_partnership(clause, subject):
+    match = _SIGNED_SUPPLY_PARTNERSHIP.search(clause)
+    if not match or _PARTNERSHIP_UNCONFIRMED.search(clause) or not _CONTRACT_SCALE.search(match['terms']):
+        return False
+    actor = clause[:match.start()]
+    return subject(match['partner']) or (subject(actor) and not _PARTNERSHIP_INDIRECT_ACTOR.search(actor))
+
+
 def watchlist_has_material_fact(title, *, subject, named_event, direct_consequence):
     """Require a concrete business development in the original headline."""
     if _OPINION.search(title):
@@ -116,6 +137,8 @@ def watchlist_has_material_fact(title, *, subject, named_event, direct_consequen
         if clinical and subject(clause[:clinical.start()]):
             return True
         if contract and subject(clause[:contract.start()]) and _CONTRACT_SCALE.search(clause[contract.start():]):
+            return True
+        if _confirmed_supply_partnership(clause, subject):
             return True
         restriction = _RESTRICTION_ACTION.search(clause)
         if restriction and subject(clause[:restriction.start()]) and _SHIPMENT_HALT.search(clause):
