@@ -177,3 +177,27 @@ def test_translation_usage_does_not_switch_existing_provider_or_model(monkeypatc
         completion(stage,'prompt',payload,{'type':'object'})
         assert client.call_args.kwargs['task']=='news'
         assert client.call_args.kwargs['usage_task']=='translation'
+
+
+def test_public_explanation_receives_only_complementary_translated_facts(monkeypatch):
+    import news_quality as q
+    import scanner_engine
+
+    monkeypatch.setattr(q, 'unvetoed_public_flow', lambda: True)
+    monkeypatch.setattr(q, '_public_duplicate', lambda row, facts: None)
+    title = 'הבנק המרכזי הותיר את הריבית ללא שינוי'
+    calls = []
+
+    def model(prompt, inputs, *_args, **_kwargs):
+        calls.append((prompt, inputs))
+        if len(calls) == 1:
+            return dict(title_he=title, summary_he=title + '.')
+        return {'interpretation_he': ''}
+
+    monkeypatch.setattr(scanner_engine, '_ollama_json', model)
+    result = q.translate_public_news({'id': 1, 'scope': 'market', 'title': 'Central bank held rates'},
+                                     explain=True)
+    assert len(calls) == 2
+    assert calls[1][1]['translation'] == {'title_he': title, 'summary_he': ''}
+    assert result['title_he'] == title
+    assert result['summary_he'] == result['interpretation_he'] == ''

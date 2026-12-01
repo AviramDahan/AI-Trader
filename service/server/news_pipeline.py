@@ -1483,7 +1483,7 @@ def _notice_importance(message, row, *, report=False, analyst=False):
 
 
 def _compact_stock_notice(row, *, heading, personal=False):
-    from news_analyst_presentation import complementary_text
+    from news_copy import complementary_text
     from news_report_routing import is_company_report
     from news_quality import source_facts
 
@@ -1491,11 +1491,12 @@ def _compact_stock_notice(row, *, heading, personal=False):
     facts = source_facts(row)
     report = is_company_report(facts['title'], facts['source_excerpt'])
     title = original if report and original else str(row.get('title_he') or original or 'עדכון').strip()
-    summary = complementary_text(title, row.get('summary_he'))
+    summary = row.get('summary_he')
     from operation_mode import news_only
     if news_only():
         from news_only_editorial import qualified_copy
         title, summary = qualified_copy(original, title, summary)
+    summary = complementary_text(title, summary)
     if len(summary) > 550 and not report:
         summary = ''  # Keep the whole headline instead of clipping a qualifier.
     direction = {'positive': 'חיובית', 'negative': 'שלילית', 'mixed': 'מעורבת',
@@ -1512,7 +1513,8 @@ def _compact_stock_notice(row, *, heading, personal=False):
         lines.append('כותרת בלבד')
     elif personal and (interpretation := str(row.get('interpretation_he') or '').strip()):
         interpretation = re.sub(r'^פרשנות AI(?: זהירה)?:\s*', '', interpretation)
-        if interpretation != summary and len(interpretation) <= 220:
+        interpretation = complementary_text(title, interpretation, summary)
+        if 0 < len(interpretation) <= 220:
             lines.extend(('', f'פרשנות AI: {interpretation}'))
     lines.append(f"פורסם: {_publication_time_he(row['published_at'])}")
     return _notice_importance('\n'.join(lines), row)
@@ -1582,13 +1584,14 @@ def _telegram_bulletin_text(text: str) -> str:
 
 
 def _public_news_explanation(row):
-    from news_analyst_presentation import complementary_text
+    from news_copy import complementary_text
     from news_quality import PUBLIC_EDITORIAL_VERSION
 
     text = _telegram_bulletin_text(str(row.get('interpretation_he') or '')).strip()
     if row.get('quality_version') == PUBLIC_EDITORIAL_VERSION and 0 < len(text) <= 220:
-        for field in ('title_he', 'summary_he'):
-            text = complementary_text(row.get(field), text)
+        title, summary = (_telegram_bulletin_text(str(row.get(field) or ''))
+                          for field in ('title_he', 'summary_he'))
+        text = complementary_text(title, text, summary)
         if text:
             return 'משמעות אפשרית (AI): ' + text
     return ''
@@ -1667,10 +1670,13 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         ON CONFLICT(news_id,channel,ticker,event_version) DO NOTHING""", (row["id"], version, stamp))
     if not cur.rowcount:
         return False
+    from news_copy import complementary_text
+
     if result.get("_official_macro") is True:
         from scanner_engine import enqueue_telegram
+        parts = (f"📰 {title}", complementary_text(title, result["summary_he"]))
         return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news",
-                                f"📰 {title}\n{result['summary_he']}", published_at=row["published_at"])
+                                "\n".join(filter(None, parts)), published_at=row["published_at"])
     if macro_figures:
         from news_macro_bulletins import render
         from scanner_engine import enqueue_telegram
@@ -1704,7 +1710,6 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
     compact_analyst = not report and analyst_enabled() and is_analyst_update(row.get('title'),source_excerpt)
     parts = [(REPORT_PREFIX if report else "📰 ") + title[:350]]
-    from news_analyst_presentation import complementary_text
     summary = complementary_text(title, summary)
     if (telegram_post or not row.get("headline_only")) and summary:
         parts.append(summary[:450])
@@ -1712,6 +1717,7 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         from news_analyst_presentation import compact_parts
         from news_only_editorial import analyst_subject_symbol
         parts = compact_parts(title,summary, analyst_subject_symbol(row.get('title')) if news_only() else '')
+    interpretation = complementary_text(title, interpretation, summary)
     if interpretation and not compact_analyst and len(interpretation) <= 220:
         parts.append("משמעות אפשרית לסוחר (AI): " + interpretation)
     if not (report or compact_analyst) and (explanation := _public_news_explanation(result)):

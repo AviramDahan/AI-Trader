@@ -206,7 +206,8 @@ def message(event,result,topic,tickers,*,policy=None):
     from news_analyst_routing import enabled as analyst_enabled, analyst_event
     compact_analyst = (not report and topic in ('market_news','important_stock_news')
                       and analyst_enabled() and analyst_event(event))
-    from news_analyst_presentation import compact_parts, complementary_text
+    from news_analyst_presentation import compact_parts
+    from news_copy import complementary_text
     title = hide_relay_branding(clean_draft(result['title_he']))
     summary = hide_relay_branding(clean_draft(result['summary_he']))
     from operation_mode import news_only
@@ -227,7 +228,8 @@ def message(event,result,topic,tickers,*,policy=None):
     if topic == 'portfolio_watchlist' and news_only():
         parts = watchlist_parts(', '.join(tickers), title, summary,
                                 headline_only=not event.get('source_excerpt'))
-    interpretation = hide_relay_branding(clean_draft(result.get('interpretation_he') or ''))
+    interpretation = complementary_text(
+        title, hide_relay_branding(clean_draft(result.get('interpretation_he') or '')), summary)
     if topic == 'market_news' and os.getenv('STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED','false').lower() == 'true':
         interpretation = ''
     if 0 < len(interpretation) <= 220 and not compact_analyst and not brief and not news_only():

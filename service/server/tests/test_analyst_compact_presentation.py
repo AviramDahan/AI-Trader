@@ -103,7 +103,7 @@ def test_non_analyst_stock_bulletin_uses_short_news_format(monkeypatch):
 
 
 def test_summary_deduplication_preserves_additional_lines_and_changes_to_facts():
-    from news_analyst_presentation import complementary_text
+    from news_copy import complementary_text
 
     title = 'הבנק דיווח על ירידה במחירי חוזים עתידיים'
     repeat = title.replace('חוזים עתידיים', 'חוזים העתידיים')
@@ -112,3 +112,45 @@ def test_summary_deduplication_preserves_additional_lines_and_changes_to_facts()
     for changed in ('הבנק לא דיווח על ירידה במחירי חוזים עתידיים',
                     'הבנק דיווח על ירידה של 2% במחירי חוזים עתידיים'):
         assert complementary_text(title, changed) == changed
+
+
+@pytest.mark.parametrize('topic', ('market_news', 'important_stock_news', 'portfolio_watchlist'))
+def test_canonical_topics_share_deduplication_after_translation(monkeypatch, topic):
+    from news_events.runtime import message
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED', 'false')
+    event, result = event_and_result()
+    event['source_excerpt'] = 'A second broker kept its recommendation unchanged.'
+    title = 'החברה אישרה: מחיר היעד נשאר $250'
+    repeat = 'החברה אישרה\u200f ： מחיר היעד נשאר $250.'
+    caveat = 'דירוג אחר נותר ללא שינוי.'
+    message_text = message(event, dict(result, title_he=title, summary_he=repeat + ' ' + caveat),
+                           topic, ['SYN'])
+
+    assert message_text.count('$250') == 1
+    assert caveat in message_text
+
+
+@pytest.mark.parametrize('new_detail', [
+    'החברה צופה רווח של $150.50.',
+    'החברה צופה הפסד של $150.05.',
+    'החברה אינה צופה רווח של $150.05.',
+    'החברה צופה רווח של $150.05, בכפוף לאישור.',
+    'החברה צופה רווח של $150.05 בשנה הבאה.',
+])
+def test_display_copy_keeps_different_numbers_direction_uncertainty_and_time(new_detail):
+    from news_copy import complementary_text
+
+    title = 'החברה צופה רווח של $150.05'
+    assert complementary_text(title, new_detail) == new_detail
+
+
+def test_display_copy_omits_repeated_lines_and_matches_other_shown_facts():
+    from news_copy import complementary_text
+
+    title = 'הבורסה פרסמה את שעות המסחר.'
+    detail = 'המסחר יסתיים בשעה 14:00.'
+    explanation = 'סיום מוקדם עשוי לצמצם את חלון הנזילות.'
+    assert complementary_text(title, f'{detail}\n{title}\n{detail}') == detail
+    assert complementary_text(title, f'{detail} {explanation}', detail) == explanation

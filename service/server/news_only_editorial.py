@@ -1,7 +1,7 @@
 """Publication rules for the Telegram news-only channel."""
 import re
 
-from news_analyst_presentation import complementary_text
+from news_copy import complementary_text
 
 
 _QUALIFIER = re.compile(
@@ -56,11 +56,7 @@ def watchlist_parts(symbol, title, summary, *, headline_only):
     lines = [f'{symbol} · {title}' if symbol else title]
     if headline_only:
         return lines
-    # Keep the concise source-backed facts already produced by translation.
-    # Some outputs repeat the headline as a separate line without punctuation.
-    paragraphs = [' '.join(line.split()) for line in str(summary or '').splitlines() if line.strip()]
-    detail = complementary_text(title, ' '.join(
-        line for line in paragraphs if line.rstrip('.!?') != title.rstrip('.!?')))
+    detail = ' '.join(complementary_text(title, summary).split())
     if detail:
         lines.append(detail)
     return lines
