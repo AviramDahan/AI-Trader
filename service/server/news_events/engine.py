@@ -53,6 +53,11 @@ def market_brief_event(event, result, policy):
 def route(event,result,positions,watchlist,universe,policy):
     """Provider/trust intentionally absent from all topic decisions."""
     from news_public_importance import enabled, event_publication_check
+    from news_public_noise import public_noise_reason
+    from news_quality import unvetoed_public_flow
+
+    if unvetoed_public_flow() and (reason := public_noise_reason(event)):
+        return [],reason
     public_allowed,public_reason=event_publication_check(event)
     if result.get('_public_translation_only') is True:
         if public_translation_event(event):

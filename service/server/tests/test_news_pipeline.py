@@ -37,6 +37,50 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual([r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")],
                              ['public_news_sec_ownership_metadata'] * 2)
 
+    def test_public_noise_is_checked_after_translation_explanation_and_duplicates(self):
+        from news_quality import translate_public_news
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        cases = [
+            dict(self.item('telegram_channels', 'https://t.me/financialjuice/933'),
+                 title='Prediction: a rally in the markets this winter'),
+            dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/example.html', 'SYN'),
+                 title='Synthetic to present at the Nasdaq Investor Conference'),
+        ]
+        order = []
+
+        def model(stage, _function, *_args, **_kwargs):
+            order.append(stage)
+            if stage == 'public_translation':
+                return {'title_he': 'כתבה על שוק ההון ועל הודעה', 'summary_he': ''}
+            return {'interpretation_he': ''}
+
+        def duplicate(_row, _facts):
+            order.append('deduplication')
+            return 0
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items(cases, self.clock)
+            with patch('news_quality.news_call', side_effect=model), patch('news_quality._public_duplicate', side_effect=duplicate):
+                results = news_pipeline.analyze_news_jobs(
+                    analyzer=lambda rows: [translate_public_news(row, explain=True) for row in rows],
+                    at=self.clock)
+            self.assertEqual(order, ['public_translation', 'public_explanation', 'deduplication'] * 2)
+            self.assertEqual(results['analyzed'], 2)
+            self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox"))
+            self.assertEqual({r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")},
+                             {'public_news_opinion_format', 'public_news_conference_notice'})
+
+    def test_earnings_with_a_conference_notice_keep_the_reported_results(self):
+        from news_public_noise import public_noise_reason
+
+        title = 'Synthetic reports Q3 results: revenue was $20 million; to present at Nasdaq Investor Conference'
+        self.assertIsNone(public_noise_reason({'title': title}))
+        self.assertEqual(public_noise_reason({'title': 'Synthetic to present at Nasdaq Investor Conference'}),
+                         'public_news_conference_notice')
+
     def test_news_only_combines_verified_watchlist_symbols_and_avoids_broad_duplicate(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from news_subscriptions import personal_delivery_message

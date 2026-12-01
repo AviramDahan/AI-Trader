@@ -2018,17 +2018,17 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         if not rows:
             return {"analyzed": 0, "alerts": 0, "errors": []}
     if public_cutoff:
-        from news_public_noise import public_noise_reason
+        from news_public_noise import ownership_filing_stub
 
-        excluded = [(row, reason) for row in rows if (reason := public_noise_reason(row))]
+        excluded = [row for row in rows if ownership_filing_stub(row)]
         if excluded:
             with get_db_connection() as conn:
-                for row, reason in excluded:
+                for row in excluded:
                     conn.execute("UPDATE scanner_news_jobs SET status='done',last_error=?,updated_at=? WHERE id=?",
-                                 (reason, stamp, row['job_id']))
+                                 ('public_news_sec_ownership_metadata', stamp, row['job_id']))
                     conn.execute("UPDATE scanner_news SET analysis_status='irrelevant',updated_at=? WHERE id=?",
                                  (stamp, row['id']))
-            excluded_ids = {row['id'] for row, _ in excluded}
+            excluded_ids = {row['id'] for row in excluded}
             rows = [row for row in rows if row['id'] not in excluded_ids]
         if not rows:
             return {"analyzed": 0, "alerts": 0, "errors": []}
@@ -2094,6 +2094,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     errors = []
     from scanner_engine import enqueue_telegram
     from news_evidence import audit, needs_personal_route, publication_outcome, publication_allowed
+    from news_public_noise import public_noise_reason
+    from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
+    news_editorial = unvetoed_public_flow()
     for row in rows:
         current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
             FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
@@ -2133,6 +2136,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                         (state, _z(current + timedelta(minutes=5)), stamp, row["job_id"]))
             cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error='missing_result' WHERE id=?", (row['id'],))
             continue
+        uses_public_editorial = news_editorial and result.get('quality_version') == PUBLIC_EDITORIAL_VERSION
         if result.get('_public_translation_only'):
             # Revalidate scope in the write transaction: an item that gained a
             # ticker, position or signal must go through the trading analyzer.
@@ -2161,6 +2165,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 audit(cur,row,result,reason='duplicate',at=stamp)
             elif not publication_allowed(row):
                 audit(cur,row,result,reason='backlog_blocked',at=stamp)
+            elif uses_public_editorial and (reason := public_noise_reason(row)):
+                cur.execute("UPDATE scanner_news_jobs SET last_error=? WHERE id=?", (reason, row['job_id']))
+                audit(cur,row,result,reason=reason,at=stamp)
             elif row.get('quality_version') != -2:
                 queued=_queue_general_bulletin(cur,row,result,current,stamp,translation_only=True)
                 alerts+=int(queued)
@@ -2174,9 +2181,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         materiality = result.get("materiality") if result.get("materiality") in {"low", "medium", "high"} else "low"
         thesis_effect = result.get("thesis_effect") if result.get("thesis_effect") in {"supports", "weakens", "unchanged"} else "unchanged"
         related = bool(result.get("related"))
-        from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
-        unvetoed = (result.get('quality_version') == PUBLIC_EDITORIAL_VERSION and unvetoed_public_flow()
-                    and row.get('scope') in {'watchlist', 'universe'})
+        unvetoed = uses_public_editorial and row.get('scope') in {'watchlist', 'universe'}
         if unvetoed:
             materiality = None  # The explanation-only path never measured importance.
         relevance = None
@@ -2217,6 +2222,10 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             if not personal_route:
                 continue
             row['_personal_route_only'] = True
+        if unvetoed and (reason := public_noise_reason(row)):
+            cur.execute("UPDATE scanner_news_jobs SET last_error=? WHERE id=?", (reason, row['job_id']))
+            audit(cur, row, result, reason=reason, at=stamp)
+            continue
         if row.get('quality_version') == -2:
             # Historical quality repair updates the dashboard, never replays
             # old headlines as new Telegram alerts.

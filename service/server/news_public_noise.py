@@ -20,16 +20,32 @@ _RESEARCH_CATALOG = re.compile(
     r'^(?:global|worldwide)\s.{1,140}\bmarket\b.{0,50}\breport\s*[-–—]?\s*20\d{2}\s+edition\b', re.I)
 
 
-def public_noise_reason(row):
-    """Identify document stubs, scheduled appearances and explicit editorial formats."""
+def ownership_filing_stub(row):
+    """Detect document metadata reserved for the specialist ownership path."""
+    if row.get('provider') != 'sec_edgar' or row.get('source_kind') != 'filing_metadata':
+        return False
     title = str(row.get('title') or '').strip()
-    if row.get('provider') == 'sec_edgar' and row.get('source_kind') == 'filing_metadata':
-        if _FORM_PREFIX.search(title) or _FORM_SUFFIX.search(title):
-            return 'public_news_sec_ownership_metadata'
+    return bool(_FORM_PREFIX.search(title) or _FORM_SUFFIX.search(title))
+
+
+def public_noise_reason(row):
+    """Classify known low-value formats at the publication boundary."""
+    if ownership_filing_stub(row):
+        return 'public_news_sec_ownership_metadata'
+    title = str(row.get('title') or '').strip()
     if _CONFERENCE_NOTICE.search(title):
-        return 'public_news_conference_notice'
-    if _OPINION.search(title):
-        return 'public_news_opinion_format'
-    if _RESEARCH_AD.search(title) or _RESEARCH_CATALOG.search(title):
-        return 'public_news_research_catalog'
-    return None
+        reason = 'public_news_conference_notice'
+    elif _OPINION.search(title):
+        reason = 'public_news_opinion_format'
+    elif _RESEARCH_AD.search(title) or _RESEARCH_CATALOG.search(title):
+        reason = 'public_news_research_catalog'
+    else:
+        return None
+
+    from news_quality import source_facts
+    from news_report_routing import has_financial_values, has_reported_results
+
+    excerpt = row.get('source_excerpt') or source_facts(row)['source_excerpt']
+    if has_reported_results(title, excerpt) and has_financial_values(title, excerpt):
+        return None
+    return reason
