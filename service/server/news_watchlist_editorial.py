@@ -286,6 +286,19 @@ def decision(row, ticker, company, *, allow_wire_integration=True):
             return 'watchlist_material_fact_missing', None
     return None, material or (MaterialEvent(leadership, frozenset()) if leadership else None)
 
+def public_watchlist_subject(row, ticker, company):
+    """Use the same original-source eligibility before enqueue and at delivery."""
+    from news_pipeline import _notification_subject
+
+    if not _notification_subject(row, ticker, company or '', watchlist=True, allow_question=True):
+        return False, None
+    reason, fact = decision(row, ticker, company)
+    if reason in {'watchlist_analyst_destination', 'watchlist_incidental_subject',
+                  'watchlist_commentary', 'watchlist_market_recap'}:
+        return False, None
+    return True, fact
+
+
 def already_covered(conn, issuer_tickers, key, row, now, *, company, delivery_id=None):
     """Reuse the durable personal ledger and only live/sent outbox versions.
 

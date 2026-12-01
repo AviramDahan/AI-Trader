@@ -2283,23 +2283,23 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 if strict_watchlist_quality():
                     watched = [value for value in watched
                                if _notification_subject(row, value["ticker"], value["company"] or "", watchlist=True)]
-                from news_watchlist_editorial import already_covered, decision, enabled as watchlist_editorial_enabled
+                from news_watchlist_editorial import (already_covered, decision,
+                    enabled as watchlist_editorial_enabled, public_watchlist_subject)
                 editorial = watchlist_editorial_enabled()
                 for watched_row in sorted(watched, key=lambda value: (value["ticker"] not in verified, value["ticker"])):
                     ticker = watched_row["ticker"]
                     if ticker in watched_tickers:
                         continue
                     issuer_tickers = watchlist_issuer_tickers(ticker)
-                    reason, fact = decision(row, ticker, watched_row["company"]) if editorial or unvetoed else (None, None)
                     if unvetoed:
-                        if reason in {'watchlist_analyst_destination', 'watchlist_incidental_subject',
-                                      'watchlist_commentary', 'watchlist_market_recap'}:
-                            continue
-                        if not _notification_subject(row, ticker, watched_row["company"] or "", watchlist=True, allow_question=True):
+                        eligible, fact = public_watchlist_subject(row, ticker, watched_row["company"])
+                        if not eligible:
                             continue
                         watchlist_owns_notice = True
-                    elif reason or (not model_admitted and (not editorial or not source_watchlist)):
-                        continue
+                    else:
+                        reason, fact = decision(row, ticker, watched_row["company"]) if editorial else (None, None)
+                        if reason or (not model_admitted and (not editorial or not source_watchlist)):
+                            continue
                     watched_tickers.update(issuer_tickers)
                     if fact and already_covered(cur, issuer_tickers, fact, row, current, company=watched_row["company"]):
                         continue

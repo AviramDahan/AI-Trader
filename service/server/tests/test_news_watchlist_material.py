@@ -95,6 +95,15 @@ def test_new_fact_is_distinct(first, update):
     assert initial != later
 
 
+def test_public_watchlist_excludes_context_mentions_but_keeps_actual_partner():
+    from news_watchlist_editorial import public_watchlist_subject
+
+    incidental = {'title': 'Qualcomm jumps as chip stocks rally on Nvidia news'}
+    contract = {'title': 'Nvidia and Micron sign new supply agreements with Intel'}
+    assert public_watchlist_subject(incidental, 'NVDA', 'NVIDIA Corporation')[0] is False
+    assert public_watchlist_subject(contract, 'NVDA', 'NVIDIA Corporation')[0] is True
+
+
 def test_watchlist_related_customer_action_and_irrelevant_reactions():
     assert classify("Amazon shares jump after it orders Nvidia GPUs for new data centers")[0] is None
     assert classify("Qualcomm jumps as chip stocks rally on Nvidia news")[0] == 'watchlist_incidental_subject'

@@ -37,6 +37,38 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual([r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")],
                              ['public_news_sec_ownership_metadata'] * 2)
 
+    def test_yahoo_related_ticker_cannot_turn_bloom_energy_into_google_watchlist_news(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from news_subscriptions import personal_delivery_message
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        scanner_engine.set_news_watchlist('GOOGL', 'Alphabet Inc.')
+        unrelated = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/bloom-target.html', 'BE'),
+                         title='Bloom Energy’s $4.6 Billion Revenue Target Could Change Its Stock Outlook',
+                         source_kind='headline_metadata', tickers=['AEP', 'BE', 'GEV', 'GOOG', 'PLUG'])
+        relevant = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/google-deal.html', 'GOOG'),
+                        title='Google agrees to acquire Example Networks in cash', tickers=['GOOG'])
+
+        def analyzed(rows):
+            return [dict(id=row['id'], title_he='חברת הטכנולוגיה פרסמה עדכון חשוב',
+                         summary_he='', interpretation_he='', related=True,
+                         quality_version=PUBLIC_EDITORIAL_VERSION) for row in rows]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([unrelated, relevant], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=analyzed, at=self.clock)
+            retained, = self.rows("SELECT id,content_hash FROM scanner_news WHERE title=?", (unrelated['title'],))
+            older_delivery = {'dedupe_key': f"watchlist-news:{retained['id']}:{retained['content_hash']}:GOOGL"}
+            self.assertIsNone(personal_delivery_message(older_delivery))
+            event, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='watchlist_news'")
+            genuine, = self.rows("SELECT id FROM scanner_news WHERE title=?", (relevant['title'],))
+            self.assertTrue(event['dedupe_key'].startswith(f"watchlist-news:{genuine['id']}:"))
+            self.assertTrue(event['dedupe_key'].endswith(':GOOGL'))
+            self.assertIn('GOOGL', personal_delivery_message(event))
+            self.assertEqual(len(self.rows("SELECT id FROM scanner_telegram_outbox WHERE event_type='stock_news'")),1)
+
     def test_public_noise_is_checked_after_translation_explanation_and_duplicates(self):
         from news_quality import translate_public_news
 
