@@ -1223,7 +1223,8 @@ def _telegram_message(signal: dict[str, Any], event: str = "NEW STRONG SIGNAL") 
     return "\n\n".join(blocks)[:4000]
 
 
-def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = None, *, stock_direction: str | None = None, analyst_update: bool | None = None, company_report: bool | None = None) -> str:
+def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = None, *, stock_direction: str | None = None, analyst_update: bool | None = None, company_report: bool | None = None,
+                  require_receipt: bool = False) -> str:
     if not cfg.get("telegram_enabled"):
         return "disabled"
     token, chat_id = os.getenv("TELEGRAM_BOT_TOKEN", "").strip(), os.getenv("TELEGRAM_CHAT_ID", "").strip()
@@ -1252,13 +1253,13 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
                                 data={**destination_fields(chat_id, event_type, stock_direction=stock_direction), "text": telegram_text(with_news_community_link(message, event_type)),
                                       "disable_web_page_preview": True}, timeout=15)
         response.raise_for_status()
-        if event_type in SEC_ACTIVITY_EVENT_TYPES:
+        if require_receipt or event_type in SEC_ACTIVITY_EVENT_TYPES:
             receipt = response.json()
             result = receipt.get('result', {}) if isinstance(receipt, dict) and receipt.get('ok') is True else {}
             if (not isinstance(result, dict) or type(result.get('message_id')) is not int
                     or result['message_id'] <= 0 or (result.get('chat') or {}).get('id') != int(chat_id)
                     or result.get('message_thread_id') != thread_id_for_event(event_type)):
-                return json.dumps({'terminal': True, 'reason': 'sec_activity_delivery_unverified'})
+                return json.dumps({'terminal': True, 'reason': 'delivery_unknown_manual_review' if require_receipt else 'sec_activity_delivery_unverified'})
         if event_type == 'trump_truth_post':
             receipt = response.json()
             if (not isinstance(receipt, dict) or receipt.get('ok') is not True
@@ -1275,7 +1276,7 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
         try: delay=max(delay,float(response.json().get('parameters',{}).get('retry_after',0)))
         except (ValueError,TypeError,AttributeError):pass
         terminal = status in {400,401,403,404}
-        if event_type == 'trump_truth_post' and status != 429:
+        if (require_receipt or event_type == 'trump_truth_post') and status != 429:
             terminal = True  # No blind retry of an ambiguous remote failure.
         return json.dumps({'http_status':status,'retry_after':delay,'terminal':terminal})
     except requests.ConnectTimeout:
@@ -1283,7 +1284,7 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
     except (requests.ReadTimeout,requests.ConnectionError):
         return json.dumps({'terminal':True,'reason':'delivery_unknown_manual_review'})
     except Exception:
-        if event_type == 'trump_truth_post':
+        if require_receipt or event_type == 'trump_truth_post':
             return json.dumps({'terminal': True, 'reason': 'delivery_unknown_manual_review'})
         return "failed"
 

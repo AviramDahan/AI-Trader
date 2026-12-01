@@ -19,6 +19,114 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_hourly_digest_preserves_order_and_only_sends_after_hour_close(self):
+        from news_hourly_digest import closed_hour
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true',
+               'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21'}
+        candidates = [
+            ('Zacks', 'Valuation recap for Synthetic common stock', 'סקירת תמחור למניית סינתטיק'),
+            ('Motley Fool', 'Market commentary on the Example issuer', 'סקירת השקעות על חברת דוגמה'),
+            ('Zacks', 'Synthetic cuts guidance after a supplier delay', 'סינתטיק הורידה את תחזיתה בעקבות עיכוב'),
+        ]
+
+        with patch.dict(os.environ, env):
+            for index,(publisher,title,title_he) in enumerate(candidates):
+                article = dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/fixture-digest-{index}', 'SYN'),
+                               publisher=publisher, title=title)
+                news_pipeline.ingest_items([article], self.clock)
+                news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                    dict(id=row['id'], title_he=title_he, summary_he='', interpretation_he='',
+                         related=True, quality_version=PUBLIC_EDITORIAL_VERSION) for row in rows], at=self.clock)
+            items = self.rows('SELECT event_type,status,next_attempt_at FROM scanner_telegram_outbox ORDER BY id')
+            self.assertEqual([item['status'] for item in items].count('news_digest_member'), 2)
+            self.assertEqual([item['status'] for item in items].count('news_digest_pending'), 1)
+            self.assertEqual([item['status'] for item in items].count('pending'), 1)
+            close = closed_hour(self.clock)
+            due = next(item['next_attempt_at'] for item in items if item['event_type']=='news_digest')
+            self.assertEqual(due, news_pipeline._z(close))
+            with patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(close-timedelta(seconds=1))):
+                early = scanner_engine._claim_telegram_outbox()
+            self.assertFalse(any(row['event_type']=='news_digest' for row in early))
+
+            with patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(close)),                  patch.object(scanner_engine,'datetime',wraps=datetime) as clock,                  patch('stock_scanner.settings',return_value={'telegram_enabled':True}),                  patch('stock_scanner.send_telegram',return_value='sent') as send:
+                clock.now.return_value = close
+                self.assertEqual(scanner_engine.process_telegram_outbox(), {'sent':1,'failed':0})
+            self.assertEqual(send.call_count,1)
+            body, _, event_type = send.call_args.args
+            self.assertEqual(event_type,'market_news')
+            self.assertIn('סקירת תמחור למניית סינתטיק', body)
+            self.assertIn('סקירת השקעות על חברת דוגמה', body)
+            self.assertNotIn('הורידה את תחזיתה',body)
+            self.assertTrue(send.call_args.kwargs['require_receipt'])
+            self.assertEqual(self.rows("SELECT status FROM scanner_telegram_outbox WHERE event_type='news_digest'")[0]['status'],'sent')
+
+    def test_watchlist_digest_revalidates_destination_and_subscription(self):
+        from news_hourly_digest import closed_hour, delivery_message
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_CHAT_ID':'-100123',
+               'TELEGRAM_PERSONAL_NEWS_THREAD_ID':'41'}
+        article = dict(self.item('yahoo_priority','https://finance.yahoo.com/news/issuer-watch-fixture.html','MU'),
+                       publisher='Zacks',title='Valuation recap for Micron common stock')
+        with patch.dict(os.environ,env):
+            scanner_engine.set_news_watchlist('MU','Micron Technology')
+            news_pipeline.ingest_items([article],self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=r['id'],related=True,quality_version=PUBLIC_EDITORIAL_VERSION,
+                     title_he='סקירת תמחור למניית מיקרון',summary_he='',interpretation_he='') for r in rows],
+                at=self.clock)
+            queued, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='news_digest'")
+            close=closed_hour(self.clock)
+            with database.get_db_connection() as conn:
+                destination, message = delivery_message(conn,queued,close)
+                self.assertEqual(destination,'watchlist_news')
+                self.assertIn('MU · סקירת תמחור',message)
+                with patch.dict(os.environ,{'TELEGRAM_PERSONAL_NEWS_THREAD_ID':'42'}):
+                    self.assertIsNone(delivery_message(conn,queued,close))
+                conn.execute("UPDATE scanner_news_watchlist SET enabled=0 WHERE ticker='MU'")
+                self.assertIsNone(delivery_message(conn,queued,close))
+
+    def test_conference_grouping_requires_named_event_and_protects_material_statement(self):
+        from news_hourly_digest import style
+
+        def grouped(title):
+            return style({'provider':'telegram_channels','title':title})
+
+        first = grouped('Synthetic CFO: We are comfortable with the current server plans - UBS Conference $SYN|FJ')
+        self.assertEqual(first, ('conference','synthetic|cfo|ubs conference'))
+        self.assertEqual(grouped('Synthetic CFO: The engineering schedule remains on plan - UBS Conference $SYN|FJ'),first)
+        self.assertIsNone(grouped('Synthetic CFO: The engineering schedule remains on plan $SYN|FJ'))
+        self.assertIsNone(grouped('Synthetic CFO: We cut our forecast after a supplier delay - UBS Conference $SYN|FJ'))
+        self.assertNotEqual(grouped('Synthetic CFO: The engineering schedule remains on plan - UBS Investor Day $SYN|FJ'),first)
+
+    def test_conference_notices_in_same_ingestion_window_keep_distinct_source_hours(self):
+        from news_hourly_digest import queue_or_send
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_CHAT_ID':'-100123',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID':'41'}
+        original = 'Synthetic CFO: The engineering schedule remains on plan - UBS Conference $SYN|FJ'
+        # Processing time is shared and both were published on the same day;
+        # the matching issuer, speaker and event title cannot prove one release.
+        with patch.dict(os.environ,env), database.get_db_connection() as conn:
+            for index,age in ((1,1),(2,2)):
+                row = dict(id=index,title=original,provider='telegram_channels',
+                           published_at=news_pipeline._z(self.clock-timedelta(hours=age)))
+                self.assertTrue(queue_or_send(conn.cursor(),row,f'stock-news:{index}:v1:SYN',
+                    'stock_news','עדכון חברה',self.clock,title='לוח הזמנים של המוצר נשאר בתוקף'))
+            rows = conn.execute("SELECT id FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+            self.assertEqual(len(rows),2)
+
     def test_news_only_discards_raw_ownership_notice_before_ai(self):
         env = {'AI_TRADER_OPERATION_MODE': 'news_only',
                'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',

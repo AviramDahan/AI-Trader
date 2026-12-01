@@ -1710,31 +1710,34 @@ def _claim_telegram_outbox(limit: int = 20, lease_seconds: int = 300) -> list[di
         cur.execute("""UPDATE scanner_telegram_outbox SET status='failed',
             last_error='sec_activity_delivery_unknown_manual_review'
             WHERE status='sec_topic_sending' AND next_attempt_at<=?""", (stamp,))
+        cur.execute("""UPDATE scanner_telegram_outbox SET status='failed',
+            last_error='news_digest_delivery_unknown_manual_review'
+            WHERE status='news_digest_sending' AND next_attempt_at<=?""", (stamp,))
         if using_postgres():
             cur.execute("""WITH due AS (
                 SELECT id FROM scanner_telegram_outbox
-                WHERE (status IN ('pending','retry','community_pending','trump_pending','trump_retry','sec_topic_pending') OR (event_type='trump_truth_post' AND status IN ('trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'))) AND next_attempt_at<=?
-                ORDER BY id LIMIT ? FOR UPDATE SKIP LOCKED)
-                UPDATE scanner_telegram_outbox o SET status=CASE WHEN o.status='sec_topic_pending' THEN 'sec_topic_sending' WHEN o.status IN ('trump_album_ready','trump_album_retry') THEN 'trump_album_sending' WHEN o.status IN ('trump_bilingual_ready','trump_bilingual_retry') THEN 'trump_bilingual_sending' WHEN o.status IN ('trump_media_ready','trump_media_retry') THEN 'trump_media_sending' WHEN o.status IN ('trump_hebrew_ready','trump_hebrew_retry') THEN 'trump_hebrew_sending' WHEN o.event_type='community_discussion' THEN 'community_sending' WHEN o.event_type='trump_truth_post' THEN 'trump_sending' ELSE 'sending' END,next_attempt_at=?,last_error=NULL
+                WHERE (status IN ('pending','retry','community_pending','trump_pending','trump_retry','sec_topic_pending','news_digest_pending') OR (event_type='trump_truth_post' AND status IN ('trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'))) AND next_attempt_at<=?
+                ORDER BY CASE WHEN status='news_digest_pending' THEN 1 ELSE 0 END,id LIMIT ? FOR UPDATE SKIP LOCKED)
+                UPDATE scanner_telegram_outbox o SET status=CASE WHEN o.status='news_digest_pending' THEN 'news_digest_sending' WHEN o.status='sec_topic_pending' THEN 'sec_topic_sending' WHEN o.status IN ('trump_album_ready','trump_album_retry') THEN 'trump_album_sending' WHEN o.status IN ('trump_bilingual_ready','trump_bilingual_retry') THEN 'trump_bilingual_sending' WHEN o.status IN ('trump_media_ready','trump_media_retry') THEN 'trump_media_sending' WHEN o.status IN ('trump_hebrew_ready','trump_hebrew_retry') THEN 'trump_hebrew_sending' WHEN o.event_type='community_discussion' THEN 'community_sending' WHEN o.event_type='trump_truth_post' THEN 'trump_sending' ELSE 'sending' END,next_attempt_at=?,last_error=NULL
                 FROM due WHERE o.id=due.id RETURNING o.*""", (stamp, limit, lease_until))
             rows = [dict(row) for row in cur.fetchall()]
             return rows
         cur.execute("""SELECT * FROM scanner_telegram_outbox
-            WHERE (status IN ('pending','retry','community_pending','trump_pending','trump_retry','sec_topic_pending') OR (event_type='trump_truth_post' AND status IN ('trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'))) AND next_attempt_at<=?
-            ORDER BY id LIMIT ?""", (stamp, limit))
+            WHERE (status IN ('pending','retry','community_pending','trump_pending','trump_retry','sec_topic_pending','news_digest_pending') OR (event_type='trump_truth_post' AND status IN ('trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'))) AND next_attempt_at<=?
+            ORDER BY CASE WHEN status='news_digest_pending' THEN 1 ELSE 0 END,id LIMIT ?""", (stamp, limit))
         rows = [dict(row) for row in cur.fetchall()]
         if rows:
             placeholders = ",".join("?" for _ in rows)
             cur.execute(f"""UPDATE scanner_telegram_outbox
-                SET status=CASE WHEN status='sec_topic_pending' THEN 'sec_topic_sending' WHEN status IN ('trump_album_ready','trump_album_retry') THEN 'trump_album_sending' WHEN status IN ('trump_bilingual_ready','trump_bilingual_retry') THEN 'trump_bilingual_sending' WHEN status IN ('trump_media_ready','trump_media_retry') THEN 'trump_media_sending' WHEN status IN ('trump_hebrew_ready','trump_hebrew_retry') THEN 'trump_hebrew_sending' WHEN event_type='community_discussion' THEN 'community_sending' WHEN event_type='trump_truth_post' THEN 'trump_sending' ELSE 'sending' END,next_attempt_at=?,last_error=NULL
-                WHERE id IN ({placeholders}) AND status IN ('pending','retry','community_pending','trump_pending','trump_retry','trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry','sec_topic_pending')""",
+                SET status=CASE WHEN status='news_digest_pending' THEN 'news_digest_sending' WHEN status='sec_topic_pending' THEN 'sec_topic_sending' WHEN status IN ('trump_album_ready','trump_album_retry') THEN 'trump_album_sending' WHEN status IN ('trump_bilingual_ready','trump_bilingual_retry') THEN 'trump_bilingual_sending' WHEN status IN ('trump_media_ready','trump_media_retry') THEN 'trump_media_sending' WHEN status IN ('trump_hebrew_ready','trump_hebrew_retry') THEN 'trump_hebrew_sending' WHEN event_type='community_discussion' THEN 'community_sending' WHEN event_type='trump_truth_post' THEN 'trump_sending' ELSE 'sending' END,next_attempt_at=?,last_error=NULL
+                WHERE id IN ({placeholders}) AND status IN ('pending','retry','community_pending','trump_pending','trump_retry','trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry','sec_topic_pending','news_digest_pending')""",
                         (lease_until, *(row["id"] for row in rows)))
             # RETURNING on PostgreSQL already returns the durable claimed state.
             # Keep the new media contract identical on SQLite without changing the
             # historical caller-visible states for unrelated notification types.
             for row in rows:
-                if row['status'] == 'sec_topic_pending':
-                    row['status'] = 'sec_topic_sending'
+                if row['status'] in {'sec_topic_pending','news_digest_pending'}:
+                    row['status'] = 'sec_topic_sending' if row['status']=='sec_topic_pending' else 'news_digest_sending'
                     row['next_attempt_at'] = lease_until
                 elif row['status'] in ('trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'):
                     row['status'] = ('trump_album_sending' if row['status'].startswith('trump_album_') else
@@ -1748,8 +1751,15 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
     rows = _claim_telegram_outbox(limit)
     sent = failed = 0
     portfolio_changed = False
-    for row in sorted(rows, key=lambda item: item['id']):
+    for row in sorted(rows, key=lambda item: (item['status']=='news_digest_sending',item['id'])):
         cfg = settings()
+        if row['status'] == 'news_digest_sending':
+            from news_hourly_digest import deliver
+
+            outcome = deliver(row,cfg,datetime.now(UTC),send_telegram)
+            sent += int(outcome=='sent')
+            failed += int(outcome=='failed')
+            continue
         if row['status'] == 'sec_topic_sending':
             from sec_activity_topics import deliver
             result = deliver(row, cfg, datetime.now(UTC), send_telegram)
