@@ -29,6 +29,17 @@ def personal_delivery_message(event):
             return None
         if not news or not original:
             return None
+        from news_quality import PUBLIC_EDITORIAL_VERSION, public_headline_complete, unvetoed_public_flow
+
+        ungated = unvetoed_public_flow()
+        if ungated:
+            from news_public_noise import public_noise_reason
+
+            if public_noise_reason(dict(news)):
+                return None
+            if (news['quality_version'] == PUBLIC_EDITORIAL_VERSION
+                    and not public_headline_complete(news['title'], news['title_he'])):
+                return None
         if parts[0] in {'news', 'watchlist-news'} and len(parts) >= 4:
             review = conn.execute('SELECT content_version FROM news_publication_audit WHERE news_id=?', (news['id'],)).fetchone()
             if review and review['content_version'] != parts[2]:
@@ -43,9 +54,10 @@ def personal_delivery_message(event):
         watched = {r['ticker']: r['company'] for r in conn.execute(f"""
             SELECT ticker,company FROM scanner_news_watchlist
             WHERE enabled=1 AND ticker IN ({placeholders})""", params)}
-        if strict_news_quality():
+        if strict_news_quality() or ungated:
             watched = {ticker: company for ticker, company in watched.items()
-                       if _notification_subject(dict(news), ticker, company or "", watchlist=parts[0]=='watchlist-news')}
+                       if _notification_subject(dict(news), ticker, company or "", watchlist=parts[0]=='watchlist-news',
+                                                allow_question=ungated)}
         if parts[0] == 'watchlist-news' and watchlist_editorial_enabled():
             from datetime import datetime, timezone
             from news_pipeline import watchlist_issuer_tickers

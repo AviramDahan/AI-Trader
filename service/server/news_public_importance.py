@@ -106,7 +106,7 @@ def event_publication_check(event):
 
 def outbox_publication_check(row, *, general_stock=False):
     """Recheck retained pending public messages; never replay/rewrite sent keys."""
-    from news_quality import unvetoed_public_flow
+    from news_quality import PUBLIC_EDITORIAL_VERSION, public_headline_complete, unvetoed_public_flow
 
     ungated = unvetoed_public_flow()
     if (not enabled() and not ungated) or row.get('event_type') not in ('stock_news','market_news'):
@@ -132,6 +132,14 @@ def outbox_publication_check(row, *, general_stock=False):
             record=c.execute('SELECT * FROM scanner_news WHERE id=?',(int(parts[1]),)).fetchone()
             if not record:return False,'public_quality_source_version_unverified'
             record=dict(record)
+            if ungated:
+                from news_public_noise import public_noise_reason
+
+                if reason := public_noise_reason(record):
+                    return False,reason
+                if (record.get('quality_version') == PUBLIC_EDITORIAL_VERSION
+                        and not public_headline_complete(record.get('title'), record.get('title_he'))):
+                    return False,'public_news_incomplete_translation'
             if row['event_type']=='stock_news':
                 selected=parts[3].split(',')
                 verified=json.loads(record.get('verified_tickers_json') or 'null')

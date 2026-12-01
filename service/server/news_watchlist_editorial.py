@@ -299,7 +299,9 @@ def already_covered(conn, issuer_tickers, key, row, now, *, company, delivery_id
     candidates = conn.execute(f"""SELECT n.title,n.source_facts_json,a.ticker FROM scanner_news_watchlist_alerts a
       JOIN scanner_news n ON n.id=a.news_id
       JOIN scanner_telegram_outbox o
-        ON o.dedupe_key='watchlist-news:' || a.news_id || ':' || a.event_version || ':' || a.ticker
+        ON o.dedupe_key LIKE 'watchlist-news:' || a.news_id || ':' || a.event_version || ':%'
+        AND (',' || substr(o.dedupe_key,LENGTH('watchlist-news:' || a.news_id || ':' || a.event_version || ':')+1) || ',')
+            LIKE '%,' || a.ticker || ',%'
       WHERE a.event_version=COALESCE(NULLIF(n.content_hash,''),'v1') AND a.ticker IN ({slots}) AND a.created_at>=? AND
         a.news_id<>?
         AND o.event_type='watchlist_news' AND o.status IN ('pending','retry','sending','sent'){before}
