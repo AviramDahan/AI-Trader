@@ -2,25 +2,13 @@
 import re
 
 from news_analyst_routing import CONTROLS
-
+from news_copy import complementary_text
 
 def _clear_target_comparison(text):
     if not re.search(r'מחיר(?:י)?\s+ה?יעד|יעד\s+(?:המחיר|מחיר)', text):
         return text
     return re.sub(r'(\d[\d,.]*\s+דולר)\s+מתוך\s+(\d[\d,.]*\s+דולר)',
                   r'\1 (לעומת \2 קודם)', text)
-
-
-def complementary_text(title, summary):
-    """Remove a duplicate leading headline while preserving all added facts."""
-    summary = CONTROLS.sub('', str(summary or '')).strip()
-    title = CONTROLS.sub('', str(title or '')).strip()
-    if not title or not summary:
-        return summary
-    normalized_title = ' '.join(title.split()).rstrip('.!?')
-    if ' '.join(summary.split()).rstrip('.!?') == normalized_title:
-        return ''
-    return re.sub(r'^'+re.escape(title.rstrip('.!?'))+r'[.!?](?:\s+|$)', '', summary, count=1)
 
 
 def compact_parts(title, summary, tickers=''):
