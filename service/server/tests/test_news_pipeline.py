@@ -107,6 +107,26 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertIsNone(grouped('Synthetic CFO: We cut our forecast after a supplier delay - UBS Conference $SYN|FJ'))
         self.assertNotEqual(grouped('Synthetic CFO: The engineering schedule remains on plan - UBS Investor Day $SYN|FJ'),first)
 
+    def test_conference_notices_in_same_ingestion_window_keep_distinct_source_hours(self):
+        from news_hourly_digest import queue_or_send
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_CHAT_ID':'-100123',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID':'41'}
+        original = 'Synthetic CFO: The engineering schedule remains on plan - UBS Conference $SYN|FJ'
+        # Processing time is shared and both were published on the same day;
+        # the matching issuer, speaker and event title cannot prove one release.
+        with patch.dict(os.environ,env), database.get_db_connection() as conn:
+            for index,age in ((1,1),(2,2)):
+                row = dict(id=index,title=original,provider='telegram_channels',
+                           published_at=news_pipeline._z(self.clock-timedelta(hours=age)))
+                self.assertTrue(queue_or_send(conn.cursor(),row,f'stock-news:{index}:v1:SYN',
+                    'stock_news','עדכון חברה',self.clock,title='לוח הזמנים של המוצר נשאר בתוקף'))
+            rows = conn.execute("SELECT id FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+            self.assertEqual(len(rows),2)
+
     def test_news_only_discards_raw_ownership_notice_before_ai(self):
         env = {'AI_TRADER_OPERATION_MODE': 'news_only',
                'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',

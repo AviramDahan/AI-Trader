@@ -135,6 +135,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
     title = ' '.join(hide_relay_branding(title).split())
     group, identity = grouping
     close = closed_hour(now)
+    event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     if (not public_headline_complete(row.get('title'),title)
             or not fits(render(group,close,[{'title':title,'tickers':tickers}]))):
         return enqueue_telegram(cur,key,kind,message,published_at=row['published_at'])
@@ -151,7 +152,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
                     (key,kind,parent,_stamp(now),_stamp(now)))
         return True
 
-    family = hashlib.sha256(f'{binding}|{mode["epoch"]}|{destination}|{group}|{identity}|{_stamp(close)}'.encode()).hexdigest()
+    family = hashlib.sha256(f'{binding}|{mode["epoch"]}|{destination}|{group}|{identity}|{event_hour}|{_stamp(close)}'.encode()).hexdigest()
     prefix = f'news-digest:v1:{family}:'
     first_due = close if group == 'hourly' else now + timedelta(seconds=90)
     for _ in range(3):
@@ -175,7 +176,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
                 continue
         page = int(last['dedupe_key'].rsplit(':',1)[-1])+1 if last else 1
         payload = dict(version=1, epoch=mode['epoch'], group=group, identity=identity, close=_stamp(close),
-                       due=_stamp(first_due), destination=destination, binding=binding, articles=[article])
+                       event_hour=event_hour, due=_stamp(first_due), destination=destination,
+                       binding=binding, articles=[article])
         cur.execute("""INSERT INTO scanner_telegram_outbox
             (dedupe_key,event_type,message,status,attempts,next_attempt_at,created_at)
             VALUES(?,?,?,?,0,?,?) ON CONFLICT(dedupe_key) DO NOTHING""",
@@ -222,6 +224,8 @@ def delivery_message(conn, row, now):
                 or style(n)!=(payload['group'],payload['identity'])
                 or (mode['not_before'] and _parse_time(n['published_at'])<_parse_time(mode['not_before']))
                 or (boundary and _parse_time(n['published_at'])<_parse_time(boundary))):
+            continue
+        if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
         if destination=='watchlist_news':
             tickers = [t for t in article['tickers'] if t in watched and public_watchlist_subject(n,t,watched[t])[0]]
