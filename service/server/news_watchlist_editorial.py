@@ -317,7 +317,11 @@ def already_covered(conn, issuer_tickers, key, row, now, *, company, delivery_id
             LIKE '%,' || a.ticker || ',%'
       WHERE a.event_version=COALESCE(NULLIF(n.content_hash,''),'v1') AND a.ticker IN ({slots}) AND a.created_at>=? AND
         a.news_id<>?
-        AND o.event_type='watchlist_news' AND o.status IN ('pending','retry','sending','sent'){before}
+        AND o.event_type='watchlist_news' AND (
+          o.status IN ('pending','retry','sending','sent') OR
+          (o.status='news_digest_member' AND EXISTS(
+             SELECT 1 FROM scanner_telegram_outbox parent WHERE parent.dedupe_key=o.message
+               AND parent.event_type='news_digest' AND parent.status IN ('news_digest_pending','news_digest_sending','sent')))){before}
       ORDER BY a.created_at DESC,o.id DESC LIMIT 160""", params)
     for candidate in candidates:
         candidate = dict(candidate)

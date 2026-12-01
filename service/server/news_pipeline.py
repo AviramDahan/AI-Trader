@@ -1755,9 +1755,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     if row.get('provider') == 'global_voices':
         parts.insert(0, f"{row.get('original_publisher') or row['publisher']}\n{row['url']}")
         parts.append("CC BY 3.0 · כותרת בתרגום אוטומטי\nhttps://creativecommons.org/licenses/by/3.0/")
-    from scanner_engine import enqueue_telegram
     message = _notice_importance("\n\n".join(parts), row, report=report, analyst=compact_analyst)
-    return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news", message, published_at=row['published_at'])
+    from news_hourly_digest import queue_or_send
+
+    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,title=title)
 
 
 def _company_for_ticker(cur, ticker: str) -> str:
@@ -2095,6 +2096,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     from scanner_engine import enqueue_telegram
     from news_evidence import audit, needs_personal_route, publication_outcome, publication_allowed
     from news_public_noise import public_noise_reason
+    from news_hourly_digest import queue_or_send
     from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
     news_editorial = unvetoed_public_flow()
     for row in rows:
@@ -2328,8 +2330,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 if combined_watch:
                     tickers = sorted(combined_watch)
                     combined = {**alert_row, "ticker": ", ".join(tickers)}
-                    alerts += int(enqueue_telegram(cur, f"watchlist-news:{row['id']}:{version}:{','.join(tickers)}",
-                        "watchlist_news", _watchlist_alert_message(combined), published_at=row['published_at']))
+                    alerts += int(queue_or_send(cur,combined,f"watchlist-news:{row['id']}:{version}:{','.join(tickers)}",
+                        "watchlist_news",_watchlist_alert_message(combined),current,
+                        title=title_he,tickers=tickers))
 
             # A strict broadcast tier covers important company news for
             # the rotating scanner shortlist even when no position/watchlist
@@ -2367,8 +2370,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                  "summary_he": result.get("summary_he"),
                                  "interpretation_he": result.get("interpretation_he"),
                                  "quality_version": result.get("quality_version", 0)}
-                    alerts += int(enqueue_telegram(cur, f"stock-news:{row['id']}:{version}:{','.join(allowed)}",
-                                     "stock_news", _stock_broadcast_alert_message(alert_row), published_at=row['published_at']))
+                    alerts += int(queue_or_send(cur,alert_row,f"stock-news:{row['id']}:{version}:{','.join(allowed)}",
+                        "stock_news",_stock_broadcast_alert_message(alert_row),current,
+                        title=alert_row.get("title_he") or alert_row["title"]))
 
         if alerts==alerts_before:
             from news_public_importance import row_publication_check
