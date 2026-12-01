@@ -19,6 +19,165 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_news_only_discards_raw_ownership_notice_before_ai(self):
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        atom = dict(self.item('sec_edgar', 'https://www.sec.gov/Archives/form4.html', 'PPG'),
+                    title='4 - PPG INDUSTRIES INC (0000079879) (Issuer)',
+                    source_kind='filing_metadata', source_excerpt='Filed: 2026-12-01 AccNo: 0000079879-26-000337 Size: 6 KB')
+        submission = dict(atom, url='https://www.sec.gov/Archives/form4a.html', title='Synthetic issuer — SEC 4/A')
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([atom, submission], self.clock)
+            with patch.object(news_pipeline, '_default_analyzer') as analyze:
+                for _ in range(2):
+                    results = news_pipeline.analyze_news_jobs(at=self.clock)
+                    self.assertEqual(results['alerts'], 0)
+            analyze.assert_not_called()
+            self.assertEqual([r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")],
+                             ['public_news_sec_ownership_metadata'] * 2)
+
+    def test_yahoo_related_ticker_cannot_turn_bloom_energy_into_google_watchlist_news(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from news_subscriptions import personal_delivery_message
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        scanner_engine.set_news_watchlist('GOOGL', 'Alphabet Inc.')
+        unrelated = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/bloom-target.html', 'BE'),
+                         title='Bloom Energy’s $4.6 Billion Revenue Target Could Change Its Stock Outlook',
+                         source_kind='headline_metadata', tickers=['AEP', 'BE', 'GEV', 'GOOG', 'PLUG'])
+        relevant = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/google-deal.html', 'GOOG'),
+                        title='Google agrees to acquire Example Networks in cash', tickers=['GOOG'])
+
+        def analyzed(rows):
+            return [dict(id=row['id'], title_he='חברת הטכנולוגיה פרסמה עדכון חשוב',
+                         summary_he='', interpretation_he='', related=True,
+                         quality_version=PUBLIC_EDITORIAL_VERSION) for row in rows]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([unrelated, relevant], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=analyzed, at=self.clock)
+            retained, = self.rows("SELECT id,content_hash FROM scanner_news WHERE title=?", (unrelated['title'],))
+            older_delivery = {'dedupe_key': f"watchlist-news:{retained['id']}:{retained['content_hash']}:GOOGL"}
+            self.assertIsNone(personal_delivery_message(older_delivery))
+            event, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='watchlist_news'")
+            genuine, = self.rows("SELECT id FROM scanner_news WHERE title=?", (relevant['title'],))
+            self.assertTrue(event['dedupe_key'].startswith(f"watchlist-news:{genuine['id']}:"))
+            self.assertTrue(event['dedupe_key'].endswith(':GOOGL'))
+            self.assertIn('GOOGL', personal_delivery_message(event))
+            self.assertEqual(len(self.rows("SELECT id FROM scanner_telegram_outbox WHERE event_type='stock_news'")),1)
+
+    def test_public_noise_is_checked_after_translation_explanation_and_duplicates(self):
+        from news_quality import translate_public_news
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        cases = [
+            dict(self.item('telegram_channels', 'https://t.me/financialjuice/933'),
+                 title='Prediction: a rally in the markets this winter'),
+            dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/example.html', 'SYN'),
+                 title='Synthetic to present at the Nasdaq Investor Conference'),
+        ]
+        order = []
+
+        def model(stage, _function, *_args, **_kwargs):
+            order.append(stage)
+            if stage == 'public_translation':
+                return {'title_he': 'כתבה על שוק ההון ועל הודעה', 'summary_he': ''}
+            return {'interpretation_he': ''}
+
+        def duplicate(_row, _facts):
+            order.append('deduplication')
+            return 0
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items(cases, self.clock)
+            with patch('news_quality.news_call', side_effect=model), patch('news_quality._public_duplicate', side_effect=duplicate):
+                results = news_pipeline.analyze_news_jobs(
+                    analyzer=lambda rows: [translate_public_news(row, explain=True) for row in rows],
+                    at=self.clock)
+            self.assertEqual(order, ['public_translation', 'public_explanation', 'deduplication'] * 2)
+            self.assertEqual(results['analyzed'], 2)
+            self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox"))
+            self.assertEqual({r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")},
+                             {'public_news_opinion_format', 'public_news_conference_notice'})
+
+    def test_earnings_with_a_conference_notice_keep_the_reported_results(self):
+        from news_public_noise import public_noise_reason
+
+        title = 'Synthetic reports Q3 results: revenue was $20 million; to present at Nasdaq Investor Conference'
+        self.assertIsNone(public_noise_reason({'title': title}))
+        self.assertEqual(public_noise_reason({'title': 'Synthetic to present at Nasdaq Investor Conference'}),
+                         'public_news_conference_notice')
+
+    def test_news_only_combines_verified_watchlist_symbols_and_avoids_broad_duplicate(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from news_subscriptions import personal_delivery_message
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        scanner_engine.set_news_watchlist('NVDA', 'NVIDIA Corporation')
+        scanner_engine.set_news_watchlist('MU', 'Micron Technology')
+        item = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/joint-release.html', 'NVDA'),
+                    title='Nvidia and Micron sign new supply agreements with Intel',
+                    tickers=['NVDA','MU','INTC'])
+
+        def analyzed(batch):
+            return [dict(id=r['id'], related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                         title_he='אנבידיה ומיקרון חתמו על הסכמי אספקה עם אינטל', summary_he='',
+                         interpretation_he='') for r in batch]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([item], self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyzed, at=self.clock)['alerts'],1)
+            alert, = self.rows("SELECT * FROM scanner_telegram_outbox")
+            self.assertEqual(alert['event_type'],'watchlist_news')
+            self.assertTrue(alert['dedupe_key'].endswith(':MU,NVDA'))
+            self.assertIn('MU, NVDA', personal_delivery_message(alert))
+
+    def test_structured_macro_merges_rounded_copy_and_keeps_revision_before_delivery(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        rows = [
+            ('US JOLTS JOB OPENINGS ACTUAL 7.739M (FORECAST 7.4315M, PREVIOUS 7.523M) $MACRO|FJ', ''),
+            ('*US OCT. JOLTS JOB OPENINGS 7.74M; EST. 7.43M', ''),
+            ('US JOLTS Job Openings Oct: 7.739M (est 7.432M; prev 7.523M; prev R 7.525M)',
+             '- Job Openings Rate: 4.6% (est 4.5%; prev 4.5%)'),
+        ]
+        with patch.dict(os.environ, env):
+            for ix,(title,excerpt) in enumerate(rows):
+                item = dict(self.item('telegram_channels', f'https://t.me/financialjuice/{360+ix}'),
+                            title=title, source_kind='telegram_post', source_excerpt=excerpt,
+                            published_at=(self.clock+timedelta(seconds=ix)).isoformat())
+                at=self.clock+timedelta(seconds=ix)
+                news_pipeline.ingest_items([item],at)
+                news_pipeline.analyze_news_jobs(analyzer=lambda batch: [
+                    dict(id=r['id'], _public_translation_only=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                         title_he='מדד משרות פנויות', summary_he='', interpretation_he='') for r in batch], at=at)
+            alert, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            self.assertEqual(alert['status'],'pending')
+            self.assertIn('7.739M', alert['message'])
+            self.assertIn('קודם מתוקן 7.525M', alert['message'])
+            self.assertIn('שיעור משרות פנויות', alert['message'])
+            self.assertIn('אוקטובר', alert['message'])
+
+    def test_public_explanation_omits_questions_and_missing_context(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        row = dict(title_he='החברה הותירה את התחזית ללא שינוי', summary_he='',
+                   quality_version=PUBLIC_EDITORIAL_VERSION)
+        for text in ('האם יהיה לזה אפקט בעתיד?', 'המקור אינו מספק מספיק מידע.'):
+            self.assertEqual(news_pipeline._public_news_explanation(dict(row, interpretation_he=text)), '')
+        useful = 'שמירה על התחזית משמרת את אומדן המכירות שעליו החברה דיווחה.'
+        self.assertIn(useful, news_pipeline._public_news_explanation(dict(row, interpretation_he=useful)))
+
     def test_market_bulletin_omits_a_nearly_identical_summary_and_keeps_explanation(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from telegram_topics import with_news_community_link

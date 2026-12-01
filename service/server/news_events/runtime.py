@@ -61,7 +61,13 @@ def pipeline():
 def ingest_items(items,at=None):
     current=at or now();p=pipeline()
     result=dict(received=len(items),inserted=0,sources=0,linked=0,duplicates=0,rejected_invalid=0,rejected_date=0)
+    from operation_mode import news_only
+    from news_public_noise import ownership_filing_stub
+
     for item in items:
+        if news_only() and ownership_filing_stub(item):
+            result['rejected_invalid'] += 1
+            continue
         pid=item.get('provider','')
         try:
             # Existing collectors already have an approved access path. Do not

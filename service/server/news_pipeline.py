@@ -227,13 +227,13 @@ def _headline_verifies_ticker(ticker: str, company: str, title: str, *, watchlis
     return False
 
 
-def _notification_subject(row, ticker, company, *, watchlist=False):
+def _notification_subject(row, ticker, company, *, watchlist=False, allow_question=False):
     """Require headline evidence for a displayed ticker on strict news routes."""
     from news_public_importance import source_importance
 
     title = row.get("title") or ""
     _, reason = source_importance(title)
-    if reason == "public_quality_opinion_or_promotion":
+    if reason == "public_quality_opinion_or_promotion" and not allow_question:
         return False
     # An example or comparison following the actual event is not the subject.
     main = re.split(r';\s+|\b(?:unlike|versus|compared (?:with|to)|in contrast to|when)\b',
@@ -1592,7 +1592,8 @@ def _public_news_explanation(row):
         title, summary = (_telegram_bulletin_text(str(row.get(field) or ''))
                           for field in ('title_he', 'summary_he'))
         text = complementary_text(title, text, summary)
-        if text:
+        if text and not re.search(
+                r'^האם\s|[?？]$|(?:המקור (?:אינו|לא) מספק|אין מספיק (?:מידע|הקשר)|התרגום חסר)', text):
             return 'משמעות אפשרית (AI): ' + text
     return ''
 
@@ -1648,6 +1649,16 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
             if strict_public_quality() and result.get('materiality') not in ('medium','high'):return False
         except (TypeError, ValueError):
             return False
+    release_bulletin = None
+    from news_quality import unvetoed_public_flow
+    if unvetoed_public_flow() and row.get("provider") == "telegram_channels":
+        from news_macro_release_groups import parse, prepare
+        source = _loads(row.get("source_facts_json"), {})
+        release = parse(row.get("title"), source.get("source_excerpt", "") if isinstance(source, dict) else "")
+        if release is not None:
+            release_bulletin = prepare(cur, row, release, current)
+            if release_bulletin is None:
+                return False
     macro_figures = ()
     if strict_public_quality() and row.get("provider") == "telegram_channels":
         from news_macro_bulletins import releases, unpublished_figures
@@ -1658,12 +1669,13 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
             macro_figures = unpublished_figures(cur, row, macro_figures, _parse_time(row["published_at"]))
             if not macro_figures:
                 return False
-    event_filter, values = _same_event_filter("seen", row)
-    cur.execute(f"""SELECT 1 FROM scanner_news_broadcast_alerts a
-        JOIN scanner_news seen ON seen.id=a.news_id
-        WHERE a.channel='market' AND ({event_filter}) LIMIT 1""", tuple(values))
-    if cur.fetchone():
-        return False
+    if release_bulletin is None:
+        event_filter, values = _same_event_filter("seen", row)
+        cur.execute(f"""SELECT 1 FROM scanner_news_broadcast_alerts a
+            JOIN scanner_news seen ON seen.id=a.news_id
+            WHERE a.channel='market' AND ({event_filter}) LIMIT 1""", tuple(values))
+        if cur.fetchone():
+            return False
     version = row.get("content_hash") or "v1"
     cur.execute("""INSERT INTO scanner_news_broadcast_alerts
         (news_id,channel,ticker,event_version,created_at) VALUES(?,'market','',?,?)
@@ -1672,6 +1684,16 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         return False
     from news_copy import complementary_text
 
+    if release_bulletin is not None:
+        from news_macro_release_groups import COLLECT_FOR
+        from scanner_engine import enqueue_telegram
+
+        key = f"market-news:{row['id']}:{version}"
+        queued = enqueue_telegram(cur, key, "market_news", release_bulletin, published_at=row["published_at"])
+        if queued:
+            cur.execute("UPDATE scanner_telegram_outbox SET next_attempt_at=? WHERE dedupe_key=? AND status='pending'",
+                        (_z(current + COLLECT_FOR), key))
+        return queued
     if result.get("_official_macro") is True:
         from scanner_engine import enqueue_telegram
         parts = (f"📰 {title}", complementary_text(title, result["summary_he"]))
@@ -1995,6 +2017,21 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         rows = [row for row in rows if row["id"] not in stale_ids]
         if not rows:
             return {"analyzed": 0, "alerts": 0, "errors": []}
+    if public_cutoff:
+        from news_public_noise import ownership_filing_stub
+
+        excluded = [row for row in rows if ownership_filing_stub(row)]
+        if excluded:
+            with get_db_connection() as conn:
+                for row in excluded:
+                    conn.execute("UPDATE scanner_news_jobs SET status='done',last_error=?,updated_at=? WHERE id=?",
+                                 ('public_news_sec_ownership_metadata', stamp, row['job_id']))
+                    conn.execute("UPDATE scanner_news SET analysis_status='irrelevant',updated_at=? WHERE id=?",
+                                 (stamp, row['id']))
+            excluded_ids = {row['id'] for row in excluded}
+            rows = [row for row in rows if row['id'] not in excluded_ids]
+        if not rows:
+            return {"analyzed": 0, "alerts": 0, "errors": []}
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
@@ -2057,6 +2094,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     errors = []
     from scanner_engine import enqueue_telegram
     from news_evidence import audit, needs_personal_route, publication_outcome, publication_allowed
+    from news_public_noise import public_noise_reason
+    from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
+    news_editorial = unvetoed_public_flow()
     for row in rows:
         current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
             FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
@@ -2096,6 +2136,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                         (state, _z(current + timedelta(minutes=5)), stamp, row["job_id"]))
             cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error='missing_result' WHERE id=?", (row['id'],))
             continue
+        uses_public_editorial = news_editorial and result.get('quality_version') == PUBLIC_EDITORIAL_VERSION
         if result.get('_public_translation_only'):
             # Revalidate scope in the write transaction: an item that gained a
             # ticker, position or signal must go through the trading analyzer.
@@ -2124,6 +2165,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 audit(cur,row,result,reason='duplicate',at=stamp)
             elif not publication_allowed(row):
                 audit(cur,row,result,reason='backlog_blocked',at=stamp)
+            elif uses_public_editorial and (reason := public_noise_reason(row)):
+                cur.execute("UPDATE scanner_news_jobs SET last_error=? WHERE id=?", (reason, row['job_id']))
+                audit(cur,row,result,reason=reason,at=stamp)
             elif row.get('quality_version') != -2:
                 queued=_queue_general_bulletin(cur,row,result,current,stamp,translation_only=True)
                 alerts+=int(queued)
@@ -2137,9 +2181,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         materiality = result.get("materiality") if result.get("materiality") in {"low", "medium", "high"} else "low"
         thesis_effect = result.get("thesis_effect") if result.get("thesis_effect") in {"supports", "weakens", "unchanged"} else "unchanged"
         related = bool(result.get("related"))
-        from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
-        unvetoed = (result.get('quality_version') == PUBLIC_EDITORIAL_VERSION and unvetoed_public_flow()
-                    and row.get('scope') in {'watchlist', 'universe'})
+        unvetoed = uses_public_editorial and row.get('scope') in {'watchlist', 'universe'}
         if unvetoed:
             materiality = None  # The explanation-only path never measured importance.
         relevance = None
@@ -2180,6 +2222,10 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             if not personal_route:
                 continue
             row['_personal_route_only'] = True
+        if unvetoed and (reason := public_noise_reason(row)):
+            cur.execute("UPDATE scanner_news_jobs SET last_error=? WHERE id=?", (reason, row['job_id']))
+            audit(cur, row, result, reason=reason, at=stamp)
+            continue
         if row.get('quality_version') == -2:
             # Historical quality repair updates the dashboard, never replays
             # old headlines as new Telegram alerts.
@@ -2227,6 +2273,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             watchlist_tickers.difference_update(member for ticker in position_tickers
                                                 for member in watchlist_issuer_tickers(ticker))
             watched_tickers: set[str] = set()
+            combined_watch = []
+            watchlist_owns_notice = False
             if watchlist_tickers:
                 placeholders = ",".join("?" for _ in watchlist_tickers)
                 cur.execute(f"SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1 AND ticker IN ({placeholders})", tuple(sorted(watchlist_tickers)))
@@ -2235,16 +2283,23 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 if strict_watchlist_quality():
                     watched = [value for value in watched
                                if _notification_subject(row, value["ticker"], value["company"] or "", watchlist=True)]
-                from news_watchlist_editorial import already_covered, decision, enabled as watchlist_editorial_enabled
+                from news_watchlist_editorial import (already_covered, decision,
+                    enabled as watchlist_editorial_enabled, public_watchlist_subject)
                 editorial = watchlist_editorial_enabled()
                 for watched_row in sorted(watched, key=lambda value: (value["ticker"] not in verified, value["ticker"])):
                     ticker = watched_row["ticker"]
                     if ticker in watched_tickers:
                         continue
                     issuer_tickers = watchlist_issuer_tickers(ticker)
-                    reason, fact = decision(row, ticker, watched_row["company"]) if editorial or unvetoed else (None, None)
-                    if not unvetoed and (reason or (not model_admitted and (not editorial or not source_watchlist))):
-                        continue
+                    if unvetoed:
+                        eligible, fact = public_watchlist_subject(row, ticker, watched_row["company"])
+                        if not eligible:
+                            continue
+                        watchlist_owns_notice = True
+                    else:
+                        reason, fact = decision(row, ticker, watched_row["company"]) if editorial else (None, None)
+                        if reason or (not model_admitted and (not editorial or not source_watchlist)):
+                            continue
                     watched_tickers.update(issuer_tickers)
                     if fact and already_covered(cur, issuer_tickers, fact, row, current, company=watched_row["company"]):
                         continue
@@ -2265,8 +2320,16 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                  "impact": sentiment, "materiality": materiality,
                                  "summary_he": result.get("summary_he"), "interpretation_he": result.get("interpretation_he"),
                                  "quality_version": result.get("quality_version", 0)}
-                    alerts += int(enqueue_telegram(cur, f"watchlist-news:{row['id']}:{version}:{ticker}",
-                                     "watchlist_news", _watchlist_alert_message(alert_row), published_at=row['published_at']))
+                    if unvetoed:
+                        combined_watch.append(ticker)
+                    else:
+                        alerts += int(enqueue_telegram(cur, f"watchlist-news:{row['id']}:{version}:{ticker}",
+                                         "watchlist_news", _watchlist_alert_message(alert_row), published_at=row['published_at']))
+                if combined_watch:
+                    tickers = sorted(combined_watch)
+                    combined = {**alert_row, "ticker": ", ".join(tickers)}
+                    alerts += int(enqueue_telegram(cur, f"watchlist-news:{row['id']}:{version}:{','.join(tickers)}",
+                        "watchlist_news", _watchlist_alert_message(combined), published_at=row['published_at']))
 
             # A strict broadcast tier covers important company news for
             # the rotating scanner shortlist even when no position/watchlist
@@ -2280,7 +2343,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                 and row_publication_check(row)[0])
             covered = {ticker for ticker, group in watchlist_groups.items() if watched_tickers.intersection(group)}
             uncovered = sorted(strict_verified - position_tickers - covered)
-            if broad_quality and uncovered and not row.get('_personal_route_only'):
+            if broad_quality and uncovered and not row.get('_personal_route_only') and not watchlist_owns_notice:
                 allowed: list[str] = []
                 for ticker in uncovered:
                     if strict_public_quality() and not _notification_subject(row, ticker, _company_for_ticker(cur, ticker)):

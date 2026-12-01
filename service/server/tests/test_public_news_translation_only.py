@@ -201,3 +201,16 @@ def test_public_explanation_receives_only_complementary_translated_facts(monkeyp
     assert calls[1][1]['translation'] == {'title_he': title, 'summary_he': ''}
     assert result['title_he'] == title
     assert result['summary_he'] == result['interpretation_he'] == ''
+
+
+def test_truncated_hebrew_abbreviation_is_rejected_before_explanation(monkeypatch):
+    import news_quality as q
+    import scanner_engine
+
+    monkeypatch.setattr(q, 'unvetoed_public_flow', lambda: True)
+    model = Mock(return_value={'title_he': 'תמ', 'summary_he': ''})
+    monkeypatch.setattr(scanner_engine, '_ollama_json', model)
+    row = {'id': 1, 'scope': 'market', 'title': 'Country GDP increased this quarter more than expected'}
+    with pytest.raises(ValueError, match='news_public_translation_incomplete'):
+        q.translate_public_news(row, explain=True)
+    assert model.call_count == 1
