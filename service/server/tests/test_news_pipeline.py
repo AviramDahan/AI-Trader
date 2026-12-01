@@ -46,7 +46,9 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             market, stock, watch = self.rows("SELECT * FROM scanner_telegram_outbox ORDER BY event_type")
             self.assertEqual(outbox_publication_check(market), (True,None))
             self.assertEqual(outbox_publication_check(stock, general_stock=True), (True,None))
-            self.assertIn('משמעות אפשרית (AI)', personal_delivery_message(watch))
+            for message in (market['message'], stock['message'], personal_delivery_message(watch)):
+                self.assertIn('\n\nמשמעות אפשרית (AI): ', message)
+                self.assertNotIn('\n\n\nמשמעות אפשרית (AI): ', message)
 
     def test_same_day_catchup_recovers_older_unsent_item_once(self):
         from news_catchup import recover

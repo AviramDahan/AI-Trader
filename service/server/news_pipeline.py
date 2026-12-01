@@ -1507,13 +1507,13 @@ def _compact_stock_notice(row, *, heading, personal=False):
     if summary:
         lines.append(summary)
     if explanation := _public_news_explanation(row):
-        lines.append(explanation)
+        lines.extend(('', explanation))
     elif row.get('headline_only'):
         lines.append('כותרת בלבד')
     elif personal and (interpretation := str(row.get('interpretation_he') or '').strip()):
         interpretation = re.sub(r'^פרשנות AI(?: זהירה)?:\s*', '', interpretation)
         if interpretation != summary and len(interpretation) <= 220:
-            lines.append(f'פרשנות AI: {interpretation}')
+            lines.extend(('', f'פרשנות AI: {interpretation}'))
     lines.append(f"פורסם: {_publication_time_he(row['published_at'])}")
     return _notice_importance('\n'.join(lines), row)
 
@@ -1531,7 +1531,7 @@ def _watchlist_alert_message(row: dict[str, Any]) -> str:
                                         row.get('summary_he'))
         parts = watchlist_parts(row['ticker'], title, summary, headline_only=bool(row.get('headline_only')))
         if explanation := _public_news_explanation(row):
-            parts.append(explanation)
+            parts.extend(('', explanation))
         return '\n'.join(parts)
     return _compact_stock_notice(row, heading='רשימת המעקב · ללא עסקה', personal=True)
 
@@ -1674,7 +1674,7 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         annotation = macro_importance((fact.values[0], fact.values[1]) for fact in macro_figures)
         message = add_importance(render(macro_figures), annotation, limit=3420) + f"\n\nפורסם: {_publication_time_he(row['published_at'])}"
         if explanation := _public_news_explanation(result):
-            message += '\n' + explanation
+            message += '\n\n' + explanation
         return enqueue_telegram(cur, f"market-news:{row['id']}:{version}", "market_news",
                                 message, published_at=row["published_at"])
     # Keep source facts and trader-oriented interpretation visibly separate.
