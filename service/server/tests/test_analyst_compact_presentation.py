@@ -100,3 +100,15 @@ def test_non_analyst_stock_bulletin_uses_short_news_format(monkeypatch):
     assert INTERPRETATION not in text and 'מהותיות' not in text
     assert 'חשיבות' in text and 'סימול: SYN' in text
     assert 'שוק תחרותי' in text and 'פורסם:' in text
+
+
+def test_summary_deduplication_preserves_additional_lines_and_changes_to_facts():
+    from news_analyst_presentation import complementary_text
+
+    title = 'הבנק דיווח על ירידה במחירי חוזים עתידיים'
+    repeat = title.replace('חוזים עתידיים', 'חוזים העתידיים')
+    detail = 'הירידה נרשמה בשני שווקים.'
+    assert complementary_text(title, repeat + '\n' + detail) == detail
+    for changed in ('הבנק לא דיווח על ירידה במחירי חוזים עתידיים',
+                    'הבנק דיווח על ירידה של 2% במחירי חוזים עתידיים'):
+        assert complementary_text(title, changed) == changed

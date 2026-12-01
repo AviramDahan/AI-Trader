@@ -19,6 +19,39 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_market_bulletin_omits_a_nearly_identical_summary_and_keeps_explanation(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from telegram_topics import with_news_community_link
+
+        original = 'Central bank official sees no clear path for energy prices to fall as futures predict'
+        title = 'בכיר בבנק המרכזי אינו רואה מסלול ברור לירידת מחירי האנרגיה כפי שחוזה שוק החוזים עתידיים'
+        repeated = title.replace('חוזים עתידיים', 'חוזים העתידיים')
+        explanation = 'זה מצביע על פער בין ציפיות השוק להערכת הבנק המרכזי.'
+        item = dict(self.item('telegram_channels', 'https://t.me/financialjuice/311'),
+                    title=original, source_kind='telegram_post')
+        env = {'AI_TRADER_OPERATION_MODE':'news_only', 'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false'}
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([item], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=lambda batch: [
+                dict(id=r['id'], _public_translation_only=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                     title_he=title, summary_he=repeated, interpretation_he=explanation) for r in batch],
+                at=self.clock)
+            notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
+        display = with_news_community_link(notice['message'], 'market_news')
+        self.assertEqual(display.count(title), 1)
+        self.assertNotIn(repeated, display)
+        self.assertIn('\n\nמשמעות אפשרית (AI): ' + explanation, display)
+
+    def test_explanation_identical_to_translated_facts_is_not_rendered(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        fact = 'האינפלציה הייתה גבוהה מתחזית השוק.'
+        row = dict(title_he='נתוני האינפלציה פורסמו', summary_he=fact, interpretation_he=fact,
+                   quality_version=PUBLIC_EDITORIAL_VERSION)
+        self.assertEqual(news_pipeline._public_news_explanation(row), '')
+
     def test_unvetoed_market_and_watchlist_use_delivery_without_quality_thresholds(self):
         from news_public_importance import outbox_publication_check
         from news_quality import PUBLIC_EDITORIAL_VERSION

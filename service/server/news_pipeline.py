@@ -1582,11 +1582,15 @@ def _telegram_bulletin_text(text: str) -> str:
 
 
 def _public_news_explanation(row):
+    from news_analyst_presentation import complementary_text
     from news_quality import PUBLIC_EDITORIAL_VERSION
 
     text = _telegram_bulletin_text(str(row.get('interpretation_he') or '')).strip()
     if row.get('quality_version') == PUBLIC_EDITORIAL_VERSION and 0 < len(text) <= 220:
-        return 'משמעות אפשרית (AI): ' + text
+        for field in ('title_he', 'summary_he'):
+            text = complementary_text(row.get(field), text)
+        if text:
+            return 'משמעות אפשרית (AI): ' + text
     return ''
 
 
@@ -1700,11 +1704,9 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
     compact_analyst = not report and analyst_enabled() and is_analyst_update(row.get('title'),source_excerpt)
     parts = [(REPORT_PREFIX if report else "📰 ") + title[:350]]
+    from news_analyst_presentation import complementary_text
+    summary = complementary_text(title, summary)
     if (telegram_post or not row.get("headline_only")) and summary:
-        leading = title.rstrip('.!?')
-        if leading:
-            summary = re.sub(r'^'+re.escape(leading)+r'(?:[.!?])?(?:\s*\n|\s*$)', '', summary, count=1).strip()
-    if (telegram_post or not row.get("headline_only")) and summary and summary != title:
         parts.append(summary[:450])
     if compact_analyst:
         from news_analyst_presentation import compact_parts
