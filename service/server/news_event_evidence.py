@@ -47,6 +47,42 @@ _FORMAL_PROBE = re.compile(
 _PROBE_HEDGE = re.compile(
     r'\b(?:not|no|denied|denies|considers?|weighs?|could|might|may|'
     r'calls? for|requested|asks? for|hypothetical|would)\b', re.I)
+_SUBPOENA_REQUEST = re.compile(
+    rf'\b{_REGULATOR}\b.{{0,32}}\b(?:sent|sends?|served|serves?|issues?|issued)\s+'
+    r'(?:a\s+)?subpoenas?\s+to\s+(?P<target>[^,;:]{1,65}?)'
+    r'\s+(?:seeking|for|over|in|regarding)\b', re.I)
+_INQUIRY_SCOPE = re.compile(
+    r'\b(?:Attorney General|Justice Department|DOJ)\b.{0,95}'
+    r'(?:\bisn[’\x27]t|\bis not|\bwas not|\bnot)\s+(?:currently\s+)?'
+    r'investigating\s+(?P<target>[^,;:]{1,65}?)\s+(?:over|for|in relation to|regarding)\b', re.I)
+_NEW_COMMITMENT = re.compile(
+    r'\b(?:announc(?:es?|ed|ing)|commits?|committed|approves?|approved)\s+'
+    r'(?:an?\s+)?(?:US)?[$€£]\s*\d+(?:,\d{3})*(?:\.\d+)?\s+(?:million|billion)\s+'
+    r'(?:investment|capital investment)\s+.{0,100}\b'
+    r'(?:data cent(?:er|re)|semiconductor (?:plant|fab)|manufacturing (?:plant|facility)|'
+    r'production facility|factory|new (?:plant|power station))\b', re.I)
+_NEW_CAPACITY = re.compile(r'\b(?:build|construct|develop|open)\b.{0,46}\bnew\b', re.I)
+_SUPPLY_COMMITMENT = re.compile(
+    r'\b(?:has (?:signed |secured )?deals?|locks? in contracts?|secures?|signed|signs?|inks?)\b'
+    r'.{0,90}\b(?:20[2-4]\d|(?:most|all) of (?:its|their))\b'
+    r'.{0,58}\b(?:supply|capacity|output|production)\b'
+    r'|\b(?:signed|signs?|inks?|secured)\s+(?:supply |purchase )?(?:deals?|contracts?)\s+'
+    r'(?:running\s+)?(?:through|past|until)\s+20[2-4]\d\b', re.I)
+_PRODUCT_RELEASE = re.compile(
+    r'\b(?:rolls? out|rolled out|launches?|launched|makes? available)\b'
+    r'.{0,95}\b(?:voice|translation|semiconductor|language|AI)\b.{0,75}'
+    r'\b(?:models?|chips?|platform|service)\b', re.I)
+_REPORTED_TESTIMONY = re.compile(
+    r'\b(?:CEO|chief executive)\b.{0,65}\b(?P<disclosure>acknowledged|testified|stated)\b'
+    r'\s+(?:under oath|in sworn testimony)\b.{0,115}'
+    r'\b(?:chips?|products?|shipments?)\b.{0,38}\b(?:diverted|rerouted)\b', re.I)
+_ATTRIBUTION = re.compile(r'\b(?:according to|as reported by)\b', re.I)
+_DISTANT_ACTOR = re.compile(
+    r'\b(?:competitor|rival|supplier to|customer of|says|said|compare[sd]?|versus|'
+    r'analysts?|reportedly|report says)\b', re.I)
+_LEADING_SYMBOL = re.compile(r'^\s*(?:\$\w+\s*[,/|:\-–—]?\s*)+')
+_CONDITIONAL_COMMITMENT = re.compile(
+    r'\b(?:if|unless|subject to approval|pending approval|in talks|rumou?red)\b', re.I)
 
 
 def _source_lines(excerpt):
@@ -88,7 +124,13 @@ def formal_public_development(title, excerpt, *, allow_budget=False, subject=Non
             if (match := _FORMAL_BUDGET.search(part)) and (terms := _BUDGET_TERMS.search(part, match.start())):
                 if not _PROBE_HEDGE.search(part[:terms.end()]):
                     return EventFact('formal_budget_request', 'proposal', part[:terms.end()].strip())
-    if subject and '?' not in title and not _PROBE_HEDGE.search(title):
+    if subject and '?' not in title:
+        if (match := _INQUIRY_SCOPE.search(title)) and subject(match['target']):
+            return EventFact('clarified_scope_of_inquiry', 'reported_formal_scope', title)
+        if _PROBE_HEDGE.search(title):
+            return None
+        if (match := _SUBPOENA_REQUEST.search(title)) and subject(match['target']):
+            return EventFact('regulatory_request_for_information', 'reported_formal_action', title)
         if (match := _FORMAL_PROBE.search(title)) and subject(title):
             # In the passive form, the target must be in the probed clause.
             # Names or symbols in a later comparison are not sufficient.
@@ -96,4 +138,28 @@ def formal_public_development(title, excerpt, *, allow_budget=False, subject=Non
             target = title[match.end():].split(';', 1)[0].strip()
             if subject(lead if re.match(r'(?:probed|investigated|subpoenaed)', match[0], re.I) else target):
                 return EventFact('reported_formal_inquiry', 'reported_formal_action', title)
+    return None
+
+
+def watchlist_business_development(title, excerpt, subject):
+    """Require the watched issuer to own the action, or to be its explicit target."""
+    leads = re.split(r'\s+[–—]\s+|;\s*|(?<=[.!])\s+|,\s+(?=(?:says?|said)\b)', title, flags=re.I)
+    for part in leads:
+        claim = _LEADING_SYMBOL.sub('', part).strip()
+        if (not claim or '?' in claim or _PROBE_HEDGE.search(claim)
+                or _NOT_A_RELEASE.search(claim) or _CONDITIONAL_COMMITMENT.search(claim)):
+            continue
+        for rule, kind, status in (
+            (_NEW_COMMITMENT, 'announced_material_investment', 'announced_commitment'),
+            (_SUPPLY_COMMITMENT, 'reported_supply_commitment', 'reported_business_action'),
+            (_PRODUCT_RELEASE, 'named_product_release', 'reported_product_availability'),
+        ):
+            if (match := rule.search(claim)) and subject(claim[:match.start()]) and not _DISTANT_ACTOR.search(claim[:match.start()]):
+                if rule == _NEW_COMMITMENT and not _NEW_CAPACITY.search(match[0]):
+                    kind = 'announced_facility_investment'
+                return EventFact(kind, status, claim[:match.end()].strip())
+    for part in _source_lines(excerpt):
+        if ((match := _REPORTED_TESTIMONY.search(part)) and _ATTRIBUTION.search(part)
+                and subject(part[:match.start('disclosure')]) and not _PROBE_HEDGE.search(part)):
+            return EventFact('attributed_sworn_testimony', 'attributed_testimony', part)
     return None

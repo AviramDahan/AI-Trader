@@ -4,7 +4,7 @@ from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
 from news_copy import complementary_text
-from news_event_evidence import formal_public_development, reported_figures
+from news_event_evidence import formal_public_development, reported_figures, watchlist_business_development
 from news_events.macro_rules import reported_market_movement
 from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
@@ -14,7 +14,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v5'
+VERSION = 'source-publication-v6'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -256,6 +256,9 @@ def decide(row, topic, *, watched=()):
             return decision(*watch_fact)
         if development := formal_public_development(title, excerpt, subject=subject):
             return decision('direct', development.kind, development.passage, development.status)
+        if development := watchlist_business_development(title, excerpt, subject):
+            lane = 'direct' if development.kind == 'announced_material_investment' else 'digest'
+            return decision(lane, development.kind, development.passage, development.status)
         watch_reason = outcomes[0]
         if not all(reason in {'watchlist_material_fact_missing', 'watchlist_price_only'} for reason in outcomes):
             return Decision('hold', topic, watch_reason)

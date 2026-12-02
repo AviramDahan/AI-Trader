@@ -75,6 +75,21 @@ delivery path retained, an undecided item is unchanged. In an evidence-only
 projection, it would wait. Compare withheld useful and specialist items
 against withheld noise to measure the cost of a tighter policy.
 
+Watchlist evidence
+------------------
+
+Tie the action to the verified watched issuer. Verify the actor for company
+announcements and the explicit recipient for a regulatory request. A cited
+company or a relay ticker alone cannot establish the tie. A quantified
+investment in new capacity can be immediate. An actual product release or
+a quantified supply commitment can go to the hourly digest.
+
+Preserve the source's distinction among a request for information, an
+announced investigation and a statement about its scope. A statement by
+an identified source about sworn testimony remains attributed. Retain
+source wording that says an investment is conditional or a deal is proposed
+and return review if the material change cannot be established.
+
 Run the offline evaluation with a frozen sample and matching labels::
 
     python diagnostics/news_publication_gate_benchmark.py sample.json labels.json

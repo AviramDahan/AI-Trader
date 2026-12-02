@@ -185,3 +185,53 @@ def test_reported_probe_requires_direct_company_and_actions_not_requests():
                   'Senate considers opening a probe into Nvidia revenue disclosures',
                   'Senate calls for a probe into Nvidia revenue disclosures'):
         assert decide(item(title), 'watchlist_news', watched=watched).event_status != 'reported_formal_action'
+
+
+@pytest.mark.parametrize('title,ticker,name,lane,reason,status', [
+    ('Google announces a $17 billion investment to develop a new data center campus in Georgia',
+     'GOOGL', 'Alphabet Inc.', 'direct', 'announced_material_investment', 'announced_commitment'),
+    ('Google announces a $5 million investment to upgrade an existing data center',
+     'GOOGL', 'Alphabet Inc.', 'digest', 'announced_facility_investment', 'announced_commitment'),
+    ('Micron has deals for most of its 2027 HBM supply. Now it needs to ramp up production',
+     'MU', 'Micron Technology', 'digest', 'reported_supply_commitment', 'reported_business_action'),
+    ('Other stocks rally — Micron inks deals past 2031, says future prices could rise',
+     'MU', 'Micron Technology', 'digest', 'reported_supply_commitment', 'reported_business_action'),
+    ('Google rolls out faster voice and translation models ahead of smart glasses launch',
+     'GOOGL', 'Alphabet Inc.', 'digest', 'named_product_release', 'reported_product_availability'),
+    ('DOJ sent subpoenas to Nvidia for help in chip smuggling probes',
+     'NVDA', 'NVIDIA Corporation', 'direct', 'regulatory_request_for_information', 'reported_formal_action'),
+    ("US Attorney General: DOJ isn't investigating Nvidia over chip sales",
+     'NVDA', 'NVIDIA Corporation', 'direct', 'clarified_scope_of_inquiry', 'reported_formal_scope'),
+])
+def test_watchlist_evidence_identifies_the_company_and_meaningful_change(title, ticker, name, lane, reason, status):
+    verdict = decide(item(title), 'watchlist_news', watched=[(ticker, name)])
+    assert (verdict.disposition, verdict.reason, verdict.event_status) == (lane, reason, status)
+    assert verdict.evidence in title
+    if 'future prices' in title:
+        assert 'future prices' not in verdict.evidence
+
+
+@pytest.mark.parametrize('title', [
+    'Google may announce a $17 billion investment to develop a new data center campus',
+    'Google announces a $17 billion investment to develop a new data center campus if permits are granted',
+    'Microsoft announces a $17 billion investment to develop a new data center campus; Alphabet shares rise',
+    '$GOOGL | Microsoft announces a $17 billion investment to develop a new data center campus',
+    'DOJ sent subpoenas to another company for information regarding Google',
+    "US Attorney General: DOJ isn't investigating a different company over Google contracts",
+    'Is Google set to roll out new voice and translation models next year?',
+])
+def test_watchlist_evidence_rejects_comparisons_forecasts_and_unbound_targets(title):
+    verdict = decide(item(title), 'watchlist_news', watched=[('GOOGL', 'Alphabet Inc.')])
+    assert verdict.reason not in {'announced_material_investment', 'announced_facility_investment',
+                                  'clarified_scope_of_inquiry', 'regulatory_request_for_information',
+                                  'named_product_release'}
+
+
+def test_sworn_testimony_and_the_reported_source_stay_attributed():
+    headline = 'NVIDIA CEO comments on overseas chip sales'
+    excerpt = ('Nvidia CEO acknowledged under oath that some of the company’s AI chips had been diverted '
+               'to China, according to a named member of Congress.')
+    watched = [('NVDA', 'NVIDIA Corporation')]
+    verdict = decide(item(headline, excerpt), 'watchlist_news', watched=watched)
+    assert (verdict.disposition, verdict.event_status, verdict.evidence) == ('digest', 'attributed_testimony', excerpt)
+    assert not decide(item(headline, excerpt.split(',')[0]), 'watchlist_news', watched=watched).event_status
