@@ -280,6 +280,7 @@ def general_publication_keys(event, version, topic, result=None):
 
 def queue_outbox(p,eid,at):
     from scanner_engine import enqueue_telegram
+    from news_public_facts import enabled as require_facts, message_reason
     p.queue(eid,at);count=0
     with p.store.transaction(True) as c:
         control=state(c)
@@ -305,7 +306,10 @@ def queue_outbox(p,eid,at):
                     c.execute("UPDATE ne_delivery SET status='duplicate' WHERE event_id=? AND version=? AND topic=?",(eid,version,topic))
                     continue
                 key=keys[0]
-            if enqueue_telegram(c,key,kind,message(event,result,topic,tickers,policy=p.policy),published_at=event['published_at']):
+            body=message(event,result,topic,tickers,policy=p.policy)
+            if require_facts() and message_reason(event,body):
+                continue
+            if enqueue_telegram(c,key,kind,body,published_at=event['published_at']):
                 c.execute('INSERT INTO ne_outbox VALUES(?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',(key,eid,version,topic,control['epoch']))
                 count+=1
             c.execute("UPDATE ne_delivery SET status='outbox' WHERE event_id=? AND version=? AND topic=?",(eid,version,topic))
@@ -334,4 +338,7 @@ def delivery_message(outbox):
         max_age=p.policy.max_age_hours if set(event['tickers'])&(held|watched) else p.policy.market_age_hours if not event['tickers'] else p.policy.universe_age_hours
         if reason or not matching or not 0<=age<=max_age*3600:return None
         if event['published_at']<p.not_before or event['conflicts'] or any(s['rights']!='approved' for s in event['sources']):return None
-        return message(event,result,link['topic'],matching[0],policy=p.policy)
+        body=message(event,result,link['topic'],matching[0],policy=p.policy)
+        from news_public_facts import enabled as require_facts, message_reason
+
+        return None if require_facts() and message_reason(event,body) else body

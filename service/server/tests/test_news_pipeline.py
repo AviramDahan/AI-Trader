@@ -19,6 +19,76 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_factless_report_waits_without_ai_and_resumes_when_same_document_has_facts(self):
+        from news_public_facts import FLAG, MISSING
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        item = dict(self.item('telegram_channels', 'https://example.test/same-report'),
+                    title='Agency publishes a new progress report', source_excerpt='')
+        with patch.dict(os.environ, env), patch.object(news_pipeline, '_default_analyzer') as analyze:
+            news_pipeline.ingest_items([item], self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(at=self.clock)['alerts'], 0)
+            analyze.assert_not_called()
+            job, = self.rows("SELECT status,attempts,last_error FROM scanner_news_jobs")
+            self.assertEqual(job, dict(status='retry', attempts=0, last_error=MISSING))
+
+            item.update(provider='federal_reserve',
+                        source_excerpt='The agency completed the inspection of the new tracking system.')
+            news_pipeline.ingest_items([item], self.clock+timedelta(minutes=2))
+            now = self.clock+timedelta(minutes=2)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=r['id'], title_he='הרשות פרסמה דוח התקדמות',
+                     summary_he='הרשות השלימה את הבדיקה של מערכת המעקב החדשה',
+                     interpretation_he='', related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                     _public_translation_only=True) for r in rows], at=now)['alerts'], 1)
+            notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            self.assertIn('השלימה את הבדיקה', notice['message'])
+
+    def test_yahoo_digest_keeps_source_facts_after_hour_close(self):
+        from news_hourly_digest import FLAG as DIGEST, YAHOO_ONLY_FLAG, closed_hour, delivery_message
+        from news_public_facts import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true', DIGEST: 'true', YAHOO_ONLY_FLAG: 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21'}
+        article = dict(self.item('yahoo_priority', 'https://example.test/hourly-source-fact'),
+                       title='Agency publishes a new progress report',
+                       source_excerpt='The agency completed the inspection of the new tracking system.')
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([article], self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=r['id'], title_he='הרשות פרסמה דוח התקדמות',
+                     summary_he='הרשות השלימה את הבדיקה של מערכת המעקב החדשה',
+                     interpretation_he='', related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                     _public_translation_only=True) for r in rows], at=self.clock)['alerts'], 1)
+            with database.get_db_connection() as conn:
+                page, = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+                _, shown = delivery_message(conn, page, closed_hour(self.clock))
+                self.assertIn('השלימה את הבדיקה', shown)
+
+    def test_yahoo_can_fill_results_from_its_verified_wire_without_a_watchlist(self):
+        from news_events.yahoo_press_release import SOURCE_KIND
+        from news_public_facts import FLAG
+
+        ticker = 'SYN'
+        item = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/synthetic-results-123.html', ticker),
+                    publisher='Business Wire', title='Synthetic reports third quarter financial results',
+                    source_excerpt='', provider_tickers=[ticker], age_hours=1)
+        with (patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true'}),
+              patch.object(news_pipeline, '_priority_tickers', return_value=([(ticker, 'Synthetic')], {}, 'test')),
+              patch('news_events.yahoo_metadata.fetch_news', return_value=[item, item]),
+              patch('news_events.yahoo_press_release.load',
+                    return_value='Synthetic reports that revenue rose to $5.2 billion.') as release):
+            found = news_pipeline._fetch_yahoo_priority({}, self.clock)
+        release.assert_called_once()
+        self.assertEqual(found['items'][0]['source_kind'], SOURCE_KIND)
+        self.assertIn('$5.2 billion', found['items'][0]['source_excerpt'])
+
     def test_ecb_rss_releases_publish_the_verified_highlights(self):
         from unittest.mock import MagicMock
 

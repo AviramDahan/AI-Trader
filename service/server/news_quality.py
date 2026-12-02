@@ -252,6 +252,12 @@ def translate_public_news(row, *, explain=False):
     def translate_complete_headline(*args, **kwargs):
         result = _ollama_json(*args, **kwargs)
         _validate_public_headline(facts, result)
+        from news_public_facts import enabled as require_facts, message_reason
+
+        if require_facts():
+            draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
+            if reason := message_reason(row, draft):
+                raise ValueError(reason)
         return result
 
     draft=news_call('public_translation',translate_complete_headline if unvetoed else _ollama_json,
@@ -264,7 +270,9 @@ def translate_public_news(row, *, explain=False):
            'summary_he. If there is no excerpt or it repeats the headline, return an empty summary_he. '
            'Do not put a shorter restatement of title_he in summary_he. Use Hebrew gershayim ״ or escaped '
            'quotation marks inside JSON values. Never stop a headline at an abbreviation. '
-           'Write the Hebrew word for a report in full as דוח and keep the subject of the report. ' if unvetoed else '')
+           'Write the Hebrew word for a report in full as דוח and keep the subject of the report. '
+           'For a data release or report announcement, retain a concrete finding with its period, '
+           'value and units where supplied. ' if unvetoed else '')
         + 'Return JSON.',
         {'source':facts},1000,schema=schema,task='translation')
     jsonschema.validate(draft,schema)

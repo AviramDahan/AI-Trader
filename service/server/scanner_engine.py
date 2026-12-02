@@ -306,6 +306,10 @@ def enqueue_telegram(cursor, dedupe_key: str, event_type: str, message: str, *, 
     from news_events.control import publication_allowed
     if not publication_allowed(cursor,dedupe_key,event_type,published_at):
         return False
+    from news_public_facts import outbox_reason
+
+    if outbox_reason(cursor, dedupe_key, event_type, message[:4000]):
+        return False
     # A clean-state cutover deliberately omits old news/delivery dedupe history.
     # Retain old items for analysis, but do not broadcast them as new messages.
     boundary = os.getenv('TELEGRAM_NEWS_NOT_BEFORE', '').strip()
@@ -1881,6 +1885,12 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
             stock_direction = direction_for_outbox(row)
             general_stock = stock_direction is None and not analyst_hint
         allowed, publication_reason = outbox_publication_check(row, general_stock=general_stock)
+        from news_public_facts import enabled as require_facts, outbox_reason
+
+        if allowed and require_facts() and row['event_type'] in NEWS_TYPES and not canonical:
+            with get_db_connection() as facts_conn:
+                publication_reason = outbox_reason(facts_conn, row['dedupe_key'], row['event_type'], row['message'])
+            allowed = not publication_reason
         if not allowed:
             with get_db_connection() as importance_conn:
                 importance_conn.execute("UPDATE scanner_telegram_outbox SET status='cancelled',last_error=? WHERE id=? AND status='sending'",

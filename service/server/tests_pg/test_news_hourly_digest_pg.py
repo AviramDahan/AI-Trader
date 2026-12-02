@@ -7,6 +7,40 @@ from news_quality import PUBLIC_EDITORIAL_VERSION
 from scanner_engine import _claim_telegram_outbox
 
 
+def test_public_report_waits_in_postgres_and_resumes_with_verified_facts(pg, monkeypatch):
+    from news_public_facts import FLAG, MISSING
+
+    for key, value in {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true',
+                       'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+                       'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+                       'NEWS_EVENTS_RUNTIME': 'false'}.items():
+        monkeypatch.setenv(key, value)
+    at = datetime.now(timezone.utc)
+    article = dict(title='Agency publishes a progress report', publisher='Synthetic publisher',
+                   url='https://example.test/posted-report', provider='telegram_channels',
+                   published_at=_z(at), source_excerpt='', tickers=[])
+    ingest_items([article], at)
+
+    def should_not_analyze(rows):
+        raise AssertionError('missing evidence must wait before analysis')
+
+    assert analyze_news_jobs(analyzer=should_not_analyze, at=at)['errors'] == []
+    with get_db_connection() as conn:
+        job, = conn.execute('SELECT status,attempts,last_error FROM scanner_news_jobs').fetchall()
+        assert dict(job) == dict(status='retry', attempts=0, last_error=MISSING)
+    next_poll = at + timedelta(minutes=2)
+    ingest_items([{**article, 'provider': 'federal_reserve',
+                   'source_excerpt': 'The agency completed an independent inspection of the facility.'}], next_poll)
+    result = analyze_news_jobs(analyzer=lambda rows: [
+        dict(id=r['id'], related=True, quality_version=PUBLIC_EDITORIAL_VERSION, _public_translation_only=True,
+             title_he='הרשות פרסמה דוח התקדמות', summary_he='הרשות השלימה בדיקה עצמאית של המתקן',
+             interpretation_he='') for r in rows], at=next_poll)
+    assert result['alerts'] == 1
+    with get_db_connection() as conn:
+        notice, = conn.execute("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'").fetchall()
+        assert 'השלימה בדיקה' in notice['message']
+
+
 def test_hourly_outbox_claim_and_lease_recovery_on_postgres(pg, monkeypatch):
     env = {'AI_TRADER_OPERATION_MODE': 'news_only',
            'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',

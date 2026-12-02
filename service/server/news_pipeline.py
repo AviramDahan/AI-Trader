@@ -806,11 +806,13 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
     from news_events.yahoo_metadata import fetch_news as fetch_recent_news
     from news_events import yahoo_press_release
     from news_watchlist_editorial import decision, enabled as watchlist_editorial_enabled, wire_integration_headline
+    from news_public_facts import enabled as require_public_facts, source_reason
     started=time.monotonic()
     selected, checkpoint, coverage = _priority_tickers(feed_settings()["yahoo_tickers"],
                                                        _loads(state.get("checkpoint_json"), {}))
     watched = {}
     editorial = watchlist_editorial_enabled()
+    enrich_releases = require_public_facts()
     if editorial or any(ticker in WATCHLIST_COMPANY_ALIASES for ticker, _ in selected):
         with get_db_connection() as conn:
             watched = {row["ticker"]: row["company"] for row in conn.execute(
@@ -839,13 +841,16 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                 excerpt = _strip_markup(item.get('source_excerpt') or '')[:2000]
                 release = ''
                 related = item.get('provider_tickers') or [ticker]
-                if editorial and wire_integration_headline(item['title']):
-                    key = yahoo_press_release.candidate(item)
-                    if key and any(
+                sparse_release = enrich_releases and source_reason({**item, 'source_facts_json': _json({
+                    'source_excerpt': excerpt})})
+                watchlist_release = editorial and wire_integration_headline(item['title']) and any(
                         _notification_subject(item, symbol, watched[symbol], watchlist=True)
                         and decision(item, symbol, watched[symbol])[0] == 'watchlist_material_fact_missing'
                         for symbol in sorted(watched.keys() & set(related))
-                    ):
+                    )
+                if sparse_release or watchlist_release:
+                    candidate = {**item, 'source_excerpt': ''} if sparse_release else item
+                    if key := yahoo_press_release.candidate(candidate):
                         if key not in release_attempts and len(release_attempts) < 3:
                             release_attempts[key] = yahoo_press_release.load(key)
                         release = release_attempts.get(key, '')
@@ -1509,7 +1514,7 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 break
             # One malformed response must never poison every item in a batch.
             output.append({**getattr(exc, 'news_evidence_meta', {}), 'id': row['id'], '_error': type(exc).__name__ + ':' +
-                           (str(exc) if str(exc).startswith(('news_', 'openrouter_transport_failed:', 'provider_http_')) else __import__('retry_policy').detail(exc)),
+                           (str(exc) if str(exc).startswith(('news_', 'public_news_', 'openrouter_transport_failed:', 'provider_http_')) else __import__('retry_policy').detail(exc)),
                            '_retry_after':getattr(exc,'retry_after_seconds',0)})
     return output
 
@@ -1569,10 +1574,12 @@ def _watchlist_alert_message(row: dict[str, Any]) -> str:
     from operation_mode import news_only
     if news_only():
         from news_only_editorial import qualified_copy, watchlist_parts
+        from news_public_facts import enabled as require_public_facts, release_type
         original = str(row.get('title') or '')
         title, summary = qualified_copy(original, str(row.get('title_he') or original),
                                         row.get('summary_he'))
-        parts = watchlist_parts(row['ticker'], title, summary, headline_only=bool(row.get('headline_only')))
+        headline_only = bool(row.get('headline_only')) and not (require_public_facts() and release_type(original))
+        parts = watchlist_parts(row['ticker'], title, summary, headline_only=headline_only)
         if explanation := _public_news_explanation(row):
             parts.extend(('', explanation))
         return '\n'.join(parts)
@@ -1774,7 +1781,9 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     compact_analyst = not report and analyst_enabled() and is_analyst_update(row.get('title'),source_excerpt)
     parts = [(REPORT_PREFIX if report else "📰 ") + title[:350]]
     summary = complementary_text(title, summary)
-    if (telegram_post or not row.get("headline_only")) and summary:
+    from news_public_facts import enabled as require_public_facts, release_type
+    if (telegram_post or not row.get("headline_only") or
+            (require_public_facts() and source_excerpt and release_type(row.get('title')))) and summary:
         parts.append(summary[:450])
     if compact_analyst:
         from news_analyst_presentation import compact_parts
@@ -1799,7 +1808,8 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     message = _notice_importance("\n\n".join(parts), row, report=report, analyst=compact_analyst)
     from news_hourly_digest import queue_or_send
 
-    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,title=title)
+    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,
+                         title=title,detail=summary)
 
 
 def _company_for_ticker(cur, ticker: str) -> str:
@@ -2074,6 +2084,12 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
             rows = [row for row in rows if row['id'] not in excluded_ids]
         if not rows:
             return {"analyzed": 0, "alerts": 0, "errors": []}
+    from news_public_facts import enabled as require_public_facts
+    if require_public_facts():
+        rows = [ready for row in rows
+                if (ready := _ready_public_release(row, current, stamp)) is not None]
+        if not rows:
+            return {"analyzed": 0, "alerts": 0, "errors": []}
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
@@ -2116,6 +2132,38 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     return {"analyzed": analyzed, "alerts": alerts, "errors": errors}
 
 
+def _ready_public_release(row, current, stamp):
+    from news_public_facts import exact_document_excerpt, source_reason
+
+    if not (reason := source_reason(row)):
+        return row
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        _begin_news_ingestion(cur)
+        sources = cur.execute("""SELECT url,published_at,provider,raw_metadata_json
+            FROM scanner_news_sources WHERE news_id=? AND url=? ORDER BY id LIMIT 12""",
+            (row['id'], row['url'])).fetchall()
+        excerpt = exact_document_excerpt(row, sources) if len(sources) < 12 else ''
+        if excerpt:
+            facts = _loads(row.get('source_facts_json'), {})
+            encoded = _json({**facts, 'source_excerpt': excerpt})
+            revised = {**row, 'source_facts_json': encoded,
+                       'content_hash': _event_version({'title': row['title'], 'source_excerpt': excerpt})}
+            if not source_reason(revised):
+                cur.execute("""UPDATE scanner_news SET source_facts_json=?, content_hash=?, updated_at=?
+                    WHERE id=? AND COALESCE(content_hash,'')=? AND EXISTS (SELECT 1
+                    FROM scanner_news_jobs WHERE id=? AND status IN ('pending','retry') AND attempts=?)""",
+                    (encoded, revised['content_hash'], stamp, row['id'], row['content_hash'] or '',
+                     row['job_id'], row['attempts']))
+                return revised if cur.rowcount else None
+        retry_at = _z(current + timedelta(minutes=15))
+        cur.execute("""UPDATE scanner_news_jobs SET status='retry',next_attempt_at=?,last_error=?,updated_at=?
+            WHERE id=? AND status IN ('pending','retry') AND attempts=? AND EXISTS(
+                SELECT 1 FROM scanner_news WHERE id=? AND COALESCE(content_hash,'')=?)""",
+            (retry_at, reason, stamp, row['job_id'], row['attempts'], row['id'], row['content_hash'] or ''))
+    return None
+
+
 def _defer_news_for_local_outage(analyzed=0, alerts=0, errors=()):
     from news_local_backoff import failed, remaining
     from scanner_engine import set_service_status
@@ -2139,6 +2187,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     from news_public_noise import public_noise_reason
     from news_hourly_digest import queue_or_send
     from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
+    from news_public_facts import enabled as require_public_facts, message_reason
     news_editorial = unvetoed_public_flow()
     for row in rows:
         current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
@@ -2150,6 +2199,10 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         alerts_before = alerts
         source_version = row.get("content_hash")
         result = by_id.get(int(row["id"]))
+        if require_public_facts() and result and not result.get('_error'):
+            draft = '\n'.join(str(result.get(k) or '') for k in ('title_he', 'summary_he'))
+            if reason := message_reason(row, draft):
+                result = {'_error': reason}
         if result and result.get('_news_version'):
             # Local overlay only: never modify final-review source tables.
             row = {**row, '_news_version': result['_news_version'], 'content_hash': result['_news_version']}
@@ -2373,7 +2426,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                     combined = {**alert_row, "ticker": ", ".join(tickers)}
                     alerts += int(queue_or_send(cur,combined,f"watchlist-news:{row['id']}:{version}:{','.join(tickers)}",
                         "watchlist_news",_watchlist_alert_message(combined),current,
-                        title=title_he,tickers=tickers))
+                        title=title_he,detail=result.get('summary_he') or '',tickers=tickers))
 
             # A strict broadcast tier covers important company news for
             # the rotating scanner shortlist even when no position/watchlist
@@ -2413,7 +2466,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                  "quality_version": result.get("quality_version", 0)}
                     alerts += int(queue_or_send(cur,alert_row,f"stock-news:{row['id']}:{version}:{','.join(allowed)}",
                         "stock_news",_stock_broadcast_alert_message(alert_row),current,
-                        title=alert_row.get("title_he") or alert_row["title"],tickers=allowed))
+                        title=alert_row.get("title_he") or alert_row["title"],
+                        detail=result.get('summary_he') or '',tickers=allowed))
 
         if alerts==alerts_before:
             from news_public_importance import row_publication_check
