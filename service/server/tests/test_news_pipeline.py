@@ -115,6 +115,8 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
     def test_hourly_digest_preserves_order_and_only_sends_after_hour_close(self):
         from news_hourly_digest import closed_hour
         from news_quality import PUBLIC_EDITORIAL_VERSION
+        from telegram_presentation import telegram_text
+        from telegram_topics import with_news_community_link
 
         env = {'AI_TRADER_OPERATION_MODE': 'news_only',
                'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
@@ -154,6 +156,8 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual(event_type,'market_news')
             self.assertIn('סקירת תמחור למניית סינתטיק', body)
             self.assertIn('סקירת השקעות על חברת דוגמה', body)
+            shown = telegram_text(with_news_community_link(body, event_type))
+            self.assertIn('סקירת תמחור למניית סינתטיק\n\n\u200f• ', shown)
             self.assertNotIn('הורידה את תחזיתה',body)
             self.assertTrue(send.call_args.kwargs['require_receipt'])
             self.assertEqual(self.rows("SELECT status FROM scanner_telegram_outbox WHERE event_type='news_digest'")[0]['status'],'sent')
