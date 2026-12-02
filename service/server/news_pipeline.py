@@ -2372,7 +2372,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                                  "quality_version": result.get("quality_version", 0)}
                     alerts += int(queue_or_send(cur,alert_row,f"stock-news:{row['id']}:{version}:{','.join(allowed)}",
                         "stock_news",_stock_broadcast_alert_message(alert_row),current,
-                        title=alert_row.get("title_he") or alert_row["title"]))
+                        title=alert_row.get("title_he") or alert_row["title"],tickers=allowed))
 
         if alerts==alerts_before:
             from news_public_importance import row_publication_check
