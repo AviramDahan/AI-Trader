@@ -15,7 +15,7 @@ _KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
          'watchlist_news': 'watchlist-news', 'position_news': 'news'}
 _PERIOD = re.compile(r'\b(' + '|'.join(MONTHS) + r')\s+(20\d{2})\b', re.I)
 _QUARTER = re.compile(r'\b(?:q([1-4])|(first|second|third|fourth) quarter)\b', re.I)
-_QUARTERS_HE = ('הראשון', 'השני', 'השלישי', 'הרביעי')
+_QUARTERS_HE = ('ראשון', 'שני', 'שלישי', 'רביעי')
 _STAT_TITLE = re.compile(
     r'^(?:(?:euro area|u\.s\.|us|uk|[a-z]+) )?(?:bank interest rate statistics|'
     r'consumer price index|producer price index|employment situation|job openings and labor turnover|'
@@ -169,7 +169,7 @@ def message_reason(row, text):
             return OMITTED
     if quarter := _QUARTER.search(title):
         quarter_no = int(quarter[1]) if quarter[1] else ('first', 'second', 'third', 'fourth').index(quarter[2].lower())+1
-        if not re.search(rf'\bQ{quarter_no}\b|רבעון\s+(?:{quarter_no}\b|{_QUARTERS_HE[quarter_no-1]})', shown, re.I):
+        if not re.search(rf'\bQ{quarter_no}\b|רבעון\s+(?:{quarter_no}\b|ה?{_QUARTERS_HE[quarter_no-1]}\b)', shown, re.I):
             return OMITTED
         if (fiscal := re.search(r'\b(?:fiscal(?: year)?|fy)\s*(20\d{2})\b', title, re.I)) and fiscal[1] not in _DATED.findall(shown):
             return OMITTED

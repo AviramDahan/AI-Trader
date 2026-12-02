@@ -49,6 +49,7 @@ def test_results_and_nonnumeric_milestone_are_checked():
     results = candidate('Synthetic reports Q3 financial results',
                         'Revenue reached 5.20 billion and earnings rose 10 percent.', 'yahoo_priority')
     assert message_reason(results, 'תוצאות הרבעון Q3\nההכנסות הסתכמו ב־5.2 מיליארד דולר') is None
+    assert message_reason(results, 'תוצאות רבעון שלישי\nההכנסות הסתכמו ב־5.2 מיליארד דולר') is None
     assert message_reason(results, 'תוצאות Q2\nההכנסות הסתכמו ב־5.2 מיליארד דולר') == OMITTED
     digital = candidate('ECB publishes new digital euro progress report',
                         'The pilot is due to start during the second half of 2027.', 'ecb')
