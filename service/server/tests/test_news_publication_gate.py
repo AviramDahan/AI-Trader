@@ -235,3 +235,29 @@ def test_sworn_testimony_and_the_reported_source_stay_attributed():
     verdict = decide(item(headline, excerpt), 'watchlist_news', watched=watched)
     assert (verdict.disposition, verdict.event_status, verdict.evidence) == ('digest', 'attributed_testimony', excerpt)
     assert not decide(item(headline, excerpt.split(',')[0]), 'watchlist_news', watched=watched).event_status
+
+
+@pytest.mark.parametrize('title,reason', [
+    ('Fear & Greed Index: 34/100 - Fear|FJ', 'public_news_market_score_snapshot'),
+    ('Trade representative interview on Fox Business ends|FJ', 'public_news_event_logistics'),
+    ('Nvidia CEO ends presentation, leaves stage at GTC event. $NVDA|FJ', 'public_news_event_logistics'),
+    ('Stocks to Watch Recap: Examplar Systems, Nvidia, Apple', 'public_news_symbol_roundup'),
+    ("Here's How Many Shares of Nvidia You'd Need for $10,000 in Dividends", 'public_news_investment_hypothetical'),
+    ('Metals - Global Strategic Business Report 2026: Secure Share of the Industry',
+     'public_news_promotional_catalog'),
+])
+def test_filler_formats_cannot_be_promoted_by_relay_copy_or_ai(title, reason):
+    quote = item(title, title + '\nSource: https://example.test/a\n(@relay)', interpretation_he='חשוב')
+    assert decide(quote, 'market_news').reason == reason
+    report = item(title, 'The central bank announced an emergency 25 basis point rate reduction.')
+    assert decide(report, 'market_news').reason != reason
+
+
+def test_a_roundup_can_include_real_news_when_the_headline_states_it():
+    from news_public_noise import public_noise_reason
+
+    assert public_noise_reason(item('Stocks to Watch: Synthetic cuts its guidance after supplier delay')) is None
+    assert public_noise_reason(item('Stocks to Watch: Synthetic down 15%, Example')) is None
+    assert public_noise_reason(item('Stocks to Watch: Synthetic Files for Bankruptcy, Example')) is None
+    assert public_noise_reason(item('Central bank cut rates before the interview ends')) is None
+    assert public_noise_reason(item('Regulator subpoenas Synthetic; CEO interview ends')) is None

@@ -72,7 +72,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
             self.assertIn('השלימה את הבדיקה', notice['message'])
 
-    def test_yahoo_digest_keeps_source_facts_after_hour_close(self):
+    def test_yahoo_digest_rechecks_queued_noise_and_keeps_source_facts_after_hour_close(self):
         from news_hourly_digest import FLAG as DIGEST, YAHOO_ONLY_FLAG, closed_hour, delivery_message
         from news_public_facts import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION
@@ -84,17 +84,24 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         article = dict(self.item('yahoo_priority', 'https://example.test/hourly-source-fact'),
                        title='Agency publishes a new progress report',
                        source_excerpt='The agency completed the inspection of the new tracking system.')
+        filler = dict(self.item('yahoo_priority', 'https://example.test/roundup'),
+                      title='Stocks to Watch: Synthetic, Example, Third Corp', source_excerpt='')
         with patch.dict(os.environ, env):
-            news_pipeline.ingest_items([article], self.clock)
-            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
-                dict(id=r['id'], title_he='הרשות פרסמה דוח התקדמות',
-                     summary_he='הרשות השלימה את הבדיקה של מערכת המעקב החדשה',
-                     interpretation_he='', related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
-                     _public_translation_only=True) for r in rows], at=self.clock)['alerts'], 1)
+            news_pipeline.ingest_items([article, filler], self.clock)
+            with patch('news_public_noise.public_noise_reason', return_value=None):
+                self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                    dict(id=r['id'], title_he='הרשות פרסמה דוח התקדמות' if r['title'] == article['title']
+                         else 'רשימת מניות למעקב היום',
+                         summary_he='הרשות השלימה את הבדיקה של מערכת המעקב החדשה'
+                         if r['title'] == article['title'] else '',
+                         interpretation_he='', related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                         _public_translation_only=True) for r in rows], at=self.clock)['alerts'], 2)
             with database.get_db_connection() as conn:
                 page, = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+                self.assertEqual(len(json.loads(page['message'])['articles']), 2)
                 _, shown = delivery_message(conn, page, closed_hour(self.clock))
                 self.assertIn('השלימה את הבדיקה', shown)
+                self.assertNotIn('רשימת מניות למעקב', shown)
 
     def test_yahoo_can_fill_results_from_its_verified_wire_without_a_watchlist(self):
         from news_events.yahoo_press_release import SOURCE_KIND
@@ -499,6 +506,10 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                  title='Prediction: a rally in the markets this winter'),
             dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/example.html', 'SYN'),
                  title='Synthetic to present at the Nasdaq Investor Conference'),
+            dict(self.item('telegram_channels', 'https://t.me/financialjuice/934'),
+                 title='Fear & Greed Index: 34/100 - Fear|FJ', source_excerpt=''),
+            dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/roundup.html'),
+                 title='Stocks to Watch Recap: Synthetic, Example, Third Corp', source_excerpt=''),
         ]
         order = []
 
@@ -513,16 +524,17 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             return 0
 
         with patch.dict(os.environ, env):
-            news_pipeline.ingest_items(cases, self.clock)
+            self.assertEqual(news_pipeline.ingest_items(cases, self.clock)['inserted'], len(cases))
             with patch('news_quality.news_call', side_effect=model), patch('news_quality._public_duplicate', side_effect=duplicate):
                 results = news_pipeline.analyze_news_jobs(
                     analyzer=lambda rows: [translate_public_news(row, explain=True) for row in rows],
-                    at=self.clock)
-            self.assertEqual(order, ['public_translation', 'public_explanation', 'deduplication'] * 2)
-            self.assertEqual(results['analyzed'], 2)
+                    at=self.clock, limit=len(cases))
+            self.assertEqual(order, ['public_translation', 'public_explanation', 'deduplication'] * len(cases))
+            self.assertEqual(results['analyzed'], len(cases))
             self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox"))
             self.assertEqual({r['last_error'] for r in self.rows("SELECT last_error FROM scanner_news_jobs")},
-                             {'public_news_opinion_format', 'public_news_conference_notice'})
+                             {'public_news_opinion_format', 'public_news_conference_notice',
+                              'public_news_market_score_snapshot', 'public_news_symbol_roundup'})
 
     def test_earnings_with_a_conference_notice_keep_the_reported_results(self):
         from news_public_noise import public_noise_reason

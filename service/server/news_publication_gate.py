@@ -3,7 +3,7 @@ import re
 from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
-from news_copy import complementary_text
+from news_copy import has_source_detail
 from news_event_evidence import formal_public_development, reported_figures, watchlist_business_development
 from news_events.macro_rules import reported_market_movement
 from news_official_macro import bulletin
@@ -14,7 +14,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v6'
+VERSION = 'source-publication-v7'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -109,8 +109,6 @@ _ROUTINE_PRICE = re.compile(
     r'\b(?:at|near|new)\s+(?:an?\s+)?(?:record|all[- ]time)|'
     r'\b(?:largest|biggest|worst|best) (?:day|week|month|fall|gain)|'
     r'\b(?:all[- ]time|record|multi[- ]year|\d+[- ]year)\s+(?:high|low)\b', re.I)
-_RELAY_COPY = re.compile(r'\s*(?:\(@[A-Za-z0-9_]+\)|https?://\S+)\s*$')
-_BODY_LINK_LABEL = re.compile(r'^\s*(?:source|read more)\s*:\s*$', re.I)
 _QUESTION_TAIL = re.compile(r'(?<=[.!])\s+(?=(?:but\s+)?(?:why|what|how|should|could)\b[^?]{1,130}\?\s*$)', re.I)
 _SUBSTANTIVE_QUOTE = re.compile(
     r'\b(?:warned|admitted|acknowledged|disclosed|confirmed)\b|\bdividend (?:cushion|coverage)\b', re.I)
@@ -158,13 +156,6 @@ def _clauses(title, excerpt):
         clause = ' '.join(clause.split())
         if clause and clause != title:
             yield clause
-
-
-def _has_source_detail(title, excerpt):
-    text = excerpt.strip()
-    while match := _RELAY_COPY.search(text):
-        text = text[:match.start()].rstrip()
-    return bool(text and not _BODY_LINK_LABEL.fullmatch(text) and complementary_text(title, text))
 
 
 def _reported_result_evidence(title, excerpt):
@@ -227,7 +218,7 @@ def decide(row, topic, *, watched=()):
 
     clauses = tuple(_clauses(title, excerpt))
     recap = bool(_RECAP.search(title))
-    has_detail = _has_source_detail(title, excerpt)
+    has_detail = has_source_detail(title, excerpt)
     if not has_detail and _ROUTINE_REMARK.search(title):
         return Decision('hold', topic, 'routine_remark_without_new_fact')
     if (_FUND_STAKE_CHANGE.search(title) and not _GOVERNANCE_OR_DEAL.search(title + ' ' + excerpt)):
