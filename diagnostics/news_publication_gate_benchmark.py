@@ -37,11 +37,14 @@ def score(sample, annotation):
         counts['cases'] += 1
         counts[gold] += 1
         counts['review'] += result.disposition == 'review'
+        evidence_only = result.disposition in {'direct', 'digest', 'specialist'}
+        counts['evidence_only_accepted'] += evidence_only
         if gold == 'noise':
             counts['noise_held'] += result.disposition == 'hold'
             counts['noise_promoted'] += result.disposition in {'direct', 'digest', 'specialist'}
         if gold in {'urgent', 'useful', *SPECIALIST_TOPICS}:
             counts['useful_held'] += result.disposition == 'hold'
+            counts['valuable_missing_with_evidence_only'] += not evidence_only
         if gold == 'uncertain':
             counts['uncertain_held'] += result.disposition == 'hold'
             counts['uncertain_promoted'] += result.disposition in {'direct', 'specialist'}
@@ -52,8 +55,11 @@ def score(sample, annotation):
         if gold in SPECIALIST_TOPICS:
             counts['specialist_preserved'] += result.topic == SPECIALIST_TOPICS[gold]
         case_rows.append(dict(case_id=case_id, cohort=case['cohort'], label=gold, direction=result.disposition,
-                              topic=result.topic, reason=result.reason))
-    policy_sha256 = hashlib.sha256((SERVER / 'news_publication_gate.py').read_bytes()).hexdigest()
+                              topic=result.topic, reason=result.reason, event_status=result.event_status))
+    policy = hashlib.sha256()
+    for name in ('news_publication_gate.py', 'news_event_evidence.py'):
+        policy.update(name.encode() + b'\0' + (SERVER / name).read_bytes())
+    policy_sha256 = policy.hexdigest()
     return {'policy': VERSION, 'policy_sha256': policy_sha256, 'sample_sha256': annotation['sample_sha256'],
             'by_cohort': by_cohort, 'cases': case_rows}
 

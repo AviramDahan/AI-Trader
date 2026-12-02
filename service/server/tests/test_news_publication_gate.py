@@ -148,3 +148,40 @@ def test_watchlist_reuses_specialist_decision_regardless_of_topic_flag(monkeypat
         monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED', flag)
         monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_THREAD_ID', '42')
         assert decide(rating, 'watchlist_news', watched=watched).topic == 'analyst_update'
+
+
+@pytest.mark.parametrize('title,excerpt,topic,disposition,reason,status', [
+    ('Issuer Q3 2026 Earnings', 'Adj. EPS $4.14, est. $3.44\nRev. $11.63B, est. $11.47B',
+     'stock_news', 'specialist', 'reported_period_and_figures', 'actual_results'),
+    ('Issuer Q3 2026 Earnings', 'Expected EPS $4.14\nConsensus revenue $11.63B',
+     'stock_news', 'review', 'material_change_not_established', ''),
+    ('Issuer Q3 2026 Earnings', 'EPS $4.14 expected\nRevenue $11.63B projected',
+     'stock_news', 'review', 'material_change_not_established', ''),
+    ('Issuer Nov Sales Results:', 'Nov Net Sales: $26.45B, +11.9% Y/Y\nOct Net Sales: $25B, +10.3% Y/Y',
+     'stock_news', 'direct', 'published_monthly_sales', 'actual_results'),
+    ('Issuer Nov Sales Results:', 'Oct Net Sales: $25B, +10.3% Y/Y',
+     'stock_news', 'review', 'material_change_not_established', ''),
+    ('President asks for military funding', 'The President urged Congress to approve a $2 billion military funding '
+     'request, alleging $99 billion in unverified spending.',
+     'market_news', 'direct', 'formal_budget_request', 'proposal'),
+    ('Campaign discusses military funding', 'The President could urge Congress to approve a $2 billion military funding '
+     'request.',
+     'market_news', 'review', 'material_change_not_established', ''),
+])
+def test_release_formats_bind_figures_period_and_status(title, excerpt, topic, disposition, reason, status):
+    result = decide(item(title, excerpt), topic)
+    assert (result.disposition, result.reason, result.event_status) == (disposition, reason, status)
+    if status:
+        assert result.evidence in excerpt
+        assert '$99 billion' not in result.evidence
+
+
+def test_reported_probe_requires_direct_company_and_actions_not_requests():
+    watched = [('NVDA', 'NVIDIA Corporation')]
+    report = item('Nvidia revenue disclosures probed by key Senate Democrats')
+    verdict = decide(report, 'watchlist_news', watched=watched)
+    assert (verdict.disposition, verdict.event_status) == ('direct', 'reported_formal_action')
+    for title in ('Example disclosures probed by Senate as traders compare Nvidia',
+                  'Senate considers opening a probe into Nvidia revenue disclosures',
+                  'Senate calls for a probe into Nvidia revenue disclosures'):
+        assert decide(item(title), 'watchlist_news', watched=watched).event_status != 'reported_formal_action'

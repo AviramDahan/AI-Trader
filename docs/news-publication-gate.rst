@@ -45,6 +45,12 @@ Confirm the effect on real digest contents as well as the direct feed.
 Improve the evidence before widening the filter
 ------------------------------------------------
 
+The editorial priority is a new fact with a direct consequence for an
+issuer, sector or market covered by the channel. A large price move,
+dramatic wording or a frequent source does not establish that consequence.
+Formal proposals keep proposal status. An inquiry is an action by the
+authority and does not establish wrongdoing.
+
 The title can announce a new development, summarize an old one, or mention a
 company as background. A stronger candidate should establish the affected
 entity, the action or reported measurement, the current period, and whether
@@ -63,6 +69,11 @@ new regulatory actions and multi-company stories. Choose samples by event
 family and day so follow-ups on the same event do not inflate coverage.
 Validate independently labeled direct and confirmed hourly cohorts before
 making the final routing decision.
+
+The benchmark reports both approaches to undecided items. With the current
+delivery path retained, an undecided item is unchanged. In an evidence-only
+projection, it would wait. Compare withheld useful and specialist items
+against withheld noise to measure the cost of a tighter policy.
 
 Run the offline evaluation with a frozen sample and matching labels::
 

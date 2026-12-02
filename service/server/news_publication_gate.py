@@ -4,6 +4,7 @@ from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
 from news_copy import complementary_text
+from news_event_evidence import formal_public_development, reported_figures
 from news_events.macro_rules import reported_market_movement
 from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
@@ -13,7 +14,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v4'
+VERSION = 'source-publication-v5'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -147,6 +148,7 @@ class Decision(NamedTuple):
     topic: str
     reason: str
     evidence: str = ''
+    event_status: str = ''
 
 
 def _clauses(title, excerpt):
@@ -198,7 +200,10 @@ def decide(row, topic, *, watched=()):
     provider = row.get('provider')
     if not title:
         return Decision('hold', topic, 'source_missing')
+    figures = reported_figures(title, excerpt)
     result_evidence = _reported_result_evidence(title, excerpt)
+    if figures and figures.kind == 'compact_earnings_release':
+        result_evidence = figures.passage
     if _RESULTS_SCHEDULE.search(title) and not result_evidence:
         return Decision('hold', topic, 'scheduled_results_without_actuals')
     if topic == 'market_news' and _MACRO_PREVIEW.search(title):
@@ -208,16 +213,17 @@ def decide(row, topic, *, watched=()):
     if is_analyst_update(_TARGET_PRICE.sub('price target', title), excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
     if result_evidence:
-        return Decision('specialist', 'company_report', 'reported_period_and_figures', result_evidence)
+        return Decision('specialist', 'company_report', 'reported_period_and_figures',
+                        result_evidence, 'actual_results')
     if reason := source_reason(row):
         return Decision('hold', topic, hold_reason(row, reason))
     if not excerpt and _PAST_REPORT_NOTICE.fullmatch(title):
         return Decision('hold', topic, 'report_source_empty')
 
-    def decision(disposition, reason, evidence):
+    def decision(disposition, reason, evidence, event_status=''):
         if disposition == 'direct' and provider in YAHOO_PROVIDERS:
-            return Decision('digest', topic, reason, evidence)
-        return Decision(disposition, topic, reason, evidence)
+            disposition = 'digest'
+        return Decision(disposition, topic, reason, evidence, event_status)
 
     clauses = tuple(_clauses(title, excerpt))
     recap = bool(_RECAP.search(title))
@@ -248,12 +254,16 @@ def decide(row, topic, *, watched=()):
 
         if watch_fact := _watchlist_fact(title, subject):
             return decision(*watch_fact)
+        if development := formal_public_development(title, excerpt, subject=subject):
+            return decision('direct', development.kind, development.passage, development.status)
         watch_reason = outcomes[0]
         if not all(reason in {'watchlist_material_fact_missing', 'watchlist_price_only'} for reason in outcomes):
             return Decision('hold', topic, watch_reason)
     elif topic == 'market_news':
         if tariff_proposal(title) or _TARIFF_PROPOSAL_WITH_RATE.search(title):
-            return decision('direct', 'formal_policy_proposal', title)
+            return decision('direct', 'formal_policy_proposal', title, 'proposal')
+        if development := formal_public_development(title, excerpt, allow_budget=True):
+            return decision('direct', development.kind, development.passage, development.status)
         if bulletin(row, excerpt):
             evidence = next((finding['excerpt'] for finding in finding_evidence(title, excerpt)), excerpt)
             return decision('direct', 'official_release_with_values', evidence)
@@ -272,6 +282,8 @@ def decide(row, topic, *, watched=()):
         if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
             return Decision('hold', topic, 'local_case_without_market_subject')
 
+    if figures and figures.kind == 'published_monthly_sales':
+        return decision('direct', figures.kind, figures.passage, figures.status)
     important, reason = source_importance(title, excerpt)
     if not important and reason in {'public_quality_opinion_or_promotion', 'public_quality_preview_or_recap'}:
         if _SUBSTANTIVE_QUOTE.search(title):
