@@ -3,6 +3,8 @@ import re
 from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
+from news_copy import complementary_text
+from news_events.macro_rules import reported_market_movement
 from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
 from news_public_importance import source_importance
@@ -11,7 +13,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v2'
+VERSION = 'source-publication-v4'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -80,6 +82,64 @@ _RELEASE_PERIOD = re.compile(
 _RESULT_CATALYST = re.compile(
     r'\b(?:earnings|EPS|revenue|profit)\b.{0,40}\b(?:miss(?:es|ed)?|beat(?:s)?|'
     r'rose|grew|fell|declined|increased|decreased|growth)\b', re.I)
+_RESULT_REPORTED_AMOUNT = re.compile(
+    r'\b(?:recorded|posted|reports?|reported|books?|booked)\s+(?:a\s+)?'
+    r'(?:(?:US)?[$€£]\s*\d[\d,.]*\s*(?:bn|mn|million|billion)?'
+    r'|\d[\d,.]*\s+(?:million|billion|trillion)\s+[A-Za-z ]{2,18}\s*\([$€£][^)]{1,25}\))'
+    r'\s+(?:net\s+)?(?:profit|loss)\b', re.I)
+_RESULT_PERIOD = re.compile(
+    r'\b(?:Q[1-4]|[1-4]Q|(?:first|second|third|fourth)[- ]quarter|'
+    r'(?:FY|fiscal year)\s*20\d{2})\b', re.I)
+_RESULT_HEDGE = re.compile(r'\b(?:expected|forecast|estimated|could|might|projected|prior|previous)\b', re.I)
+_TARGET_PRICE = re.compile(r'\btarget price\b', re.I)
+_OPERATIONAL_PROJECT = re.compile(
+    r'\b(?:told|informed|notified)\s+(?:its\s+)?(?:suppliers?|customers?|contractors?)\b'
+    r'.{0,105}\b(?:project|production|shipment|deliveries)\b.{0,50}'
+    r'\b(?:on hold|suspended|halted|cancelled|canceled|paused)\b', re.I)
+_TRADE_CONSULTATION = re.compile(
+    r'\b(?:USTR|U\.?S\.? Trade Representative)\s*:.{0,75}\b(?:section 301|tariffs?)\b'
+    r'.{0,55}\bcomments\b.{0,55}\b(?:by|until)\s+[A-Z][a-z]+\s+\d{1,2}\b', re.I)
+_ROUTINE_REMARK = re.compile(
+    r'\bwe(?:[’\x27]ll| will) let (?:the )?(?:investigations?|reviews?) play out\b'
+    r'|\b(?:recaps?|reiterates?)\b.{0,45}\b(?:previous|prior|product) announcement\b'
+    r'|\b(?:replaces?|replaced)\b.{0,30}\bhomepage with a tribute\b'
+    r'|\b(?:be|are|were) (?:very |deeply )?concerned about the threat of\b', re.I)
+_ROUTINE_PRICE = re.compile(
+    r'\b(?:at|near|new)\s+(?:an?\s+)?(?:record|all[- ]time)|'
+    r'\b(?:largest|biggest|worst|best) (?:day|week|month|fall|gain)|'
+    r'\b(?:all[- ]time|record|multi[- ]year|\d+[- ]year)\s+(?:high|low)\b', re.I)
+_RELAY_COPY = re.compile(r'\s*(?:\(@[A-Za-z0-9_]+\)|https?://\S+)\s*$')
+_BODY_LINK_LABEL = re.compile(r'^\s*(?:source|read more)\s*:\s*$', re.I)
+_QUESTION_TAIL = re.compile(r'(?<=[.!])\s+(?=(?:but\s+)?(?:why|what|how|should|could)\b[^?]{1,130}\?\s*$)', re.I)
+_SUBSTANTIVE_QUOTE = re.compile(
+    r'\b(?:warned|admitted|acknowledged|disclosed|confirmed)\b|\bdividend (?:cushion|coverage)\b', re.I)
+_JOINT_ROLLOUT = re.compile(
+    r'\bpartnership (?:deepens?|expands?) with\b.{0,65}\b(?:platform|service|facility|network)\b'
+    r'|\b(?:launches?|rolls out|unveils?)\b.{0,80}\b(?:model|platform|service|network|'
+    r'translate|infrastructure|clinical trial|product)\b.{0,65}\b(?:with|for|across|to users)\b', re.I)
+_REGULATORY_SUBPOENA = re.compile(
+    r'\b(?:DOJ|FTC|SEC|Department of Justice)\b.{0,45}'
+    r'\b(?:subpoenas?|issued (?:a |an )?subpoena|opens (?:a |an )?formal (?:probe|investigation))\b', re.I)
+_FUND_STAKE_CHANGE = re.compile(
+    r'^(?:[^:;]{0,100}\b)?(?:fund|hedge fund|asset manager|investment firm|billionaire)\b'
+    r'.{0,115}\b(?:grew|raised|cut|trimmed|added to|reduced|increased)\b.{0,75}'
+    r'\b(?:stake|holding|holdings)\b.{0,70}\bshares\b', re.I)
+_GOVERNANCE_OR_DEAL = re.compile(
+    r'\b(?:activist|control|board seats?|voting agreement|tender offer|'
+    r'takeover|merger|acquisition|buyback|repurchase)\b', re.I)
+_LOCAL_CRIMINAL_NOTICE = re.compile(
+    r'\b(?:sentenced|pleads? guilty|pleaded guilty|convicted)\b.{0,80}'
+    r'\b(?:alien smuggling|drug trafficking|trafficking (?:meth|fentanyl)|firearms?|machineguns?)\b', re.I)
+_MARKET_CONNECTION = re.compile(
+    r'\b(?:issuer|market manipulation|bank|securit(?:y|ies) fraud|company|corporation|'
+    r'supply chain|trade route|sanctions?|insider|export controls?)\b', re.I)
+_CONTRACT_SETTLEMENT = re.compile(
+    r'^.{0,90}\bfutures?\s+settle(?:s|d)?\s+at\s+\$?\d[\d,.]*'
+    r'(?:/[A-Za-z]+)?(?:\s+(?:\$\w+)?)?(?:\|FJ)?[.!]?$', re.I)
+_MONTHLY_SALES_TOTAL = re.compile(
+    r'\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+'
+    r'(?:total\s+)?(?:vehicle |EV )?sales\s+\d[\d,.]*\s*[,;]\s*'
+    r'[-+−]?\d+(?:\.\d+)?%\s*(?:YoY|year[- ]over[- ]year)\b', re.I)
 
 
 class Decision(NamedTuple):
@@ -98,6 +158,37 @@ def _clauses(title, excerpt):
             yield clause
 
 
+def _has_source_detail(title, excerpt):
+    text = excerpt.strip()
+    while match := _RELAY_COPY.search(text):
+        text = text[:match.start()].rstrip()
+    return bool(text and not _BODY_LINK_LABEL.fullmatch(text) and complementary_text(title, text))
+
+
+def _reported_result_evidence(title, excerpt):
+    if has_reported_results(title, excerpt) and has_financial_values(title, excerpt):
+        return next((part for part in _clauses(title, excerpt) if has_financial_values(part)), title)
+    if _RESULT_REPORTED_AMOUNT.search(title) and not _RESULT_HEDGE.search(title):
+        return next((part for part in _clauses(title, excerpt) if _RESULT_PERIOD.search(part)
+                     and _RESULT_REPORTED_AMOUNT.search(part) and not _RESULT_HEDGE.search(part)), '')
+    return ''
+
+
+def _watchlist_fact(title, subject):
+    # Only a separately stated fact may precede an editorial question.
+    lead = _QUESTION_TAIL.split(title, maxsplit=1)[0].strip()
+    price_tail = re.split(r'\b(?:as|after|following)\b', lead.split(';', 1)[0], maxsplit=1, flags=re.I)
+    if (len(price_tail) == 2 and subject(price_tail[0]) and _REGULATORY_SUBPOENA.search(price_tail[1])
+            and re.search(r'\bsubpoenas?\s+(?:it|the company)\b', price_tail[1], re.I)
+            and not _UNCERTAINTY.search(lead)):
+        return 'direct', 'reported_regulatory_subpoena', price_tail[1].strip()
+    if subject(lead) and not _UNCERTAINTY.search(lead) and _JOINT_ROLLOUT.search(lead):
+        return 'digest', 'named_operating_development', lead
+    if not _UNCERTAINTY.search(title) and _OPERATIONAL_PROJECT.search(title):
+        return 'digest', 'reported_project_interruption', title
+    return None
+
+
 def decide(row, topic, *, watched=()):
     """A review outcome preserves uncertainty when the source doesn't establish a decision."""
     if topic not in PUBLIC_TOPICS:
@@ -107,18 +198,17 @@ def decide(row, topic, *, watched=()):
     provider = row.get('provider')
     if not title:
         return Decision('hold', topic, 'source_missing')
-    if _RESULTS_SCHEDULE.search(title) and not (has_reported_results(title, excerpt)
-                                                and has_financial_values(title, excerpt)):
+    result_evidence = _reported_result_evidence(title, excerpt)
+    if _RESULTS_SCHEDULE.search(title) and not result_evidence:
         return Decision('hold', topic, 'scheduled_results_without_actuals')
     if topic == 'market_news' and _MACRO_PREVIEW.search(title):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
-    if topic in BROAD_TYPES and is_analyst_update(title, excerpt):
+    if is_analyst_update(_TARGET_PRICE.sub('price target', title), excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
-    if has_reported_results(title, excerpt) and has_financial_values(title, excerpt):
-        return Decision('specialist', 'company_report', 'reported_period_and_figures',
-                        next((part for part in _clauses(title, excerpt) if has_financial_values(part)), title))
+    if result_evidence:
+        return Decision('specialist', 'company_report', 'reported_period_and_figures', result_evidence)
     if reason := source_reason(row):
         return Decision('hold', topic, hold_reason(row, reason))
     if not excerpt and _PAST_REPORT_NOTICE.fullmatch(title):
@@ -131,6 +221,11 @@ def decide(row, topic, *, watched=()):
 
     clauses = tuple(_clauses(title, excerpt))
     recap = bool(_RECAP.search(title))
+    has_detail = _has_source_detail(title, excerpt)
+    if not has_detail and _ROUTINE_REMARK.search(title):
+        return Decision('hold', topic, 'routine_remark_without_new_fact')
+    if (_FUND_STAKE_CHANGE.search(title) and not _GOVERNANCE_OR_DEAL.search(title + ' ' + excerpt)):
+        return Decision('hold', topic, 'routine_fund_holding')
     matched = ()
     watch_reason = None
     if topic == 'watchlist_news':
@@ -147,6 +242,12 @@ def decide(row, topic, *, watched=()):
             if not _UNCERTAINTY.search(title):
                 return decision('direct', 'watchlist_material_event', title)
             return Decision('review', topic, 'unconfirmed_development')
+        def subject(text):
+            return any(_notification_subject({**row, 'title': text}, ticker, name,
+                       watchlist=True, allow_question=True) for ticker, name in matched)
+
+        if watch_fact := _watchlist_fact(title, subject):
+            return decision(*watch_fact)
         watch_reason = outcomes[0]
         if not all(reason in {'watchlist_material_fact_missing', 'watchlist_price_only'} for reason in outcomes):
             return Decision('hold', topic, watch_reason)
@@ -161,18 +262,27 @@ def decide(row, topic, *, watched=()):
             return decision('direct', 'market_development', evidence)
         if _SECTOR_ACTION.search(title) and not _UNCERTAINTY.search(title):
             return decision('direct', 'sector_policy_action', title)
+        if _TRADE_CONSULTATION.search(title) and not _UNCERTAINTY.search(title):
+            return decision('digest', 'official_trade_consultation', title)
         for part in clauses:
             if _MACRO_FACT.search(part) and _RELEASE_PERIOD.search(part) and not _UNCERTAINTY.search(part):
                 return decision('direct', 'measured_macro_release', part)
         if _AUTHORITY_FINDING.search(title):
             return decision('digest', 'attributed_regulatory_finding', title)
+        if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
+            return Decision('hold', topic, 'local_case_without_market_subject')
 
     important, reason = source_importance(title, excerpt)
     if not important and reason in {'public_quality_opinion_or_promotion', 'public_quality_preview_or_recap'}:
+        if _SUBSTANTIVE_QUOTE.search(title):
+            return Decision('review', topic, 'source_assertion_needs_review')
         return Decision('hold', topic, reason)
     # A quote or index move needs its own documented reason; a large percent
     # or a mention in the model's interpretation cannot supply one.
-    if _PRICE_TABLE.search(title) and not _RECAP_CONTEXT.search(title):
+    if (_PRICE_TABLE.search(title) or _CONTRACT_SETTLEMENT.fullmatch(title)) and not _RECAP_CONTEXT.search(title):
+        return Decision('hold', topic, 'price_or_market_recap')
+    if (reported_market_movement(title) and not has_detail and not _RECAP_CONTEXT.search(title)
+            and not _ROUTINE_PRICE.search(title)):
         return Decision('hold', topic, 'price_or_market_recap')
     if recap:
         catalysts = tuple(re.split(r'\b(?:as|after|following|despite)\b', title, flags=re.I))[1:]
@@ -187,6 +297,10 @@ def decide(row, topic, *, watched=()):
             return Decision('hold', topic, 'price_or_market_recap')
         return Decision('review', topic, watch_reason or 'catalyst_not_established')
     for part in clauses:
+        if _MONTHLY_SALES_TOTAL.search(part) and not (_UNCERTAINTY.search(part) or _RESULT_HEDGE.search(part)):
+            if not matched or any(_notification_subject({**row, 'title': part}, ticker, name, watchlist=True)
+                                  for ticker, name in matched):
+                return decision('direct', 'actual_monthly_company_sales', part)
         if _REGULATORY_OUTCOME.search(part) and not _UNCERTAINTY.search(part):
             if topic != 'watchlist_news' or any(
                     _notification_subject({**row, 'title': part}, ticker, name, watchlist=True)

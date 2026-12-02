@@ -1,0 +1,72 @@
+Evidence-based publication gate
+===============================
+
+The gate evaluates the original headline and retained facts once, after the
+existing translation, evidence, assignment, freshness and duplicate checks
+have established a publication candidate. It has no model calls. A factual
+decision carries an excerpt, a reason and the intended audience.
+
+* Direct news reports a concrete, timely change for its intended audience.
+* An hourly item adds a documented fact with lower urgency. The existing
+  hourly-only Yahoo rule and separate analyst and earnings topics apply.
+* A confident hold removes known noise, confirmed misassignment or unusable
+  source material. The article and the reason remain available to operators.
+* Review means the rules cannot decide from the retained source. In a first
+  rollout this outcome would keep the existing delivery decision. It
+  creates no pending queue, model call or public notification.
+
+The prototype has no publication call site. Evaluation uses retained source
+snapshots and recorded receipts, with no new provider fetches.
+
+Evaluation
+----------
+
+1. Freeze samples from direct receipts, acknowledged digest members, older
+   digest candidates and retained articles without a linked receipt. Report
+   these cohorts separately. A digest page receipt alone does not prove its
+   candidate articles were shown.
+2. Label original source material before scoring. Distinguish urgent,
+   useful, noise, uncertain and specialist material. Separate calibration
+   and evaluation samples. Record repeat event families explicitly and
+   include synthetic pairs that put near-miss wording on both sides.
+3. Compare useful items held or demoted, known noise removed or promoted,
+   specialist route retention and the number of undecided items separately.
+4. Exercise delivery in an isolated database with a mocked sender before
+   connecting a gate. Verify one decision, reason persistence, topic
+   binding, specialty and watchlist routes, duplicate revisions, hourly
+   membership and restart/rollback. An unavailable decision cannot be used
+   as a confident hold.
+
+Use a fresh evaluation sample after tuning. Investigate confirmed missed
+useful items and wrong specialist routes before rollout. Small samples and
+multiple updates from one event provide limited evidence about recall.
+Confirm the effect on real digest contents as well as the direct feed.
+
+Improve the evidence before widening the filter
+------------------------------------------------
+
+The title can announce a new development, summarize an old one, or mention a
+company as background. A stronger candidate should establish the affected
+entity, the action or reported measurement, the current period, and whether
+the source describes a proposal, an attributed report, or a completed action.
+Use evidence from the existing reader and translation stage. Record exact
+source excerpts and bind the decision to the retained article version.
+
+Actual figures must accompany an earnings outcome, and comparisons should
+keep actual, consensus and prior values separate. For watchlist stories,
+evidence must identify the watched company as the affected subject. Decode
+regulator and issuer wording from the relevant passage. For short or
+ambiguous sources, keep the existing delivery decision during evaluation.
+
+Extend the benchmark with compact data bulletins, formal policy proposals,
+new regulatory actions and multi-company stories. Choose samples by event
+family and day so follow-ups on the same event do not inflate coverage.
+Validate independently labeled direct and confirmed hourly cohorts before
+making the final routing decision.
+
+Run the offline evaluation with a frozen sample and matching labels::
+
+    python diagnostics/news_publication_gate_benchmark.py sample.json labels.json
+
+The sample has a cases array. The annotation contains sample_sha256 and a
+labels map keyed by label_id. Add --output for a private case-level report.

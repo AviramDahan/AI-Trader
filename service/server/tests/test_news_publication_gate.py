@@ -98,3 +98,53 @@ def test_routine_price_table_is_distinguished_from_an_unresolved_business_story(
     story = item('Synthetic shares down 4.3%; report says a customer has held talks with it to make AI chips')
     result = decide(story, 'stock_news')
     assert (result.disposition, result.reason) == ('review', 'catalyst_not_established')
+
+
+@pytest.mark.parametrize('title,topic,expected', [
+    ('Issuer books $1.2 billion net loss for third quarter', 'stock_news', 'specialist'),
+    ('Issuer expected to book $1.2 billion loss in third quarter', 'stock_news', 'review'),
+    ('Example Bank cuts Issuer target price to $105 from $115', 'stock_news', 'specialist'),
+    ('Issuer announces a new target price for its smart home router', 'stock_news', 'review'),
+    ('Fund reduced its Issuer stake from 8 million shares to 3 million shares', 'market_news', 'hold'),
+    ('Activist fund increased its Issuer stake from 3 million shares and seeks a board seat', 'market_news', 'digest'),
+    ('Oil futures settle at $61.25/bbl', 'market_news', 'hold'),
+    ('Spot gold hits record high of $4400', 'market_news', 'review'),
+    ('Issuer announced November total sales 150,000, down 9% from a year ago', 'stock_news', 'direct'),
+    ('Issuer November total sales 150,000, -9% YoY', 'stock_news', 'direct'),
+    ('Issuer previous November total sales 150,000, -9% YoY', 'stock_news', 'review'),
+    ('Man sentenced to years for drug trafficking in a local case', 'market_news', 'hold'),
+    ('Bank director sentenced for drug trafficking during an active sanctions and company inquiry',
+     'market_news', 'review'),
+])
+def test_edits_do_not_turn_forecasts_or_sensitive_context_into_automatic_decisions(title, topic, expected):
+    assert decide(item(title), topic).disposition == expected
+
+
+def test_question_wrapper_does_not_replace_an_attested_watchlist_event():
+    watched = [('NVDA', 'NVIDIA Corporation')]
+    actual = item('Example and NVIDIA partnership expands with an operating data platform. But what will it cost?')
+    assert decide(actual, 'watchlist_news', watched=watched).disposition == 'digest'
+    maybe = item('Could Example and NVIDIA partnership expand with a new data platform?')
+    assert decide(maybe, 'watchlist_news', watched=watched).disposition != 'digest'
+    subpoena = item('NVIDIA shares fall as DOJ subpoenas it in the export probe')
+    assert decide(subpoena, 'watchlist_news', watched=watched).reason == 'reported_regulatory_subpoena'
+    incidental = item('Synthetic shares fall as DOJ subpoenas it in the export probe; NVIDIA shares gained')
+    assert decide(incidental, 'watchlist_news', watched=watched).reason != 'reported_regulatory_subpoena'
+
+
+def test_relay_signatures_and_rendered_copy_cannot_change_a_routine_remark():
+    title = 'Regulator: We are very concerned about the threat of slowing growth'
+    row = item(title, title + '\n(@publicfeed)', title_he='הריבית ירדה', summary_he='פורסמה החלטה',
+               interpretation_he='הריבית תרד מחר')
+    assert decide(row, 'market_news').reason == 'routine_remark_without_new_fact'
+    with_original_detail = item(title, 'Official records show that an independent investigation opened today.')
+    assert decide(with_original_detail, 'market_news').reason != 'routine_remark_without_new_fact'
+
+
+def test_watchlist_reuses_specialist_decision_regardless_of_topic_flag(monkeypatch):
+    rating = item("Example Bank cuts Nvidia's target price to $100 from $125")
+    watched = [('NVDA', 'NVIDIA Corporation')]
+    for flag in ('true', 'false'):
+        monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED', flag)
+        monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_THREAD_ID', '42')
+        assert decide(rating, 'watchlist_news', watched=watched).topic == 'analyst_update'
