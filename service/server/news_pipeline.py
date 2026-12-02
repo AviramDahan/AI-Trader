@@ -412,11 +412,52 @@ def _fetch_bls(state: dict[str, Any], at: datetime) -> dict[str, Any]:
 
 
 def _fetch_ecb(state: dict[str, Any], at: datetime) -> dict[str, Any]:
-    return _fetch_rss_collection(state, "ecb", (
+    from news_ecb_release import release_evidence, release_kind, release_url
+    from operation_mode import news_only
+
+    feeds = (
         ("https://www.ecb.europa.eu/rss/press.html", "European Central Bank"),
         ("https://www.ecb.europa.eu/rss/statpress.html", "European Central Bank — Statistics"),
-    ), OFFICIAL_USER_AGENT, at,
+    )
+    result = _fetch_rss_collection(state, "ecb", feeds, OFFICIAL_USER_AGENT, at,
         "ECB official monetary-policy and statistical releases; latest RSS window, not a live wire", "macro")
+    if not news_only():
+        return result
+    from news_official_macro import bulletin
+
+    output = []
+    oldest = at - timedelta(hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24))
+    for item in result['items']:
+        kind = release_kind(item['title'])
+        if not kind:
+            output.append(item)
+            continue
+        if not oldest <= _parse_time(item['published_at']) <= at:
+            continue
+        try:
+            url = release_url(item['url'], kind)
+            with requests.Session() as session:
+                session.trust_env = False
+                with session.get(url, headers={'User-Agent': OFFICIAL_USER_AGENT}, allow_redirects=False,
+                                 stream=True, timeout=(5, 10)) as response:
+                    if response.status_code != 200 or not response.headers.get('Content-Type', '').startswith('text/html'):
+                        raise ValueError('ecb_release_unavailable')
+                    body = bytearray()
+                    for chunk in response.iter_content(16384):
+                        body.extend(chunk)
+                        if len(body) > 512 * 1024:
+                            raise ValueError('ecb_release_too_large')
+            excerpt = release_evidence(item['title'], kind, body.decode('utf-8'))
+            if not bulletin(item, excerpt):
+                raise ValueError('ecb_release_facts_not_verified')
+        except (ValueError, OSError, requests.RequestException):
+            result['status'] = 'degraded'
+            result['errors'].append(f'ecb_release:{kind}:evidence_unavailable')
+            feed = feeds[1 if kind == 'rates' else 0][0]
+            result['checkpoint']['feeds'][feed].update(etag='', last_modified='')
+            continue
+        output.append({**item, 'source_excerpt': excerpt, 'headline_only': False})
+    return {**result, 'items': output}
 
 
 def _fetch_global_voices(state: dict[str, Any], at: datetime) -> dict[str, Any]:
@@ -1186,7 +1227,7 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                 if cur.rowcount:
                     cur.execute("UPDATE scanner_news SET analysis_status='pending_analysis',updated_at=? WHERE id=?",
                                 (stamp, news_id))
-        if not existing and item['provider'] == 'bea' and final_scope == 'market':
+        if not existing and item['provider'] in {'bea', 'ecb'} and final_scope == 'market':
             _publish_official_macro(cur, news_id, item, current, stamp)
     return {"received": len(items), "inserted": inserted, "sources": sources, "linked": linked,
             "duplicates": duplicates, "rejected_invalid": rejected_invalid, "rejected_date": rejected_date}
@@ -1603,7 +1644,7 @@ def _publish_official_macro(cur, news_id, item, current, stamp):
     from news_public_importance import enabled as strict_quality
     from operation_mode import news_only
 
-    if not news_only() or not strict_quality():
+    if not news_only() or (item['provider'] != 'ecb' and not strict_quality()):
         return
     parts = bulletin(item, item.get("source_excerpt"))
     if not parts:

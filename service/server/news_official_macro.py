@@ -52,6 +52,10 @@ def _signed(match, value, direction):
 
 def bulletin(row, excerpt):
     """Return Hebrew labels and the exact official values without inference."""
+    if row.get('provider') == 'ecb':
+        from news_ecb_release import bulletin as ecb_bulletin
+
+        return ecb_bulletin(row, excerpt)
     if row.get('provider') != 'bea':
         return None
     url = row.get('url') or ''

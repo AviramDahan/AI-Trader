@@ -19,6 +19,71 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_ecb_rss_releases_publish_the_verified_highlights(self):
+        from unittest.mock import MagicMock
+
+        fixtures = [
+            (dict(self.item('ecb', 'https://www.ecb.europa.eu//press/stats/mfi/html/ecb.mir2609~0123456789.en.html'),
+                  title='Euro area bank interest rate statistics: August 2026', source_excerpt=''),
+             'Composite cost-of-borrowing indicator for new loans to corporations broadly unchanged at 3.81%; '
+             'indicator for new loans to households for house purchase decreased by 7 basis points to 3.45%',
+             ('אוגוסט 2026', '3.81%', '3.45%', 'ירידה של 7 נ״ב')),
+            (dict(self.item('ecb', 'https://www.ecb.europa.eu//press/pr/date/2026/html/ecb.pr260914~0123456789.en.html'),
+                  title='ECB publishes new digital euro progress report', source_excerpt=''),
+             'Work on the technical foundations progressed, with the pilot due to begin in the first half of 2028.',
+             ('דוח התקדמות על האירו הדיגיטלי', 'במחצית הראשונה של 2028')),
+        ]
+        feeds = {f'https://www.ecb.europa.eu/rss/{name}.html': {'etag': 'seen'} for name in ('press', 'statpress')}
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        for item, highlight, expected in fixtures:
+            source = dict(items=[item], status='ok', errors=[], checkpoint={'feeds': feeds})
+            document = f'<h1>Navigation</h1><main><h1>{item["title"]}</h1><ul><li>{highlight}</li></ul></main>'
+            response = MagicMock(status_code=200, headers={'Content-Type': 'text/html'})
+            response.__enter__.return_value = response
+            response.iter_content.return_value = [document.encode()]
+            with (patch.dict(os.environ, env),
+                  patch.object(news_pipeline, '_fetch_rss_collection', return_value=source),
+                  patch.object(requests, 'Session') as session):
+                fetch = session.return_value.__enter__.return_value.get
+                fetch.return_value = response
+                result = news_pipeline._fetch_ecb({}, self.clock)
+                self.assertEqual(result['items'][0]['source_excerpt'], highlight)
+                self.assertFalse(fetch.call_args.kwargs['allow_redirects'])
+                news_pipeline.ingest_items(result['items'], self.clock)
+                news_pipeline.ingest_items(result['items'], self.clock)
+            messages = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news' ORDER BY id")
+            self.assertEqual(sum(all(word in row['message'] for word in expected) for row in messages), 1)
+        self.assertEqual(len(messages), 2)
+        self.assertEqual([r['status'] for r in self.rows('SELECT status FROM scanner_news_jobs')], ['done', 'done'])
+
+    def test_ecb_missing_release_facts_do_not_block_unrelated_rss_items(self):
+        rate = dict(self.item('ecb', 'https://unverified.example/press/stats/mfi/html/ecb.mir2609~0123456789.en.html'),
+                    title='Euro area bank interest rate statistics: August 2026', source_excerpt='')
+        other = dict(self.item('ecb', 'https://example.test/deposit-rate'),
+                     title='ECB raises the deposit facility rate by 25 basis points')
+        rss = 'https://www.ecb.europa.eu/rss/statpress.html'
+        result = {'items': [rate, other], 'status': 'ok', 'errors': [],
+                  'checkpoint': {'feeds': {rss: {'etag': 'sample', 'last_modified': 'sample'}}}}
+        with (patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only'}),
+              patch.object(news_pipeline, '_fetch_rss_collection', return_value=result),
+              patch.object(requests, 'Session') as session):
+            batch = news_pipeline._fetch_ecb({}, self.clock)
+        session.assert_not_called()
+        self.assertEqual(batch['items'], [other])
+        self.assertEqual(batch['status'], 'degraded')
+        self.assertEqual(batch['checkpoint']['feeds'][rss]['etag'], '')
+
+    def test_public_translation_rejects_a_cut_off_abbreviation(self):
+        from news_quality import public_headline_complete
+
+        original = 'ECB publishes new digital euro progress report'
+        self.assertFalse(public_headline_complete(original, 'בנק המרכזי האירופי מפרסם דו'))
+        self.assertFalse(public_headline_complete(original, 'בנק המרכזי האירופי מפרסם דו״'))
+        self.assertTrue(public_headline_complete(original, 'הבנק המרכזי האירופי מפרסם דוח על האירו הדיגיטלי'))
+        self.assertTrue(public_headline_complete('An investor hires John Doe', 'משקיע שכר את ג׳ון דו'))
+
     def test_yahoo_only_digest_diverts_previously_queued_news_and_keeps_other_sources_immediate(self):
         from news_hourly_digest import YAHOO_ONLY_FLAG, closed_hour
         from news_quality import PUBLIC_EDITORIAL_VERSION

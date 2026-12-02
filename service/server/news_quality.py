@@ -224,9 +224,16 @@ def unvetoed_public_flow():
 
 
 def public_headline_complete(original, translated):
-    """A long source headline must not collapse to a one- or two-word fragment."""
+    """Reject incomplete translations before a public notice is sent."""
+    source = original or ''
+    if isinstance(translated, str):
+        if re.search(r'(?:^|\s)(?:מנכ|סמנכ)["״]?[.!?…]?\s*$', translated):
+            return False
+        if (re.search(r'\breports?\b', source, re.I)
+                and re.search(r'(?:^|\s)דו["״]?[.!?…]?\s*$', translated)):
+            return False
     return (isinstance(translated, str) and bool(re.search(r'[\u05d0-\u05ea]', translated))
-            and (len(re.findall(r'\w+', original or '')) < 6 or len(re.findall(r'\w+', translated)) >= 3))
+            and (len(re.findall(r'\w+', source)) < 6 or len(re.findall(r'\w+', translated)) >= 3))
 
 
 def _validate_public_headline(facts, draft):
@@ -256,7 +263,8 @@ def translate_public_news(row, *, explain=False):
         + ('Write one complete headline. Put only additional source facts from the excerpt in '
            'summary_he. If there is no excerpt or it repeats the headline, return an empty summary_he. '
            'Do not put a shorter restatement of title_he in summary_he. Use Hebrew gershayim ״ or escaped '
-           'quotation marks inside JSON values. Never stop a headline at an abbreviation. ' if unvetoed else '')
+           'quotation marks inside JSON values. Never stop a headline at an abbreviation. '
+           'Write the Hebrew word for a report in full as דוח and keep the subject of the report. ' if unvetoed else '')
         + 'Return JSON.',
         {'source':facts},1000,schema=schema,task='translation')
     jsonschema.validate(draft,schema)
