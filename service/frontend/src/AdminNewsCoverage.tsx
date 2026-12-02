@@ -16,6 +16,9 @@ const labels: Record<string, string> = {
   trump_truth_post: 'טראמפ', sec_intelligence: 'דיווחי SEC ותוצאות', ownership_activity: 'תנועות פנים',
   buyback_activity: 'רכישות עצמיות', analyst_update: 'עדכוני אנליסטים', company_report: 'דיווחי חברות',
   portfolio_watchlist: 'תיק ומעקב', important_stock_news: 'חדשות מניות חשובות',
+  report_source_empty: 'תוכן המקור חסר', report_finding_unrecognized: 'יש תוכן, לא זוהתה מסקנה',
+  public_news_source_fact_missing: 'ממצא חסר במקור',
+  public_news_fact_missing_from_message: 'ממצא חסר בתרגום', public_news_fact_not_grounded: 'תרגום אינו תואם למקור',
   received: 'התקבלו', ingested: 'נשמרו', rejected_assignment: 'שיוך לא אומת', rejected_date: 'תאריך נדחה',
 }
 
@@ -27,7 +30,7 @@ export function AdminNewsCoverage({ data, retained }: { data?: NewsObservation; 
   if (!data || data.status !== 'observed') {
     return <section className="ops-infrastructure"><h2>חדשות וכיסוי דוחות</h2><p>המדידה אינה זמינה כרגע.</p></section>
   }
-  const { sources, delivery, earnings } = data
+  const { sources, delivery, earnings, report_holds } = data
   return <section className="ops-infrastructure" aria-label="חדשות וכיסוי דוחות">
     <h2>חדשות וכיסוי דוחות</h2>
     <p>{retained ? 'נתונים שמורים · ' : ''}תצפית מ־<bdi>{opsTime(data.observed_at)}</bdi> · שעון ישראל</p>
@@ -47,6 +50,18 @@ export function AdminNewsCoverage({ data, retained }: { data?: NewsObservation; 
           </div>)}
         </div>
       </details>
+      {report_holds && <details className="ops-card">
+        <summary><h3>למה דוחות נעצרו</h3><p>{data.news_hours} השעות האחרונות</p></summary>
+        <div className="ops-evidence ops-providers">
+          <p>הסיבה האחרונה שנשמרה לכל דוח במדגם הקליטות.</p>
+          {report_holds.partial && <p>המדגם חלקי.</p>}
+          {!report_holds.rows.length && <p>אין במדגם דוחות עם סיבת עצירה מתועדת.</p>}
+          {report_holds.rows.map(row => <div className="ops-provider" key={row.provider}>
+            <strong><bdi>{row.provider}</bdi></strong>
+            <p>{countsLine(row.reasons)}</p>
+          </div>)}
+        </div>
+      </details>}
       <details className="ops-card">
         <summary><h3>תור ואישורי שליחה</h3><p>{data.news_hours} השעות האחרונות</p></summary>
         <div className="ops-evidence ops-providers">

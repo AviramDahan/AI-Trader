@@ -6,6 +6,7 @@ export type NewsObservation =
   | { status: 'observed'; observed_at: string; mode: string; news_hours: number; report_days: number
       sources: NewsSample<{ provider: string; receipts: number; items: number; linked_acknowledged: number; stages: NewsCounts; reasons: NewsCounts
         latest_check: { at: string; counts: NewsCounts } | null }>
+      report_holds?: NewsSample<{ provider: string; reasons: NewsCounts }> | null
       delivery: NewsSample<{ basis: string; route: string; counts: NewsCounts; reasons: NewsCounts }>
       earnings: NewsSample<{ ticker: string; discovery_checked_at: string | null; counts: NewsCounts | null }> & { mapping_at: string | null }
     }

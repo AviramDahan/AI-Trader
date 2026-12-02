@@ -165,13 +165,58 @@ def exact_document_excerpt(row, sources):
     return next(iter(found.values())) if len(found) == 1 else ''
 
 
+def finding_evidence(title, excerpt):
+    """Extract exact retained passages, with metadata derived from that same text."""
+    kind = release_type(title)
+    excerpt = str(excerpt or '')[:2000]
+    if not kind or not _usable_excerpt(title, excerpt):
+        return []
+    periods = [m[0] for m in _PERIOD.finditer(title)]
+    if quarter := _QUARTER.search(title):
+        periods.append(quarter[0])
+        if fiscal := re.search(r'\b(?:fiscal(?: year)?|fy)\s*20\d{2}\b', title, re.I):
+            periods.append(fiscal[0])
+    findings = []
+    start = 0
+    for end in [m.end() for m in _SENTENCE_END.finditer(excerpt)] + [len(excerpt)]:
+        passage = excerpt[start:end].strip()
+        start = end
+        numbers = _numbers(passage)
+        assessment = _qualitative_conclusion(passage)
+        if kind == 'numeric':
+            qualifies = bool(_EN_NUMERIC_FINDING.search(passage) and numbers)
+        else:
+            qualifies = bool(_existing_report_finding(passage) or assessment)
+        if qualifies and not _DECLARATION_ONLY.fullmatch(passage):
+            findings.append({
+                'excerpt': passage,
+                'periods': periods,
+                'values': [[str(value), unit] for value, unit in sorted(numbers)],
+                'assessment': assessment,
+            })
+        if len(findings) >= 8:
+            break
+    return findings
+
+
+def _usable_excerpt(title, excerpt):
+    return bool(excerpt and complementary_text(title, excerpt) and not _DECLARATION_ONLY.fullmatch(excerpt))
+
+
+def hold_reason(row, reason):
+    """Describe the observed failure stage without declaring a missed fact."""
+    if reason == MISSING:
+        return 'report_finding_unrecognized' if _usable_excerpt(row.get('title') or '', _excerpt(row)) else 'report_source_empty'
+    return reason if reason in (OMITTED, UNGROUNDED) else None
+
+
 def source_reason(row):
     title = row.get('title') or ''
     kind = release_type(title)
     if not kind:
         return None
     excerpt = _excerpt(row)
-    if not excerpt or not complementary_text(title, excerpt) or _DECLARATION_ONLY.fullmatch(excerpt):
+    if not _usable_excerpt(title, excerpt):
         return MISSING
     if kind == 'numeric':
         return None if _EN_NUMERIC_FINDING.search(excerpt) and _numbers(excerpt) else MISSING

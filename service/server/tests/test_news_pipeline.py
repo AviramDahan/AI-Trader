@@ -31,6 +31,10 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
         with patch.dict(os.environ, env):
             news_pipeline.ingest_items([item], self.clock)
+            retained, = self.rows('SELECT source_facts_json FROM scanner_news')
+            assert json.loads(retained['source_facts_json'])['report_findings'] == [{
+                'excerpt': item['source_excerpt'], 'periods': [], 'values': [], 'assessment': 'unlikely',
+            }]
             result = news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                 dict(id=r['id'], title_he='הרשות פרסמה דוח על שוק הדלק',
                      summary_he='לפי הדוח, הסיכוי לתיאום בין ספקי הדלק נמוך.',
@@ -268,6 +272,59 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                 conn.execute("UPDATE scanner_news SET source_facts_json=?,summary_he=? WHERE provider='yahoo_priority'",
                              (json.dumps({'source_excerpt': 'The company identified a second supplier in Ohio.'}), detail))
                 self.assertIn(detail, delivery_message(conn, page, close)[1])
+
+    def test_hourly_digest_folds_same_event_and_commits_only_confirmed_publications(self):
+        from news_hourly_digest import closed_hour, deliver, delivery_message, queue_or_send
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': 'true',
+               'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21'}
+        title = 'Synthetic cuts its guidance after a supplier delay'
+        title_he = 'סינתטיק הורידה את התחזית בעקבות עיכוב אצל ספק'
+        excerpt = 'Synthetic said the delay at its largest supplier will last until the end of March.'
+        detail = 'סינתטיק חתמה עם ספק חלופי בהיקף חמישה מיליון דולר'
+        close = closed_hour(self.clock)
+
+        def queue(conn, index, source, original, translated, excerpt, summary, at):
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
+                provider,content_hash,source_facts_json,title_he,summary_he,analysis_status)
+                VALUES(?,'market',?,'Syndicated',?,?,?,?,'version-one',?,?,?,'public_translated')""",
+                (f'digest-{index}', original, f'https://example.test/item-{index}', news_pipeline._z(self.clock),
+                 news_pipeline._z(at), source, json.dumps({'source_excerpt': excerpt}), translated, summary))
+            row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?', (cur.lastrowid,)).fetchone())
+            self.assertTrue(queue_or_send(cur, row, f"market-news:{row['id']}:version-one", 'market_news',
+                translated, at, title=translated, detail=summary))
+            return row['id']
+
+        with patch.dict(os.environ, env):
+            with database.get_db_connection() as conn:
+                original = queue(conn, 1, 'yahoo_priority', title, title_he, excerpt, '', self.clock)
+                queue(conn, 2, 'scanner_yahoo', title + ' |FJ', title_he, excerpt, '', self.clock)
+                update = queue(conn, 3, 'scanner_yahoo', title, title_he,
+                               excerpt + ' Synthetic signed a $5 million contract with an alternative supplier.',
+                               detail, self.clock)
+                queue(conn, 4, 'yahoo_priority', 'Synthetic settles its dispute with a supplier in Delaware',
+                      'סינתטיק חתמה על הסדר עם ספק בדלאוור', '', '', self.clock)
+                page, = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+                _, message = delivery_message(conn, page, close)
+                self.assertEqual(message.count(title_he), 1)
+                self.assertIn('עדכון · ' + detail, message)
+                self.assertIn('ספק בדלאוור', message)
+            with patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(close)):
+                claimed, = scanner_engine._claim_telegram_outbox()
+            with patch('stock_scanner.send_telegram', return_value='sent') as send:
+                self.assertEqual(deliver(claimed, {'telegram_enabled': True}, close, send), 'sent')
+                send.assert_called_once()
+            with database.get_db_connection() as conn:
+                sent, = conn.execute("SELECT message FROM scanner_telegram_outbox WHERE status='sent'").fetchall()
+                included = json.loads(sent['message'])['published_articles']
+                self.assertEqual([row['news_id'] for row in included[:2]], [original, update])
+                queue(conn, 5, 'scanner_yahoo', title, title_he, excerpt, '', close)
+                next_page, = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE status='news_digest_pending'").fetchall()
+                self.assertIsNone(delivery_message(conn, next_page, closed_hour(close)))
 
     def test_hourly_digest_preserves_order_and_only_sends_after_hour_close(self):
         from news_hourly_digest import closed_hour

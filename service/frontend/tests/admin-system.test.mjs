@@ -21,6 +21,22 @@ assert.equal(model.snapshotFresh(opsFixture(),Date.now()),true)
 assert.equal(model.snapshotFresh(opsFixture('stale'),Date.now()),false)
 assert.equal(model.snapshotFresh({...opsFixture(),observed_at:new Date(Date.now()+60000).toISOString()},Date.now()),false)
 const normal=render(opsFixture())
+const news = opsFixture()
+news.news_observability = {
+  status: 'observed', observed_at: news.observed_at, mode: 'phase1', news_hours: 6, report_days: 30,
+  sources: { rows: [], partial: false }, delivery: { rows: [], partial: false },
+  earnings: { rows: [], partial: false, mapping_at: null },
+  report_holds: { partial: true, rows: [{
+    provider: 'agency', reasons: {
+      report_source_empty: 2, report_finding_unrecognized: 1,
+      public_news_fact_missing_from_message: 3, public_news_fact_not_grounded: 4,
+    },
+  }] },
+}
+const reportHolds = render(news)
+for (const text of ['למה דוחות נעצרו', 'תוכן המקור חסר 2', 'יש תוכן, לא זוהתה מסקנה 1',
+  'ממצא חסר בתרגום 3', 'תרגום אינו תואם למקור 4', 'המדגם חלקי.']) assert.ok(reportHolds.includes(text), text)
+assert.ok(!normal.includes('למה דוחות נעצרו'))
 assert.ok(normal.includes('role="tablist"'))
 assert.ok(normal.includes('צוות Agents'))
 assert.ok(normal.includes('id="ops-team-panel"'))
