@@ -30,7 +30,7 @@ def test_hourly_outbox_claim_and_lease_recovery_on_postgres(pg, monkeypatch):
             at=now)
         assert analysis['alerts'] == 1
     standalone, = _claim_telegram_outbox()
-    assert standalone['event_type'] == 'market_news'
+    assert standalone['event_type'] == 'stock_news'
     assert divert_claimed_yahoo(standalone, now)
     assert _claim_telegram_outbox() == []
     close = closed_hour(now)
