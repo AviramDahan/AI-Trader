@@ -104,7 +104,7 @@ def render(group, close, articles):
     for article in articles:
         symbols = ', '.join(article['tickers'])
         lines.append('• ' + (symbols + ' · ' if symbols else '') + article['title'])
-    return '\n'.join(lines)
+    return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
 
 def fits(text):
