@@ -19,6 +19,27 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_qualitative_regulatory_finding_reaches_public_outbox(self):
+        from news_public_facts import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        item = dict(self.item('ftc', 'https://example.test/fuel-report'),
+                    title='Agency releases annual report on fuel markets',
+                    source_excerpt='The report concludes that coordination among suppliers is unlikely.')
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([item], self.clock)
+            result = news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=r['id'], title_he='הרשות פרסמה דוח על שוק הדלק',
+                     summary_he='לפי הדוח, הסיכוי לתיאום בין ספקי הדלק נמוך.',
+                     interpretation_he='', related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                     _public_translation_only=True) for r in rows], at=self.clock)
+        self.assertEqual(result['alerts'], 1)
+        notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
+        self.assertIn('הסיכוי לתיאום', notice['message'])
+
     def test_factless_report_waits_without_ai_and_resumes_when_same_document_has_facts(self):
         from news_public_facts import FLAG, MISSING
         from news_quality import PUBLIC_EDITORIAL_VERSION

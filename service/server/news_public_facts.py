@@ -42,6 +42,26 @@ _HE_ACTION = re.compile(
     r'(?:על[הת]|ירד|עלה ל|גדל|קטנ|התרחב|התכווץ|עמד|נותר|נשאר|'
     r'התחיל|יתחיל|להתחיל|להיפתח|יחל|אושר|אישר|דחה|השלימ|נחתם|חתמ|'
     r'סיכמ|השיק|נפתח|זיהה|מצא|עקף|הסתכמ|צפוי|מתוכנ)')
+_REPORT_CONCLUSION = re.compile(
+    r'\b(?:report|review|study|analysis|assessment|investigation)\s+'
+    r'(?:concludes?|concluded|determines?|determined|finds?|found)\s+that\b', re.I)
+_SENTENCE_END = re.compile(r'''(?<!\b[A-Z])[.!?]+[”’"']?(?=\s|$)''')
+_SOURCE_ASSESSMENT = re.compile(
+    r'(?P<unlikely>\b(?:unlikely|not likely|not expected)\b)'
+    r'|(?P<likely>\b(?:likely|probable|expected)\b)'
+    r'|(?P<insufficient_evidence>\b(?:not enough|insufficient) evidence\b)'
+    r'|(?P<no_evidence>\bno evidence\b)'
+    r'|(?P<evidence>\b(?:evidence of|evidence that)\b)', re.I)
+_HE_ASSESSMENT = re.compile(
+    r'(?P<unlikely>\b(?:(?:איננו|אינו|אינה|אינם|אינן|לא)\s+(?:סביר(?:ה|ים|ות)?|צפו[יה]+)|'
+    r'אין זה סביר|ה?סבירות(?:\s+ל[^.!?\n]{1,90}?)?\s+נמוכה|ה?סיכוי(?:\s+ל[^.!?\n]{1,90}?)?\s+נמוך)\b)'
+    r'|(?P<likely>\b(?:סביר(?:ה|ים|ות)?|ה?סבירות(?:\s+ל[^.!?\n]{1,90}?)?\s+גבוהה|'
+    r'ה?סיכוי(?:\s+ל[^.!?\n]{1,90}?)?\s+גבוה|צפו[יה]+)\b)'
+    r'|(?P<insufficient_evidence>\b(?:(?:אין|לא נמצאו?)\s+(?:די|מספיק)\s+(?:ראיות|עדויות)|'
+    r'(?:הראיות|העדויות) אינן מספיקות)\b)'
+    r'|(?P<no_evidence>\b(?:אין|לא נמצאו?|לא אותרו?)\s+(?:כל\s+)?(?:ראי(?:ה|ות)|עדו(?:ת|יות))\b)'
+    r'|(?P<evidence>\b(?:נמצאו?|אותרו?|יש)\s+(?:ראי(?:ה|ות)|עדו(?:ת|יות))\b)')
+_HE_ATTRIBUTION = re.compile(r'(?:לפי|על פי|מסקנת|כפי שעולה מ)\s*ה?(?:דו[״"]?ח|מחקר|סקירה)')
 _AMOUNT = re.compile(
     r'(?<![\w.])(?P<value>[-−+]?\d[\d,]*(?:\.\d+)?)\s*'
     r'(?P<unit>%|per\s*cent\b|basis points?\b|bps?\b|'
@@ -107,6 +127,20 @@ def _basis_changes(text):
     return {(int(m['size']), m['action'].lower() in up) for m in _BPS_DIRECTION.finditer(text)}
 
 
+def _qualitative_conclusion(excerpt):
+    """Recognize an assessment within the report's explicitly attributed finding."""
+    outcomes = set()
+    for attribution in _REPORT_CONCLUSION.finditer(excerpt):
+        clause = _SENTENCE_END.split(excerpt[attribution.end():], maxsplit=1)[0]
+        if len(re.findall(r'\b[a-z]+\b', clause, re.I)) >= 5:
+            outcomes.update(m.lastgroup for m in _SOURCE_ASSESSMENT.finditer(clause))
+    return next(iter(outcomes)) if len(outcomes) == 1 else None
+
+
+def _existing_report_finding(excerpt):
+    return _FINDING.search(excerpt) or _HE_ACTION.search(excerpt) or _numbers(excerpt)
+
+
 def exact_document_excerpt(row, sources):
     """Reuse retained excerpts only for the same URL, headline and release time."""
     import json
@@ -141,7 +175,7 @@ def source_reason(row):
         return MISSING
     if kind == 'numeric':
         return None if _EN_NUMERIC_FINDING.search(excerpt) and _numbers(excerpt) else MISSING
-    return None if _FINDING.search(excerpt) or _HE_ACTION.search(excerpt) or _numbers(excerpt) else MISSING
+    return None if _existing_report_finding(excerpt) or _qualitative_conclusion(excerpt) else MISSING
 
 
 def message_reason(row, text):
@@ -178,6 +212,16 @@ def message_reason(row, text):
     dates = set(_DATED.findall(reference))
     if len(dates) == 1 and dates.isdisjoint(_DATED.findall(shown)):
         return OMITTED
+    if not _existing_report_finding(reference) and (conclusion := _qualitative_conclusion(reference)):
+        # Keep the report's uncertainty when it is the sole usable finding.
+        # An approval-to-publish statement or AI commentary cannot stand in for it.
+        detail = _HE_ATTRIBUTION.sub('', shown)
+        assessments = {m.lastgroup for line in detail.splitlines() for clause in _SENTENCE_END.split(line)
+                       if len(re.findall(r'[א-ת]+', clause)) >= 4
+                       for m in _HE_ASSESSMENT.finditer(clause)}
+        if not assessments:
+            return OMITTED
+        return None if assessments == {conclusion} else UNGROUNDED
     return None if shown_values & source_values or _HE_ACTION.search(shown) else OMITTED
 
 

@@ -58,6 +58,39 @@ def test_results_and_nonnumeric_milestone_are_checked():
     assert message_reason(digital, 'הפיילוט מתוכנן להתחיל במחצית השנייה של 2028') == OMITTED
 
 
+def test_an_explicit_report_conclusion_keeps_its_uncertainty():
+    row = candidate('Agency releases annual report on fuel markets',
+                    'The agency released its annual review. The report concludes that, '
+                    '“coordination among suppliers in the U.S. fuel market is unlikely.”', 'ftc')
+    title = 'הרשות פרסמה דוח שנתי על שוק הדלק'
+    assert source_reason(row) is None
+    assert message_reason(row, title + '\nלפי הדוח, תיאום מחירים בין הספקים אינו סביר.') is None
+    assert message_reason(row, title + '\nסבירות נמוכה לתיאום מחירים בין הספקים לפי הדוח.') is None
+    assert message_reason(row, title + '\nלפי הדוח, תיאום מחירים בין הספקים סביר.') == UNGROUNDED
+    assert message_reason(row, title + '\nהדוח אושר לפרסום היום.') == OMITTED
+    assert message_reason(row, title + '\nלפי הדוח: לא סביר.') == OMITTED
+    assert message_reason(row, title + '\nמשמעות אפשרית (AI): תיאום מחירים אינו סביר.') == OMITTED
+
+
+def test_a_report_announcement_or_out_of_context_assessment_is_still_incomplete():
+    title = 'Agency releases annual report on fuel markets'
+    assert source_reason(candidate(title, 'The report concludes today. New legislation is unlikely.')) == MISSING
+    assert source_reason(candidate(title, 'The report concludes that the subject was discussed.')) == MISSING
+    assert source_reason(candidate(title, 'The agency named its new assessment report.')) == MISSING
+
+
+def test_report_can_state_absence_of_evidence_without_a_number():
+    row = candidate('Agency publishes a cybersecurity report',
+                    'The study determines that there is no evidence of coordinated access to the systems.')
+    assert source_reason(row) is None
+    assert message_reason(row, 'על פי הדוח, אין ראיות לגישה מתואמת למערכות.') is None
+    assert message_reason(row, 'על פי הדוח, נמצאו ראיות לגישה מתואמת למערכות.') == UNGROUNDED
+    insufficient = candidate('Agency publishes a cybersecurity report',
+                             'The study determines that there is insufficient evidence of coordinated access to the systems.')
+    assert message_reason(insufficient, 'על פי הדוח, אין די ראיות לגישה מתואמת למערכות.') is None
+    assert message_reason(insufficient, 'על פי הדוח, אין ראיות לגישה מתואמת למערכות.') == UNGROUNDED
+
+
 def test_retained_excerpt_cannot_cross_document_time_or_conflicting_versions():
     row = {**candidate('Agency publishes a progress report'), 'url': 'https://example.test/report',
            'published_at': '2026-12-02T09:00:00Z'}
