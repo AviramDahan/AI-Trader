@@ -1,0 +1,195 @@
+"""Source-independent publication checks for factual releases."""
+import os
+import re
+from decimal import Decimal
+
+from news_copy import complementary_text
+from news_official_macro import MONTHS
+
+
+FLAG = 'TELEGRAM_PUBLIC_NEWS_REQUIRE_FACTS_ENABLED'
+MISSING = 'public_news_source_fact_missing'
+OMITTED = 'public_news_fact_missing_from_message'
+UNGROUNDED = 'public_news_fact_not_grounded'
+_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
+         'watchlist_news': 'watchlist-news', 'position_news': 'news'}
+_PERIOD = re.compile(r'\b(' + '|'.join(MONTHS) + r')\s+(20\d{2})\b', re.I)
+_QUARTER = re.compile(r'\b(?:q([1-4])|(first|second|third|fourth) quarter)\b', re.I)
+_QUARTERS_HE = ('ראשון', 'שני', 'שלישי', 'רביעי')
+_STAT_TITLE = re.compile(
+    r'^(?:(?:euro area|u\.s\.|us|uk|[a-z]+) )?(?:bank interest rate statistics|'
+    r'consumer price index|producer price index|employment situation|job openings and labor turnover|'
+    r'(?:advance |second |third )?gross domestic product(?: estimate)?|personal income and outlays)'
+    r'\s*(?:[–—:-]\s*[a-z]+(?:\s+20\d{2})?|\([a-z]+\s+20\d{2}\))?\s*$', re.I)
+_RESULTS_TITLE = re.compile(
+    r"^.{2,140}?\b(?:reports?|announces?|releases?|publishes?)\s+(?:its\s+)?"
+    r"(?:[\w -]+?\s)?(?:quarter(?:ly)?|annual|year.end|first.half|full.year|q[1-4])\b"
+    r".{0,48}\b(?:financial |earnings )?results\s*[.!]?\s*$", re.I)
+_REPORT_TITLE = re.compile(
+    r"^.{2,140}?\b(?:reports?|announces?|releases?|publishes?|issues?)\s+"
+    r"(?:(?:a|an|the|its)\s+)?[^:;!?]{0,90}\breport(?: on [^:;.!?]{3,70})?\s*[.!]?\s*$", re.I)
+_HE_REPORT_TITLE = re.compile(r'^.{2,100}\s(?:פרסמ[הו]|פרסם|מפרסמ[תה]|מפרסם)\s+(?:את\s+)?'
+                             r'דו[״"]?ח(?:\s+(?:התקדמות|תקופתי|שנתי|רבעוני|חדש|מעודכן))?\s*[.!]?\s*$')
+_DECLARATION_ONLY = re.compile(
+    r'\b(?:has released|released|publishes?|published|issues?|issued|announces?|'
+    r'announced|provides?)\b.{0,100}\b(?:results|report|statistics|update)\s*[.!]?\s*$', re.I)
+_FINDING = re.compile(
+    r'\b(?:rose|fell|increased|decreased|expanded|contracted|reached|stood at|'
+    r'grew|declined|changed|remained|started|starts?|begin(?:s|ning)?|'
+    r'approved|rejected|completed|signed|agreed|opened|plans? to|launched|'
+    r'identified|found|exceeded|missed|total(?:ed|led)|expects? to)\b', re.I)
+_HE_ACTION = re.compile(
+    r'(?:על[הת]|ירד|עלה ל|גדל|קטנ|התרחב|התכווץ|עמד|נותר|נשאר|'
+    r'התחיל|יתחיל|להתחיל|להיפתח|יחל|אושר|אישר|דחה|השלימ|נחתם|חתמ|'
+    r'סיכמ|השיק|נפתח|זיהה|מצא|עקף|הסתכמ|צפוי|מתוכנ)')
+_AMOUNT = re.compile(
+    r'(?<![\w.])(?P<value>[-−+]?\d[\d,]*(?:\.\d+)?)\s*'
+    r'(?P<unit>%|per\s*cent\b|basis points?\b|bps?\b|'
+    r'נקודות? בסיס|נ[״"׳\x27]?ב|אחוזים?|'
+    r'billion\b|million\b|מיליארד(?:ים)?|מיליו(?:ן|נים))', re.I)
+_UNIT = {'%': 'percent', 'percent': 'percent', 'per cent': 'percent',
+         'billion': 'billion', 'million': 'million'}
+_COUNT = re.compile(r'\b([1-9]\d{0,2}(?:,\d{3})+)\b')
+_DATED = re.compile(r'\b20\d{2}\b')
+_BPS_DIRECTION = re.compile(
+    r'(?P<action>increased|decreased|rose|fell|על[תיה]|ירד[הו]?|עלייה|ירידה)'
+    r'[^.;\n\d]{0,30}(?P<size>\d{1,3})\s*(?:basis points?|bps?\b|נקודות? בסיס|נ[״"׳\x27]?ב)', re.I)
+_HE_NUMERIC_FINDING = re.compile(r'(?:ריבית|אינפלציה|מדד|משרו?ת|אבטלה|מובטלים|תעסוקה|'
+                                r'צמיחה|תמ[״"]?ג|הכנסות|הוצאות|רווח|הפסד|שכר)')
+_EN_NUMERIC_FINDING = re.compile(r'\b(?:rates?|interest|loans?|mortgages?|borrowing|inflation|index|prices?|jobs?|payrolls?|'
+                                r'unemployment|openings|employment|gdp|income|outlays|sales|'
+                                r'revenue|earnings|profit|loss|eps|wages?)\b', re.I)
+
+
+def enabled():
+    from operation_mode import news_only
+
+    return os.getenv(FLAG, 'false').lower() == 'true' and news_only()
+
+
+def release_type(title):
+    """Identify notices that explicitly promise a report or a statistical print."""
+    title = ' '.join(str(title or '').split())
+    if _STAT_TITLE.fullmatch(title) or _RESULTS_TITLE.fullmatch(title):
+        return 'numeric'
+    if _REPORT_TITLE.fullmatch(title) or _HE_REPORT_TITLE.fullmatch(title):
+        return 'report'
+    return None
+
+
+def _numbers(text):
+    values = set()
+    for match in _AMOUNT.finditer(text):
+        unit = ' '.join(match['unit'].lower().split())
+        if unit.startswith(('bp', 'basis', 'נקוד', 'נ')):
+            unit = 'bps'
+        elif unit.startswith('אחוז'):
+            unit = 'percent'
+        elif unit.startswith('מיליארד'):
+            unit = 'billion'
+        elif unit.startswith('מיליו'):
+            unit = 'million'
+        else:
+            unit = _UNIT[unit]
+        values.add((Decimal(match['value'].replace(',', '').replace('−', '-')), unit))
+    values.update((Decimal(m.replace(',', '')), 'count') for m in _COUNT.findall(text))
+    return values
+
+
+def _excerpt(row):
+    from news_quality import source_facts
+
+    return source_facts(row)['source_excerpt'].strip()
+
+
+def _basis_changes(text):
+    up = {'increased', 'rose', 'עלת', 'עלי', 'עלה', 'עלייה'}
+    return {(int(m['size']), m['action'].lower() in up) for m in _BPS_DIRECTION.finditer(text)}
+
+
+def exact_document_excerpt(row, sources):
+    """Reuse retained excerpts only for the same URL, headline and release time."""
+    import json
+    from news_evidence import normalized
+
+    title = normalized(row.get('title')).casefold()
+    release = row.get('published_at')
+    found = {}
+    for source in sources:
+        if (source['url'] != row.get('url') or source['published_at'] != release
+                or source['provider'] == 'global_voices'):
+            continue
+        try:
+            raw = json.loads(source['raw_metadata_json'] or '{}')
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(raw, dict) or normalized(raw.get('title')).casefold() != title:
+            continue
+        excerpt = normalized(raw.get('source_excerpt'))[:1500]
+        if excerpt:
+            found[excerpt.casefold()] = excerpt
+    return next(iter(found.values())) if len(found) == 1 else ''
+
+
+def source_reason(row):
+    title = row.get('title') or ''
+    kind = release_type(title)
+    if not kind:
+        return None
+    excerpt = _excerpt(row)
+    if not excerpt or not complementary_text(title, excerpt) or _DECLARATION_ONLY.fullmatch(excerpt):
+        return MISSING
+    if kind == 'numeric':
+        return None if _EN_NUMERIC_FINDING.search(excerpt) and _numbers(excerpt) else MISSING
+    return None if _FINDING.search(excerpt) or _HE_ACTION.search(excerpt) or _numbers(excerpt) else MISSING
+
+
+def message_reason(row, text):
+    """Test the content Telegram will show, excluding attribution and AI commentary."""
+    title = row.get('title') or ''
+    kind = release_type(title)
+    if not kind:
+        return None
+    if reason := source_reason(row):
+        return reason
+    from news_analyst_routing import CONTROLS
+
+    shown = re.split(r'(?m)^\s*(?:מקור:|פורסם:|📣|משמעות אפשרית|פרשנות AI)', CONTROLS.sub('', text))[0]
+    shown_values = _numbers(shown)
+    reference = _excerpt(row)
+    source_values = _numbers(reference)
+    if not shown_values <= source_values:
+        return UNGROUNDED
+    known_changes = _basis_changes(reference)
+    if known_changes and not _basis_changes(shown) <= known_changes:
+        return UNGROUNDED
+    for month, year in _PERIOD.findall(title):
+        if not (re.search(rf'(?<!\w){year}(?!\w)', shown)
+                and re.search(rf'(?<![א-ת])(?:ב)?{MONTHS[month.lower()]}(?![א-ת])', shown)):
+            return OMITTED
+    if quarter := _QUARTER.search(title):
+        quarter_no = int(quarter[1]) if quarter[1] else ('first', 'second', 'third', 'fourth').index(quarter[2].lower())+1
+        if not re.search(rf'\bQ{quarter_no}\b|רבעון\s+(?:{quarter_no}\b|ה?{_QUARTERS_HE[quarter_no-1]}\b)', shown, re.I):
+            return OMITTED
+        if (fiscal := re.search(r'\b(?:fiscal(?: year)?|fy)\s*(20\d{2})\b', title, re.I)) and fiscal[1] not in _DATED.findall(shown):
+            return OMITTED
+    if kind == 'numeric':
+        return None if any(unit != 'bps' for _, unit in shown_values) and _HE_NUMERIC_FINDING.search(shown) else OMITTED
+    dates = set(_DATED.findall(reference))
+    if len(dates) == 1 and dates.isdisjoint(_DATED.findall(shown)):
+        return OMITTED
+    return None if shown_values & source_values or _HE_ACTION.search(shown) else OMITTED
+
+
+def outbox_reason(cur, key, event_type, message):
+    """Check a rendered legacy notice against its retained source record."""
+    if event_type not in _KEYS or not enabled():
+        return None
+    parts = key.split(':')
+    if len(parts) in (3, 4) and parts[0] == _KEYS[event_type] and parts[1].isdigit():
+        row = cur.execute("SELECT title,source_facts_json FROM scanner_news WHERE id=?", (int(parts[1]),)).fetchone()
+    elif len(parts) == 2 and parts[0] == 'position-news' and event_type == 'position_news':
+        row = cur.execute("SELECT title,source_facts_json FROM scanner_news WHERE fingerprint=?", (parts[1],)).fetchone()
+    else:
+        return None  # Canonical notices use their own retained event version.
+    return message_reason(dict(row), message) if row else None

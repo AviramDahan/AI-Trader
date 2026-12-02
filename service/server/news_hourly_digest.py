@@ -140,12 +140,13 @@ def _route(row, kind, title):
     return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
 
 
-def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=(), claimed_id=None):
+def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', tickers=(), claimed_id=None):
     """Choose exactly one send path, inside the caller's news write transaction."""
     from news_events.control import publication_allowed, state
     from news_only_editorial import qualified_copy
     from news_presentation import hide_relay_branding
     from news_quality import public_headline_complete
+    from news_public_facts import enabled as require_facts, message_reason
     from scanner_engine import enqueue_telegram
 
     required = _required(row)
@@ -165,6 +166,13 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=(), claim
         return False
     title, _ = qualified_copy(row.get('title'), title, '')
     title = ' '.join(hide_relay_branding(title).split())
+    if require_facts() and message_reason(row, title):
+        from news_copy import complementary_text
+
+        fact = ' '.join(hide_relay_branding(complementary_text(title, detail)).split())
+        if not fact or message_reason(row, title + ' — ' + fact):
+            return immediate()
+        title += ' — ' + fact
     destination = _route(row, kind, title)
     binding = _destination(destination)
     if not binding:
@@ -267,7 +275,8 @@ def divert_claimed_yahoo(row, now):
                 and source.get('analysis_status') in {'analyzed', 'public_translated'}
                 and not source.get('analysis_error') and not source.get('duplicate_of')
                 and queue_or_send(cur, source, key, kind, row['message'], now,
-                                  title=source.get('title_he') or '', tickers=tuple(filter(None, tickers)),
+                                  title=source.get('title_he') or '', detail=source.get('summary_he') or '',
+                                  tickers=tuple(filter(None, tickers)),
                                   claimed_id=row['id'])):
             return True
         cur.execute("""UPDATE scanner_telegram_outbox SET status='cancelled',
@@ -318,6 +327,7 @@ def delivery_message(conn, row, now):
     from news_watchlist_editorial import public_watchlist_subject
     from news_quality import public_headline_complete
     from news_public_noise import public_noise_reason
+    from news_public_facts import enabled as require_facts, message_reason
 
     payload = json.loads(row['message'])
     mode = state(conn)
@@ -381,7 +391,8 @@ def delivery_message(conn, row, now):
                 if not fits(render(payload['group'], close, current+[article]+articles[index+1:])):
                     continue
             yahoo_seen.add(signature)
-        current.append(article)
+        if not require_facts() or not message_reason(n, article['title']):
+            current.append(article)
     if not current:
         return None
     text = render(payload['group'],close,current)
