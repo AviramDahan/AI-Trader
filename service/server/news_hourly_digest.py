@@ -11,6 +11,11 @@ EVENT = 'news_digest'
 PENDING = 'news_digest_pending'
 SENDING = 'news_digest_sending'
 FLAG = 'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED'
+YAHOO_ONLY_FLAG = 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED'
+YAHOO_PROVIDERS = frozenset({'yahoo_priority', 'scanner_yahoo'})
+NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
+             'watchlist_news': 'watchlist-news', 'position_news': 'news'}
+DESTINATIONS = frozenset({'market_news', 'watchlist_news', 'analyst_update', 'company_report'})
 ISRAEL = ZoneInfo('Asia/Jerusalem')
 COMMENTARY_PUBLISHERS = frozenset({
     '24/7 wall st.', 'gurufocus.com', 'motley fool', 'simply wall st.', 'tikr', 'trefis', 'zacks',
@@ -45,8 +50,20 @@ def enabled():
     return os.getenv(FLAG, 'false').strip().lower() == 'true' and unvetoed_public_flow()
 
 
+def yahoo_only():
+    from operation_mode import news_only
+
+    return os.getenv(YAHOO_ONLY_FLAG, 'false').strip().lower() == 'true' and news_only()
+
+
+def _required(row):
+    return yahoo_only() and row.get('provider') in YAHOO_PROVIDERS
+
+
 def style(row):
     """Return a grouping class from source evidence; unknown stays immediate."""
+    if _required(row):
+        return 'hourly', ''
     from news_quality import source_facts
     from news_public_importance import source_importance
     from news_report_routing import has_reported_results
@@ -109,7 +126,21 @@ def _stamp(at):
     return at.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
+def _route(row, kind, title):
+    if _required(row):
+        from news_analyst_routing import BROAD_TYPES, enabled as analyst_enabled, is_analyst_update
+        from news_quality import source_facts
+        from news_report_routing import is_company_report
+
+        facts = source_facts(row)
+        if is_company_report(facts['title'], facts['source_excerpt']) and is_company_report(title):
+            return 'company_report'
+        if kind in BROAD_TYPES and analyst_enabled() and is_analyst_update(facts['title'], facts['source_excerpt']):
+            return 'analyst_update'
+    return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
+
+
+def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=(), claimed_id=None):
     """Choose exactly one send path, inside the caller's news write transaction."""
     from news_events.control import publication_allowed, state
     from news_only_editorial import qualified_copy
@@ -117,13 +148,14 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
     from news_quality import public_headline_complete
     from scanner_engine import enqueue_telegram
 
+    required = _required(row)
+
+    def immediate():
+        return not required and enqueue_telegram(cur, key, kind, message, published_at=row['published_at'])
+
     grouping = style(row) if enabled() else None
-    if not grouping or kind not in {'stock_news', 'market_news', 'watchlist_news'}:
-        return enqueue_telegram(cur, key, kind, message, published_at=row['published_at'])
-    destination = 'watchlist_news' if kind == 'watchlist_news' else 'market_news'
-    binding = _destination(destination)
-    if not binding:
-        return enqueue_telegram(cur, key, kind, message, published_at=row['published_at'])
+    if not grouping or kind not in NEWS_KEYS or (kind == 'position_news' and not required):
+        return immediate()
     mode = state(cur)
     if mode['mode'] != 'phase1' or not publication_allowed(cur,key,kind,row['published_at']):
         return False
@@ -133,19 +165,31 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
         return False
     title, _ = qualified_copy(row.get('title'), title, '')
     title = ' '.join(hide_relay_branding(title).split())
+    destination = _route(row, kind, title)
+    binding = _destination(destination)
+    if not binding:
+        return immediate()
     group, identity = grouping
     close = closed_hour(now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     if (not public_headline_complete(row.get('title'),title)
             or not fits(render(group,close,[{'title':title,'tickers':tickers}]))):
-        return enqueue_telegram(cur,key,kind,message,published_at=row['published_at'])
+        return immediate()
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
-    if cur.execute("SELECT 1 FROM scanner_telegram_outbox WHERE dedupe_key=?",(key,)).fetchone():
+    if required:
+        article['original_kind'] = kind
+    if claimed_id is None and cur.execute("SELECT 1 FROM scanner_telegram_outbox WHERE dedupe_key=?",(key,)).fetchone():
         return False
 
     def record_member(parent):
         # This durable receipt uses the original key and cannot be claimed by
         # either sender. The aggregate row is the only actual Telegram send.
+        if claimed_id is not None:
+            cur.execute("""UPDATE scanner_telegram_outbox SET status='news_digest_member',message=?,last_error=NULL
+                WHERE id=? AND status='sending' AND dedupe_key=?""", (parent, claimed_id, key))
+            if cur.rowcount != 1:
+                raise RuntimeError('news_digest_claim_lost')
+            return True
         cur.execute("INSERT INTO scanner_telegram_outbox "
                     "(dedupe_key,event_type,message,status,attempts,next_attempt_at,created_at) "
                     "VALUES(?,?,?,'news_digest_member',0,?,?)",
@@ -163,7 +207,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
             payload = json.loads(last['message'])
             if any(item['news_id']==article['news_id'] and item['version']==article['version']
                    for item in payload['articles']):
-                return False
+                return record_member(last['dedupe_key']) if claimed_id is not None else False
             combined = payload['articles']+[article]
             if (last['status']==PENDING and not last['attempts']
                     and _parse_time(last['next_attempt_at']) > now and fits(render(group,close,combined))):
@@ -184,7 +228,87 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, tickers=()):
             (prefix+str(page),EVENT,json.dumps(payload,ensure_ascii=False),PENDING,_stamp(first_due),_stamp(now)))
         if cur.rowcount:
             return record_member(prefix+str(page))
-    return enqueue_telegram(cur,key,kind,message,published_at=row['published_at'])
+    return immediate()
+
+
+def divert_claimed_yahoo(row, now):
+    """Convert a never-attempted standalone notice, preserving its durable key."""
+    from database import begin_write_transaction, get_db_connection, using_postgres
+
+    kind = row['event_type']
+    if kind not in NEWS_KEYS or not yahoo_only():
+        return False
+    key = row['dedupe_key']
+    parts = key.split(':')
+    fingerprint_key = kind == 'position_news' and parts[0] == 'position-news' and len(parts) == 2
+    if not fingerprint_key and (len(parts) not in (3, 4) or parts[0] != NEWS_KEYS[kind]
+                                or not parts[1].isdigit()):
+        return False
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        source = cur.execute('SELECT * FROM scanner_news WHERE fingerprint=?' if fingerprint_key
+                             else 'SELECT * FROM scanner_news WHERE id=?',
+                             (parts[1] if fingerprint_key else int(parts[1]),)).fetchone()
+        if not source or not _required(dict(source)):
+            return False
+        if not using_postgres():
+            begin_write_transaction(cur)
+        lease = cur.execute("SELECT attempts FROM scanner_telegram_outbox WHERE id=? AND status='sending'"
+                            + ' AND next_attempt_at=?' + (' FOR UPDATE' if using_postgres() else ''),
+                            (row['id'], row.get('_claimed_until', row['next_attempt_at']))).fetchone()
+        if not lease:
+            return True
+        source = dict(source)
+        version = source.get('content_hash') or 'v1'
+        tickers = (source.get('ticker'),) if fingerprint_key else (parts[3].split(',') if len(parts) == 4 else ())
+        previous_error = row.get('_claim_previous_error', row.get('last_error'))
+        if (not lease['attempts'] and previous_error != 'stale_dispatch_lease_recovered'
+                and (fingerprint_key or parts[2] == version)
+                and source.get('analysis_status') in {'analyzed', 'public_translated'}
+                and not source.get('analysis_error') and not source.get('duplicate_of')
+                and queue_or_send(cur, source, key, kind, row['message'], now,
+                                  title=source.get('title_he') or '', tickers=tuple(filter(None, tickers)),
+                                  claimed_id=row['id'])):
+            return True
+        cur.execute("""UPDATE scanner_telegram_outbox SET status='cancelled',
+            last_error='yahoo_standalone_disabled' WHERE id=? AND status='sending'""", (row['id'],))
+        return True
+
+
+def _source_signature(row):
+    from news_quality import source_facts
+
+    facts = source_facts(row)
+    # Preserve numbers, punctuation, and qualification. A changed fact should
+    # survive the delivery-time recheck even if the event has an earlier receipt.
+    headline = re.sub(r'\s*\|FJ\s*$', '', facts['title'], flags=re.I)
+    return (' '.join(headline.split()).casefold(), row['published_at'][:10],
+            ' '.join(facts['source_excerpt'].split()).casefold())
+
+
+def _published_elsewhere(conn, now):
+    """Recheck recent confirmed direct publications without a fresh AI call."""
+    from news_events.control import NEWS_TYPES
+
+    events = sorted(NEWS_TYPES)
+    placeholders = ','.join('?' for _ in events)
+    receipts = conn.execute(f"""SELECT dedupe_key,event_type FROM scanner_telegram_outbox
+        WHERE status='sent' AND next_attempt_at>=? AND sent_at<=?
+        AND event_type IN ({placeholders}) ORDER BY next_attempt_at DESC,id DESC LIMIT 512""",
+        (_stamp(now-timedelta(hours=36)), _stamp(now), *events)).fetchall()
+    versions = {}
+    for receipt in receipts:
+        parts = receipt['dedupe_key'].split(':')
+        if len(parts) in (3, 4) and parts[0] == NEWS_KEYS[receipt['event_type']] and parts[1].isdigit():
+            versions.setdefault(int(parts[1]), set()).add(parts[2])
+    if not versions:
+        return set()
+    slots = ','.join('?' for _ in versions)
+    return {_source_signature(dict(n)) for n in conn.execute(
+        f'''SELECT id,provider,content_hash,title,source_facts_json,published_at
+            FROM scanner_news WHERE id IN ({slots})''', tuple(versions))
+        if n['provider'] and n['provider'] not in YAHOO_PROVIDERS
+        and (n['content_hash'] or 'v1') in versions[n['id']]}
 
 
 def delivery_message(conn, row, now):
@@ -201,7 +325,7 @@ def delivery_message(conn, row, now):
     destination = payload['destination']
     due = _parse_time(payload['due'])
     if (not enabled() or row['event_type']!=EVENT or payload['version']!=1
-            or destination not in {'market_news','watchlist_news'} or _destination(destination)!=payload['binding']
+            or destination not in DESTINATIONS or _destination(destination)!=payload['binding']
             or mode['mode']!='phase1' or mode['epoch']!=payload['epoch']
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
         return None
@@ -211,19 +335,28 @@ def delivery_message(conn, row, now):
         return None
     slots = ','.join('?' for _ in retained_ids)
     retained = {n['id']:dict(n) for n in conn.execute(f'SELECT * FROM scanner_news WHERE id IN ({slots})',retained_ids)}
+    published = _published_elsewhere(conn, now) if any(_required(n) for n in retained.values()) else set()
+    published_headlines = {(headline, day) for headline, day, _ in published}
+    yahoo_seen = set()
     watched = {}
     if destination=='watchlist_news':
         for n in conn.execute('SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1'):
             watched[n['ticker']]=n['company']
+    close = _parse_time(payload['close'])
     current = []
-    for article in articles:
+    for index, article in enumerate(articles):
         n = retained.get(article['news_id'])
         if (not n or (n.get('content_hash') or 'v1')!=article['version']
                 or n.get('analysis_status') not in {'analyzed','public_translated'}
+                or n.get('analysis_error') or n.get('duplicate_of')
                 or public_noise_reason(n) or not public_headline_complete(n.get('title'),article['title'])
                 or style(n)!=(payload['group'],payload['identity'])
                 or (mode['not_before'] and _parse_time(n['published_at'])<_parse_time(mode['not_before']))
                 or (boundary and _parse_time(n['published_at'])<_parse_time(boundary))):
+            continue
+        if (article.get('original_kind') is not None
+                and (not _required(n)
+                     or _route(n, article['original_kind'], article['title']) != destination)):
             continue
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
@@ -232,10 +365,26 @@ def delivery_message(conn, row, now):
             if not tickers:
                 continue
             article = {**article,'tickers':tickers}
+        if _required(n):
+            signature = _source_signature(n)
+            headline, day, excerpt = signature
+            if signature in yahoo_seen or signature in published or (not excerpt and (headline, day) in published_headlines):
+                continue
+            if (headline, day) in published_headlines:
+                from news_copy import complementary_text
+                from news_presentation import hide_relay_branding
+
+                detail = hide_relay_branding(complementary_text(article['title'], n.get('summary_he')))
+                if not detail:
+                    continue  # The forwarded headline would add no visible new fact.
+                article = {**article, 'title': article['title'] + ' — ' + ' '.join(detail.split())}
+                if not fits(render(payload['group'], close, current+[article]+articles[index+1:])):
+                    continue
+            yahoo_seen.add(signature)
         current.append(article)
     if not current:
         return None
-    text = render(payload['group'],_parse_time(payload['close']),current)
+    text = render(payload['group'],close,current)
     return (destination,text) if fits(text) else None
 
 

@@ -19,6 +19,99 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_yahoo_only_digest_diverts_previously_queued_news_and_keeps_other_sources_immediate(self):
+        from news_hourly_digest import YAHOO_ONLY_FLAG, closed_hour
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'false',
+               'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21'}
+        cases = [
+            ('yahoo_priority', 'Synthetic cuts its guidance after a supplier delay', 'סינתטיק הורידה את התחזית בעקבות עיכוב אצל ספק'),
+            ('scanner_yahoo', 'Synthetic to acquire Example in a merger', 'סינתטיק תרכוש את חברת דוגמה במסגרת מיזוג'),
+            ('telegram_channels', 'Independent issuer recalls products after a safety review', 'חברה אחרת מחזירה מוצרים בעקבות בדיקת בטיחות'),
+        ]
+        with patch.dict(os.environ, env), patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)):
+            for index, (provider, title, title_he) in enumerate(cases):
+                if index == 1:
+                    os.environ[YAHOO_ONLY_FLAG] = 'true'
+                article = dict(self.item(provider, f'https://example.test/hourly-only-{index}',
+                                         'SYN' if provider == 'scanner_yahoo' else None), title=title)
+                self.assertEqual(news_pipeline.ingest_items([article], self.clock)['inserted'], 1)
+                receipt = news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                    dict(id=r['id'], related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                         title_he=title_he, summary_he='', interpretation_he='',
+                         relevance=.9, materiality='high', sentiment='neutral') for r in rows], at=self.clock)
+                self.assertEqual(receipt['alerts'], 1, (provider, receipt))
+            queued = self.rows('SELECT id,dedupe_key,status FROM scanner_telegram_outbox ORDER BY id')
+            self.assertEqual([row['status'] for row in queued].count('pending'), 2)
+
+            with (patch.object(scanner_engine, 'datetime', wraps=datetime) as clock,
+                  patch('stock_scanner.settings', return_value={'telegram_enabled': True}),
+                  patch('stock_scanner.send_telegram', return_value='sent') as send):
+                clock.now.return_value = self.clock
+                self.assertEqual(scanner_engine.process_telegram_outbox(), {'sent': 1, 'failed': 0})
+                self.assertIn(cases[2][2], send.call_args.args[0])
+                first, = self.rows('SELECT id,dedupe_key,status FROM scanner_telegram_outbox WHERE id=?', (queued[0]['id'],))
+                self.assertEqual(first, {**queued[0], 'status': 'news_digest_member'})
+                close = closed_hour(self.clock)
+                clock.now.return_value = close
+                with patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(close)):
+                    self.assertEqual(scanner_engine.process_telegram_outbox(), {'sent': 1, 'failed': 0})
+                self.assertEqual(send.call_count, 2)
+                self.assertIn(cases[0][2], send.call_args.args[0])
+                self.assertIn(cases[1][2], send.call_args.args[0])
+
+    def test_yahoo_only_has_no_immediate_fallback_when_digest_unavailable(self):
+        from news_hourly_digest import FLAG, YAHOO_ONLY_FLAG, queue_or_send
+
+        article = dict(id=1, provider='yahoo_priority', title='Synthetic cuts guidance today',
+                       published_at=news_pipeline._z(self.clock))
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', YAHOO_ONLY_FLAG: 'true', FLAG: 'false'}
+        with patch.dict(os.environ, env), database.get_db_connection() as conn:
+            self.assertFalse(queue_or_send(conn.cursor(), article, 'market-news:1:v1', 'market_news',
+                'סינתטיק הורידה את התחזית', self.clock, title='סינתטיק הורידה את התחזית'))
+            self.assertEqual(conn.execute('SELECT COUNT(*) n FROM scanner_telegram_outbox').fetchone()['n'], 0)
+
+    def test_yahoo_digest_rechecks_other_source_receipt_without_discarding_new_facts(self):
+        from news_hourly_digest import YAHOO_ONLY_FLAG, closed_hour, delivery_message
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'true',
+               'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21'}
+        with patch.dict(os.environ, env):
+            titles = ['Synthetic cuts its guidance after a supplier delay', 'סינתטיק הורידה את התחזית בעקבות עיכוב באספקה']
+            article = dict(self.item('yahoo_priority', 'https://example.test/yahoo-late-dedup'),
+                           title=titles[0], source_excerpt='')
+            news_pipeline.ingest_items([article], self.clock)
+            news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=r['id'], related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                     title_he=titles[1], summary_he='', interpretation_he='',
+                     _public_translation_only=True) for r in rows], at=self.clock)
+            close = closed_hour(self.clock)
+            with database.get_db_connection() as conn:
+                page, = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+                self.assertIsNotNone(delivery_message(conn, page, close))
+                conn.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,
+                    fetched_at,provider,content_hash,analysis_status) VALUES('external','market',?,'Independent',
+                    'https://example.test/independent',?,?,'telegram_channels','other-version','analyzed')""",
+                    (titles[0] + ' |FJ', article['published_at'], article['published_at']))
+                peer = conn.execute("SELECT id FROM scanner_news WHERE fingerprint='external'").fetchone()['id']
+                stamp = news_pipeline._z(self.clock)
+                conn.execute("""INSERT INTO scanner_telegram_outbox(dedupe_key,event_type,message,status,
+                    attempts,created_at,sent_at,next_attempt_at) VALUES(?,'market_news','mock','sent',1,?,?,?)""",
+                    (f'market-news:{peer}:other-version', stamp, stamp, stamp))
+                self.assertIsNone(delivery_message(conn, page, close))
+                detail = 'החברה זיהתה ספק נוסף באוהיו'
+                conn.execute("UPDATE scanner_news SET source_facts_json=?,summary_he=? WHERE provider='yahoo_priority'",
+                             (json.dumps({'source_excerpt': 'The company identified a second supplier in Ohio.'}), detail))
+                self.assertIn(detail, delivery_message(conn, page, close)[1])
+
     def test_hourly_digest_preserves_order_and_only_sends_after_hour_close(self):
         from news_hourly_digest import closed_hour
         from news_quality import PUBLIC_EDITORIAL_VERSION

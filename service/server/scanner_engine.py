@@ -1715,11 +1715,11 @@ def _claim_telegram_outbox(limit: int = 20, lease_seconds: int = 300) -> list[di
             WHERE status='news_digest_sending' AND next_attempt_at<=?""", (stamp,))
         if using_postgres():
             cur.execute("""WITH due AS (
-                SELECT id FROM scanner_telegram_outbox
+                SELECT id,last_error FROM scanner_telegram_outbox
                 WHERE (status IN ('pending','retry','community_pending','trump_pending','trump_retry','sec_topic_pending','news_digest_pending') OR (event_type='trump_truth_post' AND status IN ('trump_hebrew_ready','trump_hebrew_retry','trump_media_ready','trump_media_retry','trump_bilingual_ready','trump_bilingual_retry','trump_album_ready','trump_album_retry'))) AND next_attempt_at<=?
                 ORDER BY CASE WHEN status='news_digest_pending' THEN 1 ELSE 0 END,id LIMIT ? FOR UPDATE SKIP LOCKED)
                 UPDATE scanner_telegram_outbox o SET status=CASE WHEN o.status='news_digest_pending' THEN 'news_digest_sending' WHEN o.status='sec_topic_pending' THEN 'sec_topic_sending' WHEN o.status IN ('trump_album_ready','trump_album_retry') THEN 'trump_album_sending' WHEN o.status IN ('trump_bilingual_ready','trump_bilingual_retry') THEN 'trump_bilingual_sending' WHEN o.status IN ('trump_media_ready','trump_media_retry') THEN 'trump_media_sending' WHEN o.status IN ('trump_hebrew_ready','trump_hebrew_retry') THEN 'trump_hebrew_sending' WHEN o.event_type='community_discussion' THEN 'community_sending' WHEN o.event_type='trump_truth_post' THEN 'trump_sending' ELSE 'sending' END,next_attempt_at=?,last_error=NULL
-                FROM due WHERE o.id=due.id RETURNING o.*""", (stamp, limit, lease_until))
+                FROM due WHERE o.id=due.id RETURNING o.*,due.last_error AS _claim_previous_error""", (stamp, limit, lease_until))
             rows = [dict(row) for row in cur.fetchall()]
             return rows
         cur.execute("""SELECT * FROM scanner_telegram_outbox
@@ -1736,6 +1736,7 @@ def _claim_telegram_outbox(limit: int = 20, lease_seconds: int = 300) -> list[di
             # Keep the new media contract identical on SQLite without changing the
             # historical caller-visible states for unrelated notification types.
             for row in rows:
+                row['_claimed_until'] = lease_until
                 if row['status'] in {'sec_topic_pending','news_digest_pending'}:
                     row['status'] = 'sec_topic_sending' if row['status']=='sec_topic_pending' else 'news_digest_sending'
                     row['next_attempt_at'] = lease_until
@@ -1894,6 +1895,10 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
                                          (duplicate,row['id']))
                     analyst_conn.commit()
                     continue
+        from news_hourly_digest import divert_claimed_yahoo
+
+        if divert_claimed_yahoo(row, datetime.now(UTC)):
+            continue
         if album_dispatch:
             from trump_telegram_album_delivery import dispatch as dispatch_trump_album
             result = dispatch_trump_album(row,cfg)
