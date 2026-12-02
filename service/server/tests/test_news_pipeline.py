@@ -91,6 +91,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
 
     def test_ecb_rss_releases_publish_the_verified_highlights(self):
         from unittest.mock import MagicMock
+        from news_public_facts import FLAG
 
         fixtures = [
             (dict(self.item('ecb', 'https://www.ecb.europa.eu//press/stats/mfi/html/ecb.mir2609~0123456789.en.html'),
@@ -104,7 +105,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
              ('דוח התקדמות על האירו הדיגיטלי', 'במחצית הראשונה של 2028')),
         ]
         feeds = {f'https://www.ecb.europa.eu/rss/{name}.html': {'etag': 'seen'} for name in ('press', 'statpress')}
-        env = {'AI_TRADER_OPERATION_MODE': 'news_only',
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true',
                'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
                'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
         for item, highlight, expected in fixtures:

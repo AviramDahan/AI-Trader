@@ -56,7 +56,7 @@ _BPS_DIRECTION = re.compile(
     r'[^.;\n\d]{0,30}(?P<size>\d{1,3})\s*(?:basis points?|bps?\b|נקודות? בסיס|נ[״"׳\x27]?ב)', re.I)
 _HE_NUMERIC_FINDING = re.compile(r'(?:ריבית|אינפלציה|מדד|משרו?ת|אבטלה|מובטלים|תעסוקה|'
                                 r'צמיחה|תמ[״"]?ג|הכנסות|הוצאות|רווח|הפסד|שכר)')
-_EN_NUMERIC_FINDING = re.compile(r'\b(?:rate|interest|inflation|index|prices?|jobs?|payrolls?|'
+_EN_NUMERIC_FINDING = re.compile(r'\b(?:rates?|interest|loans?|mortgages?|borrowing|inflation|index|prices?|jobs?|payrolls?|'
                                 r'unemployment|openings|employment|gdp|income|outlays|sales|'
                                 r'revenue|earnings|profit|loss|eps|wages?)\b', re.I)
 
