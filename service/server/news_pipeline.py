@@ -1068,6 +1068,17 @@ def _existing_news_ids(cur, items):
     return by_url, by_key
 
 
+def _with_report_findings(facts):
+    from news_public_facts import finding_evidence
+
+    findings = finding_evidence(facts.get('title'), facts.get('source_excerpt'))
+    if findings:
+        return {**facts, 'report_findings': findings}
+    if 'report_findings' in facts:
+        return {key: value for key, value in facts.items() if key != 'report_findings'}
+    return facts
+
+
 def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -> dict[str, int]:
     from news_events.yahoo_press_release import SOURCE_KIND as WIRE_RELEASE
 
@@ -1138,7 +1149,7 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                     source_kind=?,headline_only=?,
                     analysis_status='pending_analysis',title_he=NULL,summary_he=NULL,sentiment=NULL,materiality=NULL,
                     interpretation_he=NULL,analyzed_at=NULL,updated_at=? WHERE id=?""",
-                    (item["title"], _json(facts), version, item.get("source_kind") or "headline_metadata",
+                    (item["title"], _json(_with_report_findings(facts)), version, item.get("source_kind") or "headline_metadata",
                      int(item.get("headline_only", True)), stamp, news_id))
                 cur.execute("""UPDATE scanner_news_jobs SET status='pending',attempts=0,next_attempt_at=?,
                     last_error=NULL,updated_at=? WHERE news_id=?""", (stamp, stamp, news_id))
@@ -1149,10 +1160,10 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                     source_facts_json=COALESCE(source_facts_json,?),verified_tickers_json=COALESCE(verified_tickers_json,?),
                     content_hash=? WHERE id=?""",
                     (canonical, item["provider"], item.get("source_kind") or "headline_metadata",
-                     _json({"title": existing["title"], "source_excerpt": item.get("source_excerpt") or "",
+                     _json(_with_report_findings({"title": existing["title"], "source_excerpt": item.get("source_excerpt") or "",
                             "publisher": existing["publisher"], "published_at": existing["published_at"],
                             "news_category": item.get("news_category") or "company",
-                            "content_available": content_available}),
+                            "content_available": content_available})),
                      _json(item["tickers"]), version, news_id))
         else:
             ticker = item["tickers"][0] if item["tickers"] else None
@@ -1169,7 +1180,7 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                 (fingerprint, signal_id, ticker, scope, item["title"], item["publisher"], item["url"], item["published_at"],
                  "pending_analysis", stamp, item["provider"], canonical, item["publisher"], stamp,
                  item.get("source_kind") or "headline_metadata", 1 if item.get("headline_only", True) else 0,
-                 _json(facts), _json(item["tickers"]), "[]", version, stamp,
+                 _json(_with_report_findings(facts)), _json(item["tickers"]), "[]", version, stamp,
                  item.get("news_category") or ("macro" if not item["tickers"] else "company")))
             news_id = int(cur.lastrowid); inserted += 1
             priority = 100 if scope == "open_position" else 80 if scope == "watchlist" else 70 if scope == "active_signal" else 20 if scope == "market" else 40
@@ -2146,7 +2157,7 @@ def _ready_public_release(row, current, stamp):
         excerpt = exact_document_excerpt(row, sources) if len(sources) < 12 else ''
         if excerpt:
             facts = _loads(row.get('source_facts_json'), {})
-            encoded = _json({**facts, 'source_excerpt': excerpt})
+            encoded = _json(_with_report_findings({**facts, 'title': row['title'], 'source_excerpt': excerpt}))
             revised = {**row, 'source_facts_json': encoded,
                        'content_hash': _event_version({'title': row['title'], 'source_excerpt': excerpt})}
             if not source_reason(revised):

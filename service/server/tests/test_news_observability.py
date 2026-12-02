@@ -11,7 +11,9 @@ def projection_fixture():
     conn = sqlite3.connect(':memory:')
     conn.row_factory = sqlite3.Row
     conn.executescript("""
-        CREATE TABLE scanner_news(id INT PRIMARY KEY, analysis_status TEXT, analysis_error TEXT);
+        CREATE TABLE scanner_news(id INT PRIMARY KEY, analysis_status TEXT, analysis_error TEXT,
+            provider TEXT, title TEXT, source_facts_json TEXT);
+        CREATE TABLE scanner_news_jobs(news_id INT PRIMARY KEY,last_error TEXT);
         CREATE TABLE scanner_news_sources(provider TEXT, news_id INT, collected_at TEXT);
         CREATE TABLE scanner_news_providers(provider TEXT,status TEXT,last_attempt_at TEXT,last_received_count INT,
             last_ingested_count INT,last_duplicate_count INT,last_rejected_assignment_count INT,last_rejected_date_count INT);
@@ -21,7 +23,8 @@ def projection_fixture():
         CREATE TABLE si_universe_snapshots(id TEXT, members_json TEXT, observed_at TEXT);
         CREATE TABLE si_filing_jobs(accession TEXT PRIMARY KEY, issuer_cik TEXT, accepted_at TEXT, form TEXT, status TEXT);
         CREATE TABLE si_checkpoints(issuer_cik TEXT, last_checked_at TEXT);
-        INSERT INTO scanner_news VALUES (7,'analyzed',NULL),(8,'analysis_error','private-error-body');
+        INSERT INTO scanner_news(id,analysis_status,analysis_error) VALUES
+            (7,'analyzed',NULL),(8,'analysis_error','private-error-body');
         INSERT INTO scanner_news_providers VALUES ('quiet','ok','2026-11-23T15:00:00Z',2,0,1,1,0);
         INSERT INTO scanner_news_sources VALUES
             ('sec',7,'2026-11-23T14:00:00Z'),('sec',7,'2026-11-23T14:00:01+00:00'),
@@ -103,3 +106,27 @@ def test_capped_cohorts_are_marked_partial(monkeypatch):
     with projection_fixture() as conn:
         data = build(conn, AT)
     assert all(data[key]['partial'] for key in ('sources', 'delivery', 'earnings'))
+
+
+def test_report_holds_are_attributed_once_and_observed_at_the_correct_stage(monkeypatch):
+    from news_public_facts import MISSING, OMITTED, UNGROUNDED
+
+    monkeypatch.delenv('NEWS_EVENTS_RUNTIME', raising=False)
+    with projection_fixture() as conn:
+        conn.execute('PRAGMA query_only=OFF')
+        for item, error, facts in ((10, MISSING, None),
+                                   (11, MISSING, '{"source_excerpt":"The assessment contains multiple chapters."}'),
+                                   (12, OMITTED, None), (13, UNGROUNDED, None),
+                                   (14, "private arbitrary reason", None)):
+            conn.execute("INSERT INTO scanner_news VALUES (?,'analysis_error',NULL,'agency',?,?)",
+                         (item, 'Agency publishes annual report on bank risks', facts))
+            conn.execute('INSERT INTO scanner_news_jobs VALUES (?,?)', (item, error))
+            conn.executemany('INSERT INTO scanner_news_sources VALUES (?,?,?)',
+                             [(source, item, '2026-11-23T16:00:00Z') for source in ('first_relay', 'second_relay')])
+        conn.execute('PRAGMA query_only=ON')
+        data = build(conn, AT)
+    assert data['report_holds'] == dict(partial=False, rows=[dict(provider='agency', reasons={
+        'report_source_empty': 1, 'report_finding_unrecognized': 1, OMITTED: 1, UNGROUNDED: 1,
+    })])
+    assert 'assessment contains' not in str(data)
+    assert 'private arbitrary reason' not in str(data)

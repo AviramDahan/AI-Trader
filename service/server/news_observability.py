@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 
 from news_events.control import state
+from news_public_facts import MISSING, OMITTED, UNGROUNDED, hold_reason
 
 NEWS_LIMIT = 10000
 WATCH_LIMIT = 64
@@ -19,7 +20,7 @@ REASONS = frozenset({
     'identity_unverified', 'insufficient_information', 'quality_failed',
     'duplicate', 'stale_content', 'news_pipeline_fenced',
     'company_report_requires_structured_filing', 'disabled_by_configuration',
-    'missing_credentials', 'news_cutover_fence', 'canonical_safety_rollback',
+    'missing_credentials', 'news_cutover_fence', 'canonical_safety_rollback', MISSING, OMITTED, UNGROUNDED,
 })
 LEGACY_STAGES = {
     'pending_analysis': 'pending', 'analyzed': 'analyzed', 'analysis_error': 'error',
@@ -56,18 +57,28 @@ def _sources(conn, mode, start, end, acknowledged):
         stages = CANONICAL_STAGES
     else:
         rows = conn.execute("""SELECT s.provider, s.news_id item, n.analysis_status stage,
-            n.analysis_error reason, 1 active
+            n.analysis_error reason, 1 active, n.provider primary_provider,
+            j.last_error job_error,
+            CASE WHEN j.last_error=? THEN n.title ELSE NULL END title,
+            CASE WHEN j.last_error=? THEN n.source_facts_json ELSE NULL END source_facts_json
             FROM scanner_news_sources s JOIN scanner_news n ON n.id=s.news_id
+            LEFT JOIN scanner_news_jobs j ON j.news_id=n.id
             WHERE s.collected_at>=? AND s.collected_at<? LIMIT ?""",
-                            (start, end, NEWS_LIMIT + 1)).fetchall()
+                            (MISSING, MISSING, start, end, NEWS_LIMIT + 1)).fetchall()
         stages = LEGACY_STAGES
     receipts = Counter()
     items = defaultdict(dict)
+    report_holds = defaultdict(Counter)
+    seen_reports = set()
     for row in rows[:NEWS_LIMIT]:
         provider = _safe_provider(row['provider'])
         receipts[provider] += 1
         if row['active']:
             items[provider][row['item']] = row
+        if mode != 'canonical' and row['item'] not in seen_reports:
+            seen_reports.add(row['item'])
+            if reason := hold_reason(dict(row), row['job_error']):
+                report_holds[_safe_provider(row['primary_provider'])][reason] += 1
     checks = {}
     if mode == 'phase1':
         last_checks = conn.execute("""SELECT provider,last_attempt_at,last_received_count,
@@ -97,8 +108,13 @@ def _sources(conn, mode, start, end, acknowledged):
         result.append(dict(provider=provider, receipts=count, items=len(items[provider]),
                            linked_acknowledged=sum(item in acknowledged for item in items[provider]),
                            stages=dict(counts), reasons=dict(reasons), latest_check=checks.get(provider)))
-    return dict(rows=result[:48], partial=len(rows) > NEWS_LIMIT or len(result) > 48 or
-                (mode == 'phase1' and len(last_checks) > 48))
+    sources = dict(rows=result[:48], partial=len(rows) > NEWS_LIMIT or len(result) > 48 or
+                   (mode == 'phase1' and len(last_checks) > 48))
+    reports = None if mode == 'canonical' else dict(
+        rows=[dict(provider=provider, reasons=dict(counts)) for provider, counts in sorted(report_holds.items())[:48]],
+        partial=len(rows) > NEWS_LIMIT or len(report_holds) > 48,
+    )
+    return sources, reports
 
 
 def _delivery(conn, mode, start, end):
@@ -194,8 +210,8 @@ def build(conn, now):
     start = _stamp(now - timedelta(hours=6))
     report_start = _stamp(now - timedelta(days=30))
     delivery, acknowledged = _delivery(conn, mode, start, end)
-    sources = _sources(conn, mode, start, end, acknowledged)
+    sources, report_holds = _sources(conn, mode, start, end, acknowledged)
     sources['partial'] |= delivery['partial']
     return dict(observed_at=now.isoformat(), status='observed', mode=mode,
-                news_hours=6, report_days=30, sources=sources,
+                news_hours=6, report_days=30, sources=sources, report_holds=report_holds,
                 delivery=delivery, earnings=_earnings(conn, report_start, end))

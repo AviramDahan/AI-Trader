@@ -102,3 +102,22 @@ def test_retained_excerpt_cannot_cross_document_time_or_conflicting_versions():
     assert not exact_document_excerpt(row, [{**peer, 'published_at': '2026-12-01T09:00:00Z'}])
     assert not exact_document_excerpt(row, [peer, {**peer, 'raw_metadata_json': json.dumps({
         'title': row['title'], 'source_excerpt': 'The agency opened a second site.'})}])
+
+
+def test_retained_findings_bind_original_spans_to_numbers_period_and_uncertainty():
+    from news_public_facts import finding_evidence
+
+    title = 'Euro area bank interest rate statistics: October 2026'
+    original = 'In the U.S. the sample differed. Household interest rates increased by 7 basis points to 3.45%.'
+    assert finding_evidence(title, original) == [{
+        'excerpt': 'Household interest rates increased by 7 basis points to 3.45%.',
+        'periods': ['October 2026'],
+        'values': [['3.45', 'percent'], ['7', 'bps']],
+        'assessment': None,
+    }]
+    title = 'Agency releases annual report on fuel markets'
+    phrase = 'The report finds that there is insufficient evidence of coordinated pricing in the U.S. ethanol market.'
+    assert finding_evidence(title, phrase)[0] == {
+        'excerpt': phrase, 'periods': [], 'values': [], 'assessment': 'insufficient_evidence',
+    }
+    assert not finding_evidence(title, title)

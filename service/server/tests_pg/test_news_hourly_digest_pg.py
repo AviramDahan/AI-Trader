@@ -88,3 +88,45 @@ def test_hourly_outbox_claim_and_lease_recovery_on_postgres(pg, monkeypatch):
         after, = conn.execute('SELECT status,last_error FROM scanner_telegram_outbox WHERE event_type=?',(EVENT,)).fetchall()
         assert after['status']=='failed'
         assert after['last_error']=='news_digest_delivery_unknown_manual_review'
+
+
+def test_confirmed_hourly_digest_receipts_are_reused_on_postgres(pg, monkeypatch):
+    import json
+
+    from news_hourly_digest import deliver, queue_or_send
+
+    for key, value in {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+                       'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+                       'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+                       'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'true',
+                       'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '321'}.items():
+        monkeypatch.setenv(key, value)
+    at = datetime.now(timezone.utc).replace(hour=12, minute=15, second=0, microsecond=0)
+    title = 'Synthetic cuts its guidance after a supplier delay'
+    translated = 'סינתטיק הורידה את התחזית בעקבות עיכוב אצל ספק'
+    def queue(source, when, suffix):
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
+                provider,content_hash,analysis_status)
+                VALUES(?,'market',?,'Synthetic',?,?,?,?,'version-one','public_translated')""",
+                (suffix, title, f'https://example.test/{suffix}', _z(at), _z(when), source))
+            row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?',(cur.lastrowid,)).fetchone())
+            assert queue_or_send(cur, row, f"market-news:{row['id']}:version-one", 'market_news',
+                                 translated, when, title=translated)
+            return row['id']
+
+    original = queue('yahoo_priority', at, 'first')
+    close = closed_hour(at)
+    monkeypatch.setattr('scanner_engine.now_z', lambda: _z(close))
+    page, = _claim_telegram_outbox()
+    def send(text, _cfg, destination, **kwargs):
+        assert translated in text and destination == 'market_news' and kwargs['require_receipt']
+        return 'sent'
+    assert deliver(page, {'telegram_enabled': True}, close, send) == 'sent'
+    queue('scanner_yahoo', close, 'second')
+    with get_db_connection() as conn:
+        first = conn.execute("SELECT message FROM scanner_telegram_outbox WHERE status='sent'").fetchone()
+        assert [part['news_id'] for part in json.loads(first['message'])['published_articles']] == [original]
+        pending = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE status=?", (PENDING,)).fetchone()
+        assert delivery_message(conn, pending, closed_hour(close)) is None

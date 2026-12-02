@@ -4,6 +4,7 @@ import json
 import os
 import re
 from datetime import timedelta, timezone
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 
@@ -103,7 +104,8 @@ def render(group, close, articles):
     lines = [header]
     for article in articles:
         symbols = ', '.join(article['tickers'])
-        lines.append('• ' + (symbols + ' · ' if symbols else '') + article['title'])
+        updates = ''.join('\n  עדכון · ' + update for update in article.get('updates', ()))
+        lines.append('• ' + (symbols + ' · ' if symbols else '') + article['title'] + updates)
     return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
 
@@ -320,7 +322,94 @@ def _published_elsewhere(conn, now):
         and (n['content_hash'] or 'v1') in versions[n['id']]}
 
 
-def delivery_message(conn, row, now):
+class _Story(NamedTuple):
+    headline: str
+    day: str
+    document: str
+    passages: frozenset[str]
+
+
+def _story(row):
+    from news_events.model import strong_reference
+
+    headline, day, excerpt = _source_signature(row)
+    headline = headline.rstrip('.!?')
+    url = row['url']
+    # Preserve embedded abbreviations, decimal points, and negations.
+    passages = frozenset(part.strip().rstrip('.!?') for part in re.split(r'(?<!\b[a-z])[.!?]+(?=\s|$)', excerpt)
+                         if part.strip() and part.strip().rstrip('.!?') != headline)
+    return _Story(headline, day, url if strong_reference(url) else '', passages)
+
+
+def _same_story(left, right):
+    from news_events.factual_evidence import FACT
+
+    if left.day != right.day:
+        return False
+    return (
+        bool(left.document and left.document == right.document)
+        or (left.headline == right.headline and len(left.headline.split()) >= 6
+            and (FACT.search(left.headline) or bool(left.passages & right.passages)))
+        or ((left.headline in right.passages or right.headline in left.passages)
+            and any(len(passage.split()) >= 12 and FACT.search(passage)
+                    for passage in left.passages & right.passages))
+    )
+
+
+def _sent_digest_articles(conn, row, payload, now):
+    # Legacy pages have no record of which eligible items survived rendering.
+    receipts = conn.execute('''SELECT message FROM scanner_telegram_outbox
+        WHERE status='sent' AND event_type=? AND id<>? AND sent_at<=?
+        AND next_attempt_at>=? ORDER BY next_attempt_at DESC,id DESC LIMIT 48''',
+        (EVENT, row['id'], _stamp(now), _stamp(now-timedelta(hours=36))))
+    sent = []
+    for receipt in receipts:
+        try:
+            page = json.loads(receipt['message'])
+            if any(page.get(k) != payload[k] for k in ('group', 'epoch', 'destination', 'binding')):
+                continue
+            if isinstance(page.get('published_articles'), list):
+                sent.extend(page['published_articles'])
+        except (ValueError, TypeError, AttributeError):
+            continue
+    sent = [item for item in sent[:512] if isinstance(item, dict)
+            and type(item.get('news_id')) is int and isinstance(item.get('title'), str)
+            and isinstance(item.get('tickers'), list)]
+    if not sent:
+        return []
+    ids = list(dict.fromkeys(article['news_id'] for article in sent))
+    slots = ','.join('?' for _ in ids)
+    sources = {source['id']:dict(source) for source in conn.execute(
+        f'SELECT id,title,source_facts_json,published_at,content_hash,url FROM scanner_news WHERE id IN ({slots})', ids)}
+    return [(_story(sources[article['news_id']]), article) for article in sent
+            if article['news_id'] in sources and
+            (sources[article['news_id']]['content_hash'] or 'v1') == article.get('version')]
+
+
+def _fold_story(story, article, prior, detail):
+    from news_copy import complementary_text
+
+    article_tickers = set(article['tickers'])
+    peers = [(other, shown) for other, shown in prior if _same_story(story, other)
+             and article_tickers <= set(shown['tickers'])]
+    if not peers:
+        return None, article['title']
+    known_passages = set().union(*(other.passages for other, _ in peers))
+    known_headlines = {other.headline for other, _ in peers}
+    headline_shown = story.headline in known_headlines
+    if headline_shown and story.passages <= known_passages | known_headlines:
+        return peers[0][1], ''
+    # A different headline may itself carry a correction. Keep it visible
+    # when the event match came from its document or a quoted source passage.
+    peer = next((shown for other, shown in peers if other.headline == story.headline), peers[0][1])
+    shown_text = [shown.get('published_copy', shown['title']) for _, shown in peers]
+    detail = complementary_text(article['title'], detail, *shown_text)
+    if not headline_shown:
+        return peer, article['title'] + (' — ' + ' '.join(detail.split()) if detail else '')
+    return (peer, ' '.join(detail.split())) if detail else (None, article['title'])
+
+
+def _delivery_content(conn, row, now):
     """Revalidate evidence, destination and active watch membership at send."""
     from news_events.control import state
     from news_pipeline import _parse_time
@@ -347,13 +436,16 @@ def delivery_message(conn, row, now):
     retained = {n['id']:dict(n) for n in conn.execute(f'SELECT * FROM scanner_news WHERE id IN ({slots})',retained_ids)}
     published = _published_elsewhere(conn, now) if any(_required(n) for n in retained.values()) else set()
     published_headlines = {(headline, day) for headline, day, _ in published}
-    yahoo_seen = set()
     watched = {}
     if destination=='watchlist_news':
         for n in conn.execute('SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1'):
             watched[n['ticker']]=n['company']
     close = _parse_time(payload['close'])
     current = []
+    included = []
+    parents = {}
+    hourly = payload['group'] == 'hourly'
+    prior = _sent_digest_articles(conn, row, payload, now) if hourly else []
     for index, article in enumerate(articles):
         n = retained.get(article['news_id'])
         if (not n or (n.get('content_hash') or 'v1')!=article['version']
@@ -378,7 +470,7 @@ def delivery_message(conn, row, now):
         if _required(n):
             signature = _source_signature(n)
             headline, day, excerpt = signature
-            if signature in yahoo_seen or signature in published or (not excerpt and (headline, day) in published_headlines):
+            if signature in published or (not excerpt and (headline, day) in published_headlines):
                 continue
             if (headline, day) in published_headlines:
                 from news_copy import complementary_text
@@ -390,13 +482,55 @@ def delivery_message(conn, row, now):
                 article = {**article, 'title': article['title'] + ' — ' + ' '.join(detail.split())}
                 if not fits(render(payload['group'], close, current+[article]+articles[index+1:])):
                     continue
-            yahoo_seen.add(signature)
-        if not require_facts() or not message_reason(n, article['title']):
+        guard_enabled = require_facts()
+        if guard_enabled and message_reason(n, article['title']):
+            continue
+        if not hourly:
             current.append(article)
+            continue
+        from news_presentation import hide_relay_branding
+
+        story = _story(n)
+        detail = hide_relay_branding(n.get('summary_he') or '')
+        parent, addition = _fold_story(story, article, prior, detail)
+        if not addition:
+            continue
+        published_copy = article['title']
+        anchor = parents.get(parent['news_id']) if parent is not None else None
+        if parent is not None and guard_enabled:
+            final_copy = anchor['title'] + '\n' + addition if anchor is not None else addition
+            if message_reason(n, final_copy):
+                parent = anchor = None
+        if anchor is not None:
+            updates = anchor.setdefault('updates', [])
+            updates.append(addition)
+            if fits(render(payload['group'], close, current + articles[index+1:])):
+                published_copy = addition
+            else:
+                updates.pop()
+                anchor = None
+        if anchor is None:
+            if parent is not None and parent['news_id'] not in parents:
+                update = {**article, 'title': 'עדכון · ' + addition}
+                if fits(render(payload['group'], close, current + [update] + articles[index+1:])):
+                    article = update
+                    published_copy = addition
+            current.append(article)
+            anchor = article
+        parents[article['news_id']] = anchor
+        receipt = {key: article[key] for key in ('news_id', 'version', 'title', 'tickers')}
+        receipt['published_copy'] = published_copy
+        prior.append((story, receipt))
+        included.append(receipt)
     if not current:
         return None
     text = render(payload['group'],close,current)
-    return (destination,text) if fits(text) else None
+    return (destination, text, included) if fits(text) else None
+
+
+def delivery_message(conn, row, now):
+    content = _delivery_content(conn, row, now)
+    return content[:2] if content else None
 
 
 def deliver(row, cfg, now, send):
@@ -405,15 +539,18 @@ def deliver(row, cfg, now, send):
 
     with get_db_connection() as conn:
         try:
-            content = delivery_message(conn,row,now) if cfg.get('telegram_enabled') else None
+            content = _delivery_content(conn,row,now) if cfg.get('telegram_enabled') else None
         except (ValueError,TypeError,KeyError,AttributeError):
             content = None
     status, error, next_due = 'cancelled', 'news_digest_no_current_articles_or_route', row['next_attempt_at']
+    payload = row['message']
     if content:
-        destination, text = content
+        destination, text, included = content
         result = send(text,cfg,destination,analyst_update=False,company_report=False,require_receipt=True)
         if result == 'sent':
             status, error = 'sent', None
+            if included:
+                payload = json.dumps({**json.loads(payload), 'published_articles': included}, ensure_ascii=False)
         else:
             status, error = 'failed', 'news_digest_delivery_failed_or_unverified'
             try:
@@ -428,8 +565,8 @@ def deliver(row, cfg, now, send):
                 pass
     with get_db_connection() as conn:
         conn.execute("""UPDATE scanner_telegram_outbox
-            SET status=?,attempts=attempts+?,next_attempt_at=?,sent_at=?,last_error=?
+            SET status=?,attempts=attempts+?,next_attempt_at=?,sent_at=?,last_error=?,message=?
             WHERE id=? AND status=? AND next_attempt_at=?""",
-            (status,int(bool(content)),next_due,_stamp(now) if status=='sent' else None,error,
+            (status,int(bool(content)),next_due,_stamp(now) if status=='sent' else None,error,payload,
              row['id'],SENDING,row['next_attempt_at']))
     return status
