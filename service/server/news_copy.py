@@ -12,6 +12,8 @@ _TYPOGRAPHY = str.maketrans({
 _SENTENCE_END = re.compile(r'[.!?]+(?=\s|$)')
 _HEBREW_WORD = re.compile(r'[א-ת]{3,}')
 _TIME_WORDS = {'יום', 'לילה', 'שבוע', 'חודש', 'רבעון', 'שנה', 'פעם'}
+_RELAY_TAIL = re.compile(r'\s*(?:\(@[A-Za-z0-9_]+\)|https?://\S+)\s*$', re.I)
+_SOURCE_LABEL = re.compile(r'^\s*(?:source|read more)\s*:\s*$', re.I)
 
 
 def _headline_words(text):
@@ -64,3 +66,13 @@ def complementary_text(title, text, *other_shown):
             lines.append(line)
             references.append(line)
     return '\n'.join(lines).strip()
+
+
+def has_source_detail(title, excerpt):
+    """An exact headline echo, source label or relay link adds no fact."""
+    text = excerpt.strip()
+    while match := _RELAY_TAIL.search(text):
+        text = text[:match.start()].rstrip()
+    if text and _SOURCE_LABEL.fullmatch(text.splitlines()[-1]):
+        text = '\n'.join(text.splitlines()[:-1])
+    return bool(complementary_text(title, text))

@@ -18,6 +18,51 @@ _RESEARCH_AD = re.compile(
     r'featur(?:es|ing) profiles|market size|trends and forecast)\b', re.I)
 _RESEARCH_CATALOG = re.compile(
     r'^(?:global|worldwide)\s.{1,140}\bmarket\b.{0,50}\breport\s*[-–—]?\s*20\d{2}\s+edition\b', re.I)
+_RELAY_BRANDING = re.compile(r'(?:\s+\$[A-Z][A-Z0-9.-]{0,14})*\s*\|FJ\s*$', re.I)
+_MARKET_SCORE = re.compile(
+    r'^(?:(?:CNN|CBOE)\s+)?fear\s*(?:&|and)\s*greed\s+index\s*:\s*'
+    r'\d{1,3}(?:\.\d+)?\s*/\s*100(?:\s*[-–—]\s*(?:extreme )?(?:fear|greed|neutral))?[.!]?$', re.I)
+_EVENT_LOGISTICS = re.compile(
+    r'^[^.,:;!?]{1,155}\b(?:interview|keynote|presentation|speech|hearing|conference)\b'
+    r'(?: on [^.,:;]{3,45})?\s+(?:begins?|ends?|resumes?|wraps? up)[.!]?$'
+    r'|^[^.,:;!?]{1,105}\b(?:ends?|ended)\s+(?:his |her |the )?(?:presentation|keynote|speech),\s+'
+    r'(?:leaves?|left)\s+(?:the )?stage(?: at [^.,:;]{3,80})?[.!]?$'
+    r'|^[^.,:;!?]{1,115}\b(?:has arrived|arrives?|arrived)\s+(?:at|on|to)\s+'
+    r'(?:(?:the )?(?:conference|summit|investor day)|capitol hill)[.!]?$', re.I)
+_WATCH_LIST = re.compile(r'^stocks\s+to\s+watch(?:\s+recap)?\s*:\s*(?P<body>[^:;!?]{3,190})[.!]?$', re.I)
+_LIST_NAME = re.compile(r'(?:\$?[A-Z][A-Z0-9.-]{0,9}|[A-Z][\w&-]*(?:[ \t]+(?:[A-Z][\w&-]*|&)){0,4})')
+_LIST_ACTION = re.compile(
+    r'\b(?:as|after|because|amid|with|on news|wins?|loses?|cuts?|raises?|'
+    r'announces?|reports?|sues?|files?|approval|acquisition|agreement|results|guidance|bankruptcy|'
+    r'recalls?|investigation|lawsuit|halts?|default)\b|\d\s*(?:%|bps\b)', re.I)
+_REPORTED_CHANGE = re.compile(
+    r'\b(?:approved|rejected|announced|reported|confirmed|disclosed|opened|'
+    r'issued)\b.{0,90}\b(?:results|approval|rate|contract|investigation|transaction|guidance)\b'
+    r'|\b(?:raised|cut|increased|reduced)\s+(?:its |the )?(?:guidance|rates?|dividend)\b', re.I)
+_INVESTMENT_HYPOTHETICAL = re.compile(
+    r"^(?:if you invest(?:ed)?|here['’]s how many shares of|how much would you need to invest in)\b"
+    r".{2,200}\b(?:need|would|could|to generate|to receive|to earn)\b.{0,80}"
+    r"(?:dividends?|be worth|a month|a year|by 20\d{2})\s*[.!?]?$", re.I)
+_PROMOTIONAL_CATALOG = re.compile(
+    r'^.{2,100}\b(?:global|worldwide)\s+strategic\s+business\s+report\s+20\d{2}\s*:\s*'
+    r'(?:secure share|capitalize on|capture the|market outlook)\b', re.I)
+
+
+def _routine_format(title):
+    title = _RELAY_BRANDING.sub('', title).strip()
+    if _MARKET_SCORE.fullmatch(title):
+        return 'public_news_market_score_snapshot'
+    if _EVENT_LOGISTICS.fullmatch(title) and not _REPORTED_CHANGE.search(title):
+        return 'public_news_event_logistics'
+    if (match := _WATCH_LIST.fullmatch(title)) and not _LIST_ACTION.search(match['body']):
+        names = match['body'].rstrip('.').split(',')
+        if len(names) >= 2 and all(_LIST_NAME.fullmatch(name.strip()) for name in names):
+            return 'public_news_symbol_roundup'
+    if _INVESTMENT_HYPOTHETICAL.fullmatch(title):
+        return 'public_news_investment_hypothetical'
+    if _PROMOTIONAL_CATALOG.search(title):
+        return 'public_news_promotional_catalog'
+    return None
 
 
 def ownership_filing_stub(row):
@@ -40,7 +85,14 @@ def public_noise_reason(row):
     elif _RESEARCH_AD.search(title) or _RESEARCH_CATALOG.search(title):
         reason = 'public_news_research_catalog'
     else:
-        return None
+        from news_copy import has_source_detail
+        from news_quality import source_facts
+
+        reason = _routine_format(title)
+        if not reason:
+            return None
+        excerpt = row.get('source_excerpt') or source_facts(row)['source_excerpt']
+        return reason if not has_source_detail(title, excerpt) else None
 
     from news_quality import source_facts
     from news_report_routing import has_financial_values, has_reported_results

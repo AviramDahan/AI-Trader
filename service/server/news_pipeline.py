@@ -1729,7 +1729,11 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
             if not macro_figures:
                 return False
     if release_bulletin is None:
-        event_filter, values = _same_event_filter("seen", row)
+        from news_publication_gate import enabled as publication_gate_enabled
+
+        version_filter = ((row.get('content_hash') or 'v1')
+                          if publication_gate_enabled() and row.get('provider') != 'global_voices' else None)
+        event_filter, values = _same_event_filter("seen", row, publication_version=version_filter)
         cur.execute(f"""SELECT 1 FROM scanner_news_broadcast_alerts a
             JOIN scanner_news seen ON seen.id=a.news_id
             WHERE a.channel='market' AND ({event_filter}) LIMIT 1""", tuple(values))
@@ -1838,7 +1842,8 @@ def _company_for_ticker(cur, ticker: str) -> str:
     return ticker
 
 
-def _same_event_filter(alias: str, row: dict[str, Any], *, issuer_source_version=None) -> tuple[str, list[Any]]:
+def _same_event_filter(alias: str, row: dict[str, Any], *, issuer_source_version=None,
+                       publication_version=None) -> tuple[str, list[Any]]:
     """Match the same published event even when legacy ingestion made two rows."""
     clauses = [f"{alias}.id=?"]
     values: list[Any] = [row["id"]]
@@ -1854,11 +1859,11 @@ def _same_event_filter(alias: str, row: dict[str, Any], *, issuer_source_version
         clauses.append(f"({alias}.content_hash=? AND SUBSTR({alias}.published_at,1,10)=?)")
         values.extend((issuer_source_version, row["published_at"][:10]))
     expression = " OR ".join(clauses)
-    if row.get('_news_version'):
+    if version := row.get('_news_version') or publication_version:
         # The alert ledger, not the mutable source row, identifies the version
         # actually queued for this recipient/topic. A correction is not replay.
         expression = f"({expression}) AND a.event_version=?"
-        values.append(row['_news_version'])
+        values.append(version)
     return expression, values
 
 
@@ -2199,7 +2204,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     from news_hourly_digest import queue_or_send
     from news_quality import PUBLIC_EDITORIAL_VERSION, unvetoed_public_flow
     from news_public_facts import enabled as require_public_facts, message_reason
+    from news_publication_gate import covers_general_stock, enabled as publication_gate_enabled
     news_editorial = unvetoed_public_flow()
+    publication_gate = publication_gate_enabled()
     for row in rows:
         current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
             FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
@@ -2412,9 +2419,9 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
                         continue
                     issuer_slots = ",".join("?" for _ in issuer_tickers)
                     version = row.get("content_hash") or "v1"
-                    watch_filter, watch_values = (event_filter, event_values)
-                    if len(issuer_tickers) > 1:
-                        watch_filter, watch_values = _same_event_filter("seen", row, issuer_source_version=source_version)
+                    watch_filter, watch_values = _same_event_filter(
+                        "seen", row, issuer_source_version=source_version if len(issuer_tickers) > 1 else None,
+                        publication_version=version if publication_gate and unvetoed else None)
                     cur.execute(f"""SELECT 1 FROM scanner_news_watchlist_alerts a
                         JOIN scanner_news seen ON seen.id=a.news_id
                         WHERE a.ticker IN ({issuer_slots}) AND ({watch_filter}) LIMIT 1""",
@@ -2453,13 +2460,16 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             uncovered = sorted(strict_verified - position_tickers - covered)
             if broad_quality and uncovered and not row.get('_personal_route_only') and not watchlist_owns_notice:
                 allowed: list[str] = []
+                stock_filter, stock_values = _same_event_filter(
+                    "seen", row, publication_version=version if (
+                        publication_gate and unvetoed and covers_general_stock(row)) else None)
                 for ticker in uncovered:
                     if strict_public_quality() and not _notification_subject(row, ticker, _company_for_ticker(cur, ticker)):
                         continue
                     cur.execute(f"""SELECT 1 FROM scanner_news_broadcast_alerts a
                         JOIN scanner_news seen ON seen.id=a.news_id
-                        WHERE a.channel='stock' AND a.ticker=? AND ({event_filter}) LIMIT 1""",
-                                (ticker, *event_values))
+                        WHERE a.channel='stock' AND a.ticker=? AND ({stock_filter}) LIMIT 1""",
+                                (ticker, *stock_values))
                     if not cur.fetchone():
                         allowed.append(ticker)
                 if allowed:

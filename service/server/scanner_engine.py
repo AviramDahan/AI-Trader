@@ -1909,6 +1909,18 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
 
         if divert_claimed_yahoo(row, datetime.now(UTC)):
             continue
+        if (not canonical and row['event_type'] in {'market_news','watchlist_news','stock_news'}
+                and not (report_hint or analyst_hint or stock_direction)):
+            from news_publication_gate import enabled as gate_enabled
+            if gate_enabled():
+                from news_hourly_digest import duplicate_direct_notice
+                with get_db_connection() as publication_conn:
+                    if duplicate_direct_notice(publication_conn,row,datetime.now(UTC)):
+                        publication_conn.execute("""UPDATE scanner_telegram_outbox
+                            SET status='cancelled',last_error='publication_gate_already_sent'
+                            WHERE id=? AND status='sending' AND next_attempt_at=?""",
+                            (row['id'],row.get('_claimed_until',row['next_attempt_at'])))
+                        continue
         if album_dispatch:
             from trump_telegram_album_delivery import dispatch as dispatch_trump_album
             result = dispatch_trump_album(row,cfg)
