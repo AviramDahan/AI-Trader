@@ -18,7 +18,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v9'
+VERSION = 'source-publication-v10'
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
@@ -137,6 +137,14 @@ _LOCAL_CRIMINAL_NOTICE = re.compile(
 _MARKET_CONNECTION = re.compile(
     r'\b(?:issuer|market manipulation|bank|securit(?:y|ies) fraud|company|corporation|'
     r'supply chain|trade route|sanctions?|insider|export controls?)\b', re.I)
+_SECURITY_OCCURRENCE = re.compile(
+    r'\b(?:suffers?|suffered|hit by|has been hit by|confirms?|confirmed|reports?|reported)\s+'
+    r'(?:(?:an?|the|major)\s+){0,2}(?:cyber[ -]?attack|data breach|security breach)\b', re.I)
+_SECURITY_INQUIRY = re.compile(
+    r'\b(?:is|are|was|were)\s+(?:still\s+)?investigating\s+'
+    r'(?:(?:an?|the|possible|suspected|potential|reported)\s+){0,3}'
+    r'(?:cyber[ -]?attack|(?:cybersecurity|security|data) breach|security incident)\b', re.I)
+_PRECAUTION = re.compile(r'\b(?:as a precaution|out of (?:an )?abundance of caution)\b', re.I)
 _CONTRACT_SETTLEMENT = re.compile(
     r'^.{0,90}\bfutures?\s+settle(?:s|d)?\s+at\s+\$?\d[\d,.]*'
     r'(?:/[A-Za-z]+)?(?:\s+(?:\$\w+)?)?(?:\|FJ)?[.!]?$', re.I)
@@ -249,6 +257,8 @@ def decide(row, topic, *, watched=()):
                         result_evidence, 'actual_results')
     if reason := source_reason(row):
         return Decision('hold', topic, hold_reason(row, reason))
+    if _SECURITY_OCCURRENCE.search(title) and _SECURITY_INQUIRY.search(excerpt) and _PRECAUTION.search(excerpt):
+        return Decision('review', topic, 'security_incident_scope_or_confirmation_unclear')
     if not excerpt and _PAST_REPORT_NOTICE.fullmatch(title):
         return Decision('hold', topic, 'report_source_empty')
 

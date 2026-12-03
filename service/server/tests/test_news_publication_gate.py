@@ -38,6 +38,17 @@ def test_exact_report_conclusion_becomes_digest_and_actual_figures_keep_reports_
     assert (earnings.disposition, earnings.topic) == ('specialist', 'company_report')
 
 
+def test_security_investigation_cannot_establish_a_broader_confirmed_incident():
+    title = 'National agency suffers cyberattack'
+    excerpt = ('The payments division is investigating a cybersecurity breach and took some systems offline '
+               'as a precaution.')
+    rejected = decide(item(title, excerpt), 'market_news')
+    assert (rejected.disposition, rejected.reason) == ('review', 'security_incident_scope_or_confirmation_unclear')
+    confirmed = decide(item('Synthetic confirms a data breach',
+                            'The company confirmed that an attacker accessed customer records.'), 'stock_news')
+    assert confirmed.disposition == 'direct'
+
+
 @pytest.mark.parametrize('title', [
     'EIA GASOLINE INVENTORIES ACTUAL 1.138M (FORECAST 2M, PREVIOUS 1.733M) $MACRO|FJ',
     'EIA CRUDE CUSHING INVENTORIES ACTUAL -0.590M (FORECAST -, PREVIOUS -0.534M) $MACRO|FJ',
