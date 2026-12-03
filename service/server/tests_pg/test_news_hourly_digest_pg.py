@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from database import get_db_connection
 from news_hourly_digest import EVENT, PENDING, SENDING, YAHOO_ONLY_FLAG, closed_hour, delivery_message, divert_claimed_yahoo
 from news_pipeline import _z, analyze_news_jobs, ingest_items
@@ -90,15 +92,17 @@ def test_hourly_outbox_claim_and_lease_recovery_on_postgres(pg, monkeypatch):
         assert after['last_error']=='news_digest_delivery_unknown_manual_review'
 
 
-def test_confirmed_hourly_digest_receipts_are_reused_on_postgres(pg, monkeypatch):
+@pytest.mark.parametrize('gate_on', ('false', 'true'))
+def test_confirmed_hourly_digest_receipts_are_reused_on_postgres(pg, monkeypatch, gate_on):
     import json
 
     from news_hourly_digest import deliver, queue_or_send
+    from news_publication_gate import FLAG
 
     for key, value in {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
                        'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
                        'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
-                       'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'true',
+                       'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'true', FLAG: gate_on,
                        'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '321'}.items():
         monkeypatch.setenv(key, value)
     at = datetime.now(timezone.utc).replace(hour=12, minute=15, second=0, microsecond=0)

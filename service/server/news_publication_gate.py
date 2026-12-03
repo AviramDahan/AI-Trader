@@ -1,4 +1,5 @@
 """Evaluate a public news item against one source-based editorial policy."""
+import os
 import re
 from typing import NamedTuple
 
@@ -18,6 +19,7 @@ from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
 VERSION = 'source-publication-v9'
+FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -150,6 +152,42 @@ class Decision(NamedTuple):
     reason: str
     evidence: str = ''
     event_status: str = ''
+
+
+def enabled():
+    from news_quality import unvetoed_public_flow
+
+    return os.getenv(FLAG, 'false').strip().lower() == 'true' and unvetoed_public_flow()
+
+
+def covers_general_stock(row):
+    from news_direction_routing import enabled as directional
+    from telegram_topics import thread_id_for_event
+
+    market = thread_id_for_event('market_news')
+    return bool(market and market == thread_id_for_event('stock_news')
+                and not (directional() and row.get('quality_version') in (2, 3)))
+
+
+def publication_decision(conn, row, kind, tickers):
+    """Evaluate the existing general/watchlist destination in Phase 1."""
+    if kind not in {'market_news', 'stock_news', 'watchlist_news'} or not enabled():
+        return None
+    if row.get('provider') == 'global_voices':
+        return None  # Licensed translations use their existing attribution template.
+    if kind == 'stock_news' and not covers_general_stock(row):
+        return None
+    from news_events.control import state
+
+    if state(conn)['mode'] != 'phase1':
+        return None
+    watched = ()
+    if kind == 'watchlist_news' and tickers:
+        slots = ','.join('?' for _ in tickers)
+        watched = tuple((item['ticker'], item['company']) for item in conn.execute(
+            f'SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1 AND ticker IN ({slots})',
+            tuple(tickers)))
+    return decide(row, kind, watched=watched)
 
 
 def _clauses(title, excerpt):

@@ -19,6 +19,189 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_publication_gate_dispatches_by_evidence_with_mock_telegram(self):
+        from news_hourly_digest import closed_hour, GATE_IDENTITY_PREFIX
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from telegram_topics import thread_id_for_event
+
+        env = {
+            'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+            'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+            'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+            'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': 'true',
+            'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21',
+            'TELEGRAM_PERSONAL_NEWS_THREAD_ID': '41', FLAG: 'true',
+        }
+
+        def submit(index, title, title_he, *, provider='telegram_channels', ticker=None, at=None):
+            current = at or self.clock
+            url = (f'https://finance.yahoo.com/news/gate-{index}.html' if provider == 'yahoo_priority'
+                   else f'https://t.me/financialjuice/{500+index}')
+            article = dict(self.item(provider, url, ticker), title=title, source_excerpt='',
+                           published_at=current.isoformat())
+            news_pipeline.ingest_items([article], current)
+            return news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=row['id'], title_he=title_he, summary_he='', interpretation_he='',
+                     quality_version=PUBLIC_EDITORIAL_VERSION, related=True,
+                     _public_translation_only=ticker is None) for row in rows], at=current)
+
+        def dispatch(at):
+            with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
+                  patch.object(scanner_engine,'datetime',wraps=datetime) as clock,
+                  patch('stock_scanner.settings',return_value={'telegram_enabled':True})):
+                clock.now.return_value = at
+                return scanner_engine.process_telegram_outbox()
+
+        with (patch.dict(os.environ,env),
+              patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(self.clock)),
+              patch('stock_scanner.send_telegram',return_value='sent') as send):
+            scanner_engine.set_news_watchlist('MU','Micron Technology')
+            self.assertEqual(submit(1,'USTR proposes new 15% tariffs on European imports',
+                                    'נציג הסחר האמריקאי מציע מכס של 15% על יבוא מאירופה')['alerts'],1)
+            self.assertEqual(submit(2,'Synthetic Secures $118 Million Credit Facility From Example',
+                                    'סינתטיק השיגה מסגרת אשראי של 118 מיליון דולר')['alerts'],1)
+            self.assertEqual(submit(3,'US MBA MORTGAGE APPLICATIONS ACTUAL -3.6% (FORECAST -, PREVIOUS 6.1%)',
+                                    'בקשות למשכנתאות בארה״ב ירדו ב־3.6%, לעומת עלייה של 6.1% קודם')['alerts'],1)
+            self.assertEqual(submit(4,'Synthetic, Example Under Investigation Over Possible Misuse of Data, Florida AG Says',
+                                    'לפי התובע הכללי בפלורידה נפתחה חקירה בנושא שימוש בנתונים',
+                                    provider='yahoo_priority')['alerts'],1)
+            self.assertEqual(submit(5,'Micron CFO: New export controls have not changed its growth forecast for next fiscal year, '
+                                    'with demand still exceeding supply $MU|FJ',
+                                    'מיקרון שמרה על התחזית והביקוש עדיין גבוה מההיצע',ticker='MU')['alerts'],1)
+            self.assertEqual(submit(6,'Synthetic and Example discuss market trends',
+                                    'סינתטיק ודוגמה דנו במגמות השוק')['alerts'],0)
+            self.assertEqual(submit(7,'Stocks to Watch: Synthetic, Example, Third Corp',
+                                    'רשימת מניות למעקב היום')['alerts'],0)
+            topics = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='news_digest'")
+            self.assertEqual({json.loads(r['message'])['destination'] for r in topics},
+                             {'market_news','watchlist_news'})
+            self.assertTrue(all(json.loads(r['message'])['identity'].startswith(GATE_IDENTITY_PREFIX) for r in topics))
+            self.assertEqual(dispatch(self.clock),{'sent':1,'failed':0},
+                             self.rows('SELECT event_type,status,last_error,next_attempt_at FROM scanner_telegram_outbox'))
+            self.assertEqual(thread_id_for_event(send.call_args.args[2]),21)
+            self.assertIn('מציע מכס',send.call_args.args[0])
+            close = closed_hour(self.clock)
+            self.assertEqual(dispatch(close),{'sent':2,'failed':0})
+            market,watch = send.call_args_list[1:]
+            self.assertEqual([thread_id_for_event(x.args[2]) for x in (market,watch)],[21,41])
+            self.assertIn('חקירה',market.args[0])
+            self.assertIn('\n\n• ',market.args[0])
+            self.assertEqual(market.args[0].count('• '),3)
+            self.assertEqual(watch.args[0].count('• '),1)
+            self.assertIn('MU · מיקרון',watch.args[0])
+            self.assertEqual(dispatch(close),{'sent':0,'failed':0})
+            self.assertEqual(send.call_count,3)
+            self.assertTrue(any((row['last_error'] or '').startswith('publication_gate_review:')
+                                for row in self.rows('SELECT last_error FROM scanner_news_jobs')))
+
+    def test_publication_gate_defaults_off_and_never_falls_back_when_hourly_send_is_unavailable(self):
+        from news_hourly_digest import queue_or_send
+        from news_publication_gate import FLAG
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'false','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'false'}
+        title_he = 'סינתטיק השיגה מסגרת אשראי של 118 מיליון דולר'
+        row = dict(id=1,published_at=news_pipeline._z(self.clock),provider='telegram_channels',
+                   title='Synthetic Secures $118 Million Credit Facility From Example')
+        with patch.dict(os.environ,env), database.get_db_connection() as conn:
+            os.environ.pop(FLAG,None)
+            self.assertTrue(queue_or_send(conn.cursor(),row,'market-news:1:v1','market_news',title_he,self.clock,
+                                          title=title_he))
+            with patch.dict(os.environ,{FLAG:'true'}):
+                self.assertFalse(queue_or_send(conn.cursor(),{**row,'id':2},'market-news:2:v1','market_news',
+                                               title_he,self.clock,title=title_he))
+        self.assertEqual(self.rows('SELECT dedupe_key FROM scanner_telegram_outbox'),[{'dedupe_key':'market-news:1:v1'}])
+
+    def test_publication_gate_retains_new_facts_from_the_same_source_and_stops_pending_on_disable(self):
+        from news_hourly_digest import closed_hour, deliver
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'false',
+               'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',FLAG:'true'}
+        url = 'https://t.me/financialjuice/970'
+        article = dict(self.item('telegram_channels',url),source_excerpt='')
+
+        def submit(amount,at):
+            story = dict(article,title=f'Synthetic Secures ${amount} Million Credit Facility From Example')
+            news_pipeline.ingest_items([story],at)
+            return news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                dict(id=row['id'],title_he=f'סינתטיק השיגה מסגרת אשראי של {amount} מיליון דולר',
+                     summary_he='',interpretation_he='',quality_version=PUBLIC_EDITORIAL_VERSION,
+                     related=True,_public_translation_only=True) for row in rows],at=at)
+
+        def claim(at):
+            with patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)):
+                (claimed,) = scanner_engine._claim_telegram_outbox()
+            return claimed
+
+        with patch.dict(os.environ,env), patch('stock_scanner.send_telegram',return_value='sent') as send:
+            close = closed_hour(self.clock)
+            self.assertEqual(submit(118,self.clock)['alerts'],1)
+            self.assertEqual(deliver(claim(close),{'telegram_enabled':True},close,send),'sent')
+            self.assertIn('118',send.call_args.args[0])
+            self.assertEqual(submit(118,close)['alerts'],0)
+            self.assertEqual(submit(160,close)['alerts'],1)
+            second_close = closed_hour(close)
+            self.assertEqual(deliver(claim(second_close),{'telegram_enabled':True},second_close,send),'sent')
+            self.assertIn('160',send.call_args.args[0])
+            self.assertEqual(submit(190,second_close)['alerts'],1)
+            final_close = closed_hour(second_close)
+            with patch.dict(os.environ,{FLAG:'false'}):
+                self.assertEqual(deliver(claim(final_close),{'telegram_enabled':True},final_close,send),'cancelled')
+            self.assertEqual(send.call_count,2)
+            self.assertEqual(submit(190,final_close)['alerts'],0)
+
+    def test_publication_gate_uses_confirmed_digest_receipt_across_sources_at_dispatch(self):
+        from news_hourly_digest import closed_hour, queue_or_send
+        from news_publication_gate import FLAG
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',FLAG:'true'}
+        title = 'Federal Reserve cuts rates by 25 basis points'
+        hebrew = 'הפדרל ריזרב הוריד את הריבית ב־25 נקודות בסיס'
+
+        def queue(index,provider,excerpt,now):
+            translated = hebrew if not excerpt else hebrew+' החל ממרץ'
+            stamp = news_pipeline._z(now)
+            with (database.get_db_connection() as conn,
+                  patch.object(scanner_engine,'now_z',return_value=stamp)):
+                cur = conn.cursor()
+                cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,
+                    fetched_at,provider,content_hash,source_facts_json,title_he,analysis_status)
+                    VALUES(?,'market',?,'Syndicated',?,?,?,?,'v1',?,?,'public_translated')""",
+                    (f'gate-syndication-{index}',title,f'https://example.test/archive-{index}',stamp,stamp,
+                     provider,json.dumps({'source_excerpt':excerpt}),translated))
+                story = dict(cur.execute('SELECT * FROM scanner_news WHERE id=?',(cur.lastrowid,)).fetchone())
+                self.assertTrue(queue_or_send(cur,story,f"market-news:{story['id']}:v1",'market_news',
+                                              translated,now,title=translated))
+
+        def dispatch(at):
+            with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
+                  patch.object(scanner_engine,'datetime',wraps=datetime) as clock,
+                  patch('stock_scanner.settings',return_value={'telegram_enabled':True})):
+                clock.now.return_value = at
+                return scanner_engine.process_telegram_outbox()
+
+        with patch.dict(os.environ,env), patch('stock_scanner.send_telegram',return_value='sent') as send:
+            queue(1,'yahoo_priority','',self.clock)
+            close = closed_hour(self.clock)
+            self.assertEqual(dispatch(close),{'sent':1,'failed':0})
+            queue(2,'telegram_channels','',close)
+            self.assertEqual(dispatch(close),{'sent':0,'failed':0})
+            self.assertEqual(self.rows("""SELECT last_error FROM scanner_telegram_outbox
+                WHERE status='cancelled'"""),[{'last_error':'publication_gate_already_sent'}],
+                self.rows('SELECT dedupe_key,status,next_attempt_at,last_error FROM scanner_telegram_outbox'))
+            queue(3,'telegram_channels','The new rate takes effect on March 1.',close)
+            self.assertEqual(dispatch(close),{'sent':1,'failed':0})
+            self.assertIn('החל ממרץ',send.call_args.args[0])
+
     def test_qualitative_regulatory_finding_reaches_public_outbox(self):
         from news_public_facts import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION

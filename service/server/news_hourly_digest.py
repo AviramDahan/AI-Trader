@@ -16,6 +16,7 @@ YAHOO_ONLY_FLAG = 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED'
 YAHOO_PROVIDERS = frozenset({'yahoo_priority', 'scanner_yahoo'})
 NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
              'watchlist_news': 'watchlist-news', 'position_news': 'news'}
+GATE_IDENTITY_PREFIX = 'publication-gate:'
 DESTINATIONS = frozenset({'market_news', 'watchlist_news', 'analyst_update', 'company_report'})
 ISRAEL = ZoneInfo('Asia/Jerusalem')
 COMMENTARY_PUBLISHERS = frozenset({
@@ -94,7 +95,7 @@ def closed_hour(at):
     return utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
 
-def render(group, close, articles):
+def render(group, close, articles, *, compact=False):
     if group == 'hourly':
         start = close - timedelta(hours=1)
         window = f'{start.astimezone(ISRAEL):%H:%M}–{close.astimezone(ISRAEL):%H:%M}'
@@ -104,7 +105,8 @@ def render(group, close, articles):
     lines = [header]
     for article in articles:
         symbols = ', '.join(article['tickers'])
-        updates = ''.join('\n  עדכון · ' + update for update in article.get('updates', ()))
+        update_separator = ' · עדכון · ' if compact else '\n  עדכון · '
+        updates = ''.join(update_separator + update for update in article.get('updates', ()))
         lines.append('• ' + (symbols + ' · ' if symbols else '') + article['title'] + updates)
     return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
@@ -150,13 +152,26 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     from news_quality import public_headline_complete
     from news_public_facts import enabled as require_facts, message_reason
     from scanner_engine import enqueue_telegram
+    from news_publication_gate import VERSION, publication_decision
 
     required = _required(row)
+    decision = publication_decision(cur, row, kind, tickers)
+    gated_digest = decision is not None and decision.disposition == 'digest'
+    if decision is not None and decision.disposition in {'hold', 'review'}:
+        if row.get('job_id') is not None:
+            cur.execute('UPDATE scanner_news_jobs SET last_error=? WHERE id=? AND status=\'done\'',
+                        (f'publication_gate_{decision.disposition}:{decision.reason}', row['job_id']))
+        return False
 
     def immediate():
-        return not required and enqueue_telegram(cur, key, kind, message, published_at=row['published_at'])
+        return not (required or gated_digest) and enqueue_telegram(
+            cur, key, kind, message, published_at=row['published_at'])
 
     grouping = style(row) if enabled() else None
+    if gated_digest:
+        grouping = ('hourly', GATE_IDENTITY_PREFIX + VERSION) if enabled() else None
+    elif decision is not None and decision.disposition == 'direct' and not required:
+        grouping = None
     if not grouping or kind not in NEWS_KEYS or (kind == 'position_news' and not required):
         return immediate()
     mode = state(cur)
@@ -183,10 +198,10 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     close = closed_hour(now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     if (not public_headline_complete(row.get('title'),title)
-            or not fits(render(group,close,[{'title':title,'tickers':tickers}]))):
+            or not fits(render(group,close,[{'title':title,'tickers':tickers}],compact=gated_digest))):
         return immediate()
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
-    if required:
+    if required or gated_digest:
         article['original_kind'] = kind
     if claimed_id is None and cur.execute("SELECT 1 FROM scanner_telegram_outbox WHERE dedupe_key=?",(key,)).fetchone():
         return False
@@ -220,7 +235,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
                 return record_member(last['dedupe_key']) if claimed_id is not None else False
             combined = payload['articles']+[article]
             if (last['status']==PENDING and not last['attempts']
-                    and _parse_time(last['next_attempt_at']) > now and fits(render(group,close,combined))):
+                    and _parse_time(last['next_attempt_at']) > now
+                    and fits(render(group,close,combined,compact=gated_digest))):
                 payload['articles'] = combined
                 cur.execute("""UPDATE scanner_telegram_outbox SET message=?
                     WHERE id=? AND status=? AND attempts=0 AND message=?""",
@@ -297,11 +313,11 @@ def _source_signature(row):
             ' '.join(facts['source_excerpt'].split()).casefold())
 
 
-def _published_elsewhere(conn, now):
+def _published_elsewhere(conn, now, destination=None):
     """Recheck recent confirmed direct publications without a fresh AI call."""
     from news_events.control import NEWS_TYPES
 
-    events = sorted(NEWS_TYPES)
+    events = sorted(NEWS_TYPES) if destination is None else (destination,)
     placeholders = ','.join('?' for _ in events)
     receipts = conn.execute(f"""SELECT dedupe_key,event_type FROM scanner_telegram_outbox
         WHERE status='sent' AND next_attempt_at>=? AND sent_at<=?
@@ -409,6 +425,36 @@ def _fold_story(story, article, prior, detail):
     return (peer, ' '.join(detail.split())) if detail else (None, article['title'])
 
 
+def duplicate_direct_notice(conn, notice, now):
+    """Suppress only exact facts already sent to the same public destination."""
+    from news_events.control import state
+    from news_publication_gate import enabled as gate_enabled
+
+    kind = notice['event_type']
+    if kind not in {'market_news', 'watchlist_news', 'stock_news'} or not gate_enabled():
+        return False
+    parts = notice['dedupe_key'].split(':')
+    if len(parts) not in (3, 4) or parts[0] != NEWS_KEYS[kind] or not parts[1].isdigit():
+        return False
+    row = conn.execute('SELECT * FROM scanner_news WHERE id=?', (int(parts[1]),)).fetchone()
+    if not row or row['provider'] == 'global_voices' or (row['content_hash'] or 'v1') != parts[2]:
+        return False
+    source = dict(row)
+    destination = _route(source,kind,source.get('title_he') or '')
+    binding = _destination(destination)
+    if not binding or _destination(kind) != binding:
+        return False
+    signature = _source_signature(source)
+    if signature in _published_elsewhere(conn,now,kind):
+        return True
+    payload = dict(group='hourly',epoch=state(conn)['epoch'],destination=destination,binding=binding)
+    tickers = set(parts[3].split(',')) if len(parts)==4 else set()
+    story = _story(source)
+    return any(other.headline == story.headline and _same_story(story,other)
+               and story.passages <= other.passages | {other.headline} and tickers <= set(shown['tickers'])
+               for other, shown in _sent_digest_articles(conn,notice,payload,now))
+
+
 def _delivery_content(conn, row, now):
     """Revalidate evidence, destination and active watch membership at send."""
     from news_events.control import state
@@ -417,8 +463,10 @@ def _delivery_content(conn, row, now):
     from news_quality import public_headline_complete
     from news_public_noise import public_noise_reason
     from news_public_facts import enabled as require_facts, message_reason
+    from news_publication_gate import VERSION, publication_decision
 
     payload = json.loads(row['message'])
+    gated = payload['identity'].startswith(GATE_IDENTITY_PREFIX)
     mode = state(conn)
     boundary = os.getenv('TELEGRAM_NEWS_NOT_BEFORE','').strip()
     destination = payload['destination']
@@ -426,6 +474,7 @@ def _delivery_content(conn, row, now):
     if (not enabled() or row['event_type']!=EVENT or payload['version']!=1
             or destination not in DESTINATIONS or _destination(destination)!=payload['binding']
             or mode['mode']!='phase1' or mode['epoch']!=payload['epoch']
+            or (gated and (payload['identity'] != GATE_IDENTITY_PREFIX + VERSION or payload['group'] != 'hourly'))
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
         return None
     articles = payload['articles']
@@ -434,7 +483,10 @@ def _delivery_content(conn, row, now):
         return None
     slots = ','.join('?' for _ in retained_ids)
     retained = {n['id']:dict(n) for n in conn.execute(f'SELECT * FROM scanner_news WHERE id IN ({slots})',retained_ids)}
-    published = _published_elsewhere(conn, now) if any(_required(n) for n in retained.values()) else set()
+    if gated:
+        published = _published_elsewhere(conn, now, destination)
+    else:
+        published = _published_elsewhere(conn, now) if any(_required(n) for n in retained.values()) else set()
     published_headlines = {(headline, day) for headline, day, _ in published}
     watched = {}
     if destination=='watchlist_news':
@@ -452,13 +504,17 @@ def _delivery_content(conn, row, now):
                 or n.get('analysis_status') not in {'analyzed','public_translated'}
                 or n.get('analysis_error') or n.get('duplicate_of')
                 or public_noise_reason(n) or not public_headline_complete(n.get('title'),article['title'])
-                or style(n)!=(payload['group'],payload['identity'])
+                or (not gated and style(n)!=(payload['group'],payload['identity']))
                 or (mode['not_before'] and _parse_time(n['published_at'])<_parse_time(mode['not_before']))
                 or (boundary and _parse_time(n['published_at'])<_parse_time(boundary))):
             continue
-        if (article.get('original_kind') is not None
-                and (not _required(n)
-                     or _route(n, article['original_kind'], article['title']) != destination)):
+        origin = article.get('original_kind')
+        if gated:
+            verdict = publication_decision(conn,n,origin,article['tickers'])
+            if (verdict is None or verdict.disposition != 'digest'
+                    or _route(n,origin,article['title']) != destination):
+                continue
+        elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
@@ -467,7 +523,7 @@ def _delivery_content(conn, row, now):
             if not tickers:
                 continue
             article = {**article,'tickers':tickers}
-        if _required(n):
+        if gated or _required(n):
             signature = _source_signature(n)
             headline, day, excerpt = signature
             if signature in published or (not excerpt and (headline, day) in published_headlines):
@@ -480,7 +536,7 @@ def _delivery_content(conn, row, now):
                 if not detail:
                     continue  # The forwarded headline would add no visible new fact.
                 article = {**article, 'title': article['title'] + ' — ' + ' '.join(detail.split())}
-                if not fits(render(payload['group'], close, current+[article]+articles[index+1:])):
+                if not fits(render(payload['group'], close, current+[article]+articles[index+1:],compact=gated)):
                     continue
         guard_enabled = require_facts()
         if guard_enabled and message_reason(n, article['title']):
@@ -504,7 +560,7 @@ def _delivery_content(conn, row, now):
         if anchor is not None:
             updates = anchor.setdefault('updates', [])
             updates.append(addition)
-            if fits(render(payload['group'], close, current + articles[index+1:])):
+            if fits(render(payload['group'], close, current + articles[index+1:],compact=gated)):
                 published_copy = addition
             else:
                 updates.pop()
@@ -512,7 +568,7 @@ def _delivery_content(conn, row, now):
         if anchor is None:
             if parent is not None and parent['news_id'] not in parents:
                 update = {**article, 'title': 'עדכון · ' + addition}
-                if fits(render(payload['group'], close, current + [update] + articles[index+1:])):
+                if fits(render(payload['group'], close, current + [update] + articles[index+1:],compact=gated)):
                     article = update
                     published_copy = addition
             current.append(article)
@@ -524,7 +580,7 @@ def _delivery_content(conn, row, now):
         included.append(receipt)
     if not current:
         return None
-    text = render(payload['group'],close,current)
+    text = render(payload['group'],close,current,compact=gated)
     return (destination, text, included) if fits(text) else None
 
 
