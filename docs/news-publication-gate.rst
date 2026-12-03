@@ -11,8 +11,12 @@ decision carries an excerpt, a reason and the intended audience.
   hourly-only Yahoo rule and separate analyst and earnings topics apply.
 * A confident hold removes known noise, confirmed misassignment or unusable
   source material. The article and the reason remain available to operators.
-* Review means the rules cannot decide from the retained source. It records
-  the reason on the completed news job for review and leaves the outbox empty.
+* Undecided broad news gets an automatic check for an explicit economic
+  result or completed company action in the original headline. A match can
+  enter the hourly digest. If evidence is still insufficient, the completed
+  news job retains the reason and leaves the outbox empty. A source update
+  that changes the article's retained facts can be evaluated through normal
+  ingestion. This check adds no model calls or periodic review queue.
 
 The news-only Phase 1 publisher uses
 ``TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED``, which defaults to false. Enable it

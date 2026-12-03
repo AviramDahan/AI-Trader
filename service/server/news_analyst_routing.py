@@ -11,6 +11,7 @@ from decimal import Decimal
 BROAD_TYPES=frozenset({'market_news','stock_news'})
 CONTROLS=re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 RATING=r'(?:buy|sell|hold|neutral|overweight|underweight|outperform|underperform|equal[ -]weight|market[ -]perform|קנייה|קניה|מכירה|החזק|ניטרלי|תשואת יתר|תשואת חסר)'
+TARGET_PRICE=re.compile(r'\btarget[ -]price\b',re.I)
 
 
 def enabled():
@@ -30,14 +31,18 @@ def is_analyst_update(title, excerpt=''):
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     if not lines:return False
     headline=next((line.split('כותרת:',1)[1] for line in lines if line.startswith('כותרת:')),lines[0])
+    headline=TARGET_PRICE.sub('price target',headline)
     if (re.search(r'\b(?:could|might|may|would|will|should|potential|expects? to)\b|\?|ייתכן|עשוי|צפוי|האם',headline,re.I)
             or re.search(r'\b(?:my|our) (?:trade|trading|target)|\b(?:trading plan|entry target|take profit|buy zone|stop[ -]loss)\b|תוכנית מסחר|יעד הכניסה|הסטופ',headline,re.I)
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
         return False
     # Price-target changes are explicit actions, not a static target or plan.
-    adjusted=re.search(r'\badjust(?:s|ed)?\b.{0,100}\b(?P<label>price[ -]target|PT)\b.{0,90}\bto\s+'
+    adjusted=re.search(r'\b(?P<action>adjust(?:s|ed)?|trim(?:s|med)?)\b.{0,100}\b(?P<label>price[ -]target|PT)\b.{0,90}\bto\s+'
         r'(?P<new_currency>(?:US|C|A)?[$€£])?\s*(?P<new>[0-9][0-9,]*(?:\.[0-9]+)?)\s+from\s+'
         r'(?P<old_currency>(?:US|C|A)?[$€£])?\s*(?P<old>[0-9][0-9,]*(?:\.[0-9]+)?)',headline,re.I)
+    if adjusted and adjusted['action'].lower().startswith('trim'):
+        return (bool(adjusted['new_currency']) and adjusted['new_currency']==adjusted['old_currency']
+                and Decimal(adjusted['new'].replace(',',''))<Decimal(adjusted['old'].replace(',','')))
     if adjusted and (adjusted['label'].lower()!='pt' or (adjusted['new_currency'] and adjusted['old_currency'])):
         # PT is accepted only with explicit monetary to/from values. A static
         # maintained rating may accompany a changed target, but is not a change.

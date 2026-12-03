@@ -14,11 +14,13 @@ from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
 from news_public_importance import source_importance
 from news_public_noise import public_noise_reason
+from news_publication_review import evidence as review_evidence
 from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v11'
+VERSION = 'source-publication-v12'
+COMPATIBLE_DIGEST_VERSIONS = frozenset({'source-publication-v11', VERSION})
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
@@ -97,7 +99,6 @@ _RESULT_PERIOD = re.compile(
     r'\b(?:Q[1-4]|[1-4]Q|(?:first|second|third|fourth)[- ]quarter|'
     r'(?:FY|fiscal year)\s*20\d{2})\b', re.I)
 _RESULT_HEDGE = re.compile(r'\b(?:expected|forecast|estimated|could|might|projected|prior|previous)\b', re.I)
-_TARGET_PRICE = re.compile(r'\btarget price\b', re.I)
 _OPERATIONAL_PROJECT = re.compile(
     r'\b(?:told|informed|notified)\s+(?:its\s+)?(?:suppliers?|customers?|contractors?)\b'
     r'.{0,105}\b(?:project|production|shipment|deliveries)\b.{0,50}'
@@ -254,7 +255,7 @@ def decide(row, topic, *, watched=()):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
-    if is_analyst_update(_TARGET_PRICE.sub('price target', title), excerpt):
+    if is_analyst_update(title, excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
     if result_evidence:
         return Decision('specialist', 'company_report', 'reported_period_and_figures',
@@ -393,5 +394,8 @@ def decide(row, topic, *, watched=()):
         for part in clauses:
             if _FACT_CLAUSE.search(part) and _DETAIL.search(part) and not _UNCERTAINTY.search(part):
                 return decision('digest', 'reported_development_with_detail', part)
+        if topic in BROAD_TYPES and (evidence := review_evidence(title)):
+            reason, status = evidence
+            return decision('digest', reason, title, status)
     return Decision('review', topic, watch_reason or ('unconfirmed_development' if _UNCERTAINTY.search(title)
                                                    else 'material_change_not_established'))

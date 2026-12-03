@@ -69,6 +69,50 @@ def test_repeated_survey_summary_requires_new_detail():
     assert decide(item(title, further_detail), 'market_news').reason != 'routine_survey_repeats_prior_period'
 
 
+@pytest.mark.parametrize('title,reason', [
+    ("Example Realty Acquires Kensington Partners' Remaining Stake in North Data",
+     'automatic_review_completed_stake_acquisition'),
+    ('Example Capital (EXC) Closes $6.2 Billion AI Fund With Global Growth Equity Reach',
+     'automatic_review_closed_fund'),
+    ('Example Labs Launches Platform for Urology in the U.S.; First Commercial Cases Completed',
+     'automatic_review_delivered_commercial_launch'),
+    ('Canada S&P Global Services PMI Nov: 47.7 (prev 48.1)', 'automatic_review_measured_release'),
+    ('US EIA NatGas Storage Change (BCF) 27-Nov: -24 (est -21; prev -24)',
+     'automatic_review_measured_release'),
+])
+def test_automatic_review_routes_specific_completed_events_to_digest(title, reason):
+    result = decide(item(title), 'stock_news')
+    assert (result.disposition, result.reason, result.evidence) == ('digest', reason, title)
+
+
+@pytest.mark.parametrize('title', [
+    'Example Capital Considers Closing a $6.2 Billion AI Fund',
+    'Example Capital Closes $6.2 Billion AI Fund Subject to Final Approval',
+    'Example Capital Closes $6.2 Billion AI Fund?',
+    'Example Labs Launches New Platform; First Commercial Cases Expected',
+    'Canada S&P Global Services PMI Nov: 47.7 (prev 148.1)',
+    'Canada S&P Global Services PMI Nov: 47.7 (forecast 48.1)',
+    'US EIA NatGas Storage Change (BCF) 27-Nov: -24 (est -21; prev -)',
+])
+def test_automatic_review_cannot_supply_missing_evidence(title):
+    from news_publication_review import evidence
+
+    assert evidence(title) is None
+    assert not decide(item(title), 'stock_news').reason.startswith('automatic_review_')
+
+
+@pytest.mark.parametrize('tail,qualifies', [
+    ('to $165 From $170, Keeps Buy Rating', True),
+    ('to $175 From $170, Keeps Buy Rating', False),
+    ('to $170 From $170, Keeps Buy Rating', False),
+    ('to €165 From $170', False),
+    ('to 165 From 170', False),
+])
+def test_analyst_trim_requires_a_verified_target_decrease(tail, qualifies):
+    verdict = decide(item('Example Analyst Trims Price Target on Synthetic ' + tail), 'stock_news')
+    assert (verdict.topic == 'analyst_update') is qualifies
+
+
 @pytest.mark.parametrize('title', [
     'EIA GASOLINE INVENTORIES ACTUAL 1.138M (FORECAST 2M, PREVIOUS 1.733M) $MACRO|FJ',
     'EIA CRUDE CUSHING INVENTORIES ACTUAL -0.590M (FORECAST -, PREVIOUS -0.534M) $MACRO|FJ',

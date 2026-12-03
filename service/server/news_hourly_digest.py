@@ -3,9 +3,11 @@ import hashlib
 import json
 import os
 import re
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
+
+from news_publication_review import ReleaseComparison, release_comparison
 
 
 EVENT = 'news_digest'
@@ -343,10 +345,15 @@ class _Story(NamedTuple):
     day: str
     document: str
     passages: frozenset[str]
+    comparison: ReleaseComparison | None = None
+    published_at: datetime | None = None
+    comparison_details: frozenset[str] = frozenset()
 
 
 def _story(row):
     from news_events.model import strong_reference
+    from news_pipeline import _published_time
+    from news_quality import source_facts
 
     headline, day, excerpt = _source_signature(row)
     headline = headline.rstrip('.!?')
@@ -354,7 +361,17 @@ def _story(row):
     # Preserve embedded abbreviations, decimal points, and negations.
     passages = frozenset(part.strip().rstrip('.!?') for part in re.split(r'(?<!\b[a-z])[.!?]+(?=\s|$)', excerpt)
                          if part.strip() and part.strip().rstrip('.!?') != headline)
-    return _Story(headline, day, url if strong_reference(url) else '', passages)
+    facts = source_facts(row)
+    comparison = release_comparison(facts['title'])
+    original = ' '.join(facts['title'].casefold().split())
+    details = frozenset(
+        text for line in facts['source_excerpt'].splitlines()
+        if (text := ' '.join(line.casefold().split()))
+        and text != original
+        and not re.fullmatch(r'\(?@[\w]+\)?', text)
+    ) if comparison else frozenset()
+    return _Story(headline, day, url if strong_reference(url) else '', passages,
+                  comparison, _published_time(row['published_at']) if comparison else None, details)
 
 
 def _same_story(left, right):
@@ -370,6 +387,16 @@ def _same_story(left, right):
             and any(len(passage.split()) >= 12 and FACT.search(passage)
                     for passage in left.passages & right.passages))
     )
+
+
+def _same_release(left, right):
+    if not (left.comparison and right.comparison and left.published_at and right.published_at):
+        return False
+    a, b = left.comparison, right.comparison
+    return (left.day == right.day
+            and abs(left.published_at - right.published_at) <= timedelta(minutes=15)
+            and (not a.period or not b.period or a.period == b.period)
+            and a._replace(period='') == b._replace(period=''))
 
 
 def _sent_digest_articles(conn, row, payload, now):
@@ -406,6 +433,17 @@ def _fold_story(story, article, prior, detail):
     from news_copy import complementary_text
 
     article_tickers = set(article['tickers'])
+    releases = [(other, shown) for other, shown in prior if _same_release(story, other)
+                and article_tickers <= set(shown['tickers'])]
+    if releases:
+        known_details = set().union(*(other.comparison_details for other, _ in releases))
+        peer = releases[0][1]
+        if story.comparison_details <= known_details:
+            return peer, ''
+        shown = [item.get('published_copy', item['title']) for _, item in releases]
+        extra = complementary_text(article['title'], detail, *shown)
+        if extra:
+            return peer, ' '.join(extra.split())
     peers = [(other, shown) for other, shown in prior if _same_story(story, other)
              and article_tickers <= set(shown['tickers'])]
     if not peers:
@@ -463,7 +501,7 @@ def _delivery_content(conn, row, now):
     from news_quality import public_headline_complete
     from news_public_noise import public_noise_reason
     from news_public_facts import enabled as require_facts, message_reason
-    from news_publication_gate import VERSION, publication_decision
+    from news_publication_gate import COMPATIBLE_DIGEST_VERSIONS, publication_decision
 
     payload = json.loads(row['message'])
     gated = payload['identity'].startswith(GATE_IDENTITY_PREFIX)
@@ -474,7 +512,8 @@ def _delivery_content(conn, row, now):
     if (not enabled() or row['event_type']!=EVENT or payload['version']!=1
             or destination not in DESTINATIONS or _destination(destination)!=payload['binding']
             or mode['mode']!='phase1' or mode['epoch']!=payload['epoch']
-            or (gated and (payload['identity'] != GATE_IDENTITY_PREFIX + VERSION or payload['group'] != 'hourly'))
+            or (gated and (payload['identity'][len(GATE_IDENTITY_PREFIX):] not in COMPATIBLE_DIGEST_VERSIONS
+                           or payload['group'] != 'hourly'))
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
         return None
     articles = payload['articles']

@@ -57,8 +57,8 @@ def score(sample, annotation):
         case_rows.append(dict(case_id=case_id, cohort=case['cohort'], label=gold, direction=result.disposition,
                               topic=result.topic, reason=result.reason, event_status=result.event_status))
     policy = hashlib.sha256()
-    for name in ('news_publication_gate.py', 'news_event_evidence.py', 'news_public_noise.py',
-                 'news_copy.py', 'news_events/macro_rules.py'):
+    for name in ('news_publication_gate.py', 'news_publication_review.py', 'news_analyst_routing.py',
+                 'news_event_evidence.py', 'news_public_noise.py', 'news_copy.py', 'news_events/macro_rules.py'):
         policy.update(name.encode() + b'\0' + (SERVER / name).read_bytes())
     policy_sha256 = policy.hexdigest()
     return {'policy': VERSION, 'policy_sha256': policy_sha256, 'sample_sha256': annotation['sample_sha256'],
