@@ -35,9 +35,12 @@ def is_analyst_update(title, excerpt=''):
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
         return False
     # Price-target changes are explicit actions, not a static target or plan.
-    adjusted=re.search(r'\badjust(?:s|ed)?\b.{0,100}\b(?P<label>price[ -]target|PT)\b.{0,90}\bto\s+'
+    adjusted=re.search(r'\b(?P<action>adjust(?:s|ed)?|trim(?:s|med)?)\b.{0,100}\b(?P<label>price[ -]target|PT)\b.{0,90}\bto\s+'
         r'(?P<new_currency>(?:US|C|A)?[$€£])?\s*(?P<new>[0-9][0-9,]*(?:\.[0-9]+)?)\s+from\s+'
         r'(?P<old_currency>(?:US|C|A)?[$€£])?\s*(?P<old>[0-9][0-9,]*(?:\.[0-9]+)?)',headline,re.I)
+    if adjusted and adjusted['action'].lower().startswith('trim'):
+        return (bool(adjusted['new_currency']) and adjusted['new_currency']==adjusted['old_currency']
+                and Decimal(adjusted['new'].replace(',',''))<Decimal(adjusted['old'].replace(',','')))
     if adjusted and (adjusted['label'].lower()!='pt' or (adjusted['new_currency'] and adjusted['old_currency'])):
         # PT is accepted only with explicit monetary to/from values. A static
         # maintained rating may accompany a changed target, but is not a change.
