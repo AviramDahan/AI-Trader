@@ -38,6 +38,34 @@ def test_exact_report_conclusion_becomes_digest_and_actual_figures_keep_reports_
     assert (earnings.disposition, earnings.topic) == ('specialist', 'company_report')
 
 
+@pytest.mark.parametrize('title', [
+    'EIA GASOLINE INVENTORIES ACTUAL 1.138M (FORECAST 2M, PREVIOUS 1.733M) $MACRO|FJ',
+    'EIA CRUDE CUSHING INVENTORIES ACTUAL -0.590M (FORECAST -, PREVIOUS -0.534M) $MACRO|FJ',
+    'US MBA 30-YR MORTGAGE RATE ACTUAL 7.28% (FORECAST -, PREVIOUS 7.38%) $MACRO|FJ',
+    'U.S. MBA MORTGAGE APPLICATIONS ACTUAL -3.6% (FORECAST -, PREVIOUS 6.1%)',
+])
+def test_reported_weekly_comparison_without_body_stays_in_summary(title):
+    result = decide(item(title), 'market_news')
+    assert (result.disposition, result.reason, result.evidence, result.event_status) == (
+        'digest', 'reported_weekly_comparison', title, 'reported')
+
+
+@pytest.mark.parametrize('title', [
+    'EIA Weekly Inventories',
+    'EIA GASOLINE INVENTORIES FORECAST 2M (PREVIOUS 1.733M) $MACRO|FJ',
+    'EIA GASOLINE INVENTORIES ACTUAL 1.138M (FORECAST 2M, PREVIOUS -) $MACRO|FJ',
+    'US MBA MORTGAGE APPLICATIONS ACTUAL -3.6% (FORECAST -, PREVIOUS 6.1M)',
+    'Synthetic MBA MORTGAGE APPLICATIONS ACTUAL -3.6% (FORECAST -, PREVIOUS 6.1%)',
+])
+def test_weekly_comparison_does_not_pretend_missing_or_unrelated_values_are_evidence(title):
+    assert decide(item(title), 'market_news').reason != 'reported_weekly_comparison'
+
+
+def test_weekly_fallback_does_not_delay_an_existing_market_alert():
+    title = 'EIA CRUDE OIL INVENTORIES ACTUAL -1.2M (FORECAST -0.8M, PREVIOUS 0.5M)'
+    assert decide(item(title), 'market_news').disposition == 'direct'
+
+
 def test_watchlist_requires_direct_subject_and_yahoo_stays_hourly():
     watched = [('GOOGL', 'Alphabet Inc.'), ('MU', 'Micron Technology')]
     incidental = item("Bloom Energy’s $4.6 billion revenue goal could change its stock outlook", ticker='GOOGL')

@@ -132,6 +132,23 @@ def reported_economic_release(title):
     """
     return bool(FORMAL_PMI_RELEASE.fullmatch(title) or FORMAL_RETAIL_RELEASE.fullmatch(title))
 
+
+_MILLION_BARRELS = _RELEASE_NUMBER + r'\s*(?:M\b|million\s+barrels?\b)'
+_INVENTORY_BULLETIN = re.compile(
+    _RELEASE_PREFIX+r'EIA\s+(?:CRUDE(?:\s+(?:OIL|CUSHING))?|GASOLINE|DISTILLATE)\s+INVENTORIES\s+'
+    r'ACTUAL\s+'+_MILLION_BARRELS+r'\s*\(FORECAST\s+(?:'+_MILLION_BARRELS+r'|[-–—]),\s+'
+    r'PREVIOUS\s+'+_MILLION_BARRELS+r'\)'+_RELEASE_SUFFIX, re.I)
+_MORTGAGE_BULLETIN = re.compile(
+    _RELEASE_PREFIX+r'(?:US|U\.S\.)\s+MBA\s+(?:30[- ](?:YR|YEAR)\s+MORTGAGE\s+RATE|MORTGAGE\s+APPLICATIONS)'
+    r'\s+ACTUAL\s+'+_RATE_PERCENT+r'\s*\(FORECAST\s+(?:'+_RATE_PERCENT+r'|[-–—]),\s+PREVIOUS\s+'
+    +_RATE_PERCENT+r'\)'+_RELEASE_SUFFIX, re.I)
+
+
+def reported_weekly_comparison(title):
+    """Recognize a reported change with its prior value, even without a forecast."""
+    return bool(_INVENTORY_BULLETIN.fullmatch(title) or _MORTGAGE_BULLETIN.fullmatch(title))
+
+
 # Match the subject and its reported movement, not a benchmark/metal word
 # elsewhere in a company headline. Bare company shares, Inc. and extra company
 # name words cannot fit between the anchored subject and the movement verb.

@@ -5,7 +5,7 @@ from typing import NamedTuple
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
 from news_copy import has_source_detail
 from news_event_evidence import formal_public_development, reported_figures, watchlist_business_development
-from news_events.macro_rules import reported_market_movement
+from news_events.macro_rules import reported_market_movement, reported_weekly_comparison
 from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
 from news_public_importance import source_importance
@@ -14,7 +14,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v7'
+VERSION = 'source-publication-v8'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -271,6 +271,9 @@ def decide(row, topic, *, watched=()):
         for part in clauses:
             if _MACRO_FACT.search(part) and _RELEASE_PERIOD.search(part) and not _UNCERTAINTY.search(part):
                 return decision('direct', 'measured_macro_release', part)
+        for part in (title, *clauses):
+            if reported_weekly_comparison(part):
+                return decision('digest', 'reported_weekly_comparison', part, 'reported')
         if _AUTHORITY_FINDING.search(title):
             return decision('digest', 'attributed_regulatory_finding', title)
         if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
