@@ -49,6 +49,26 @@ def test_security_investigation_cannot_establish_a_broader_confirmed_incident():
     assert confirmed.disposition == 'direct'
 
 
+def test_confirmed_launch_partner_and_credit_outlook_have_their_own_status():
+    launch = 'Synthetic: Example is first confirmed launch partner for Synthetic Autos in UK|FJ'
+    rating = "Moody's affirms Synthetic's Aa3 rating, shifts outlook to negative on Example deal"
+    pilot = decide(item(launch), 'market_news')
+    credit = decide(item(rating, provider='yahoo_priority'), 'stock_news')
+    assert (pilot.disposition, pilot.event_status) == ('digest', 'reported_expansion')
+    assert (credit.disposition, credit.event_status) == ('digest', 'reported_outlook_change')
+    assert decide(item(launch.replace('confirmed', 'potential')), 'market_news').disposition != 'digest'
+    held = decide(item(rating.replace('shifts outlook to negative', 'may shift outlook to negative')), 'stock_news')
+    assert held.event_status != 'reported_outlook_change'
+
+
+def test_repeated_survey_summary_requires_new_detail():
+    title = 'Fed Beige Book: Prices increased moderately overall, as in the prior reporting period.|FJ'
+    result = decide(item(title, title), 'market_news')
+    assert (result.disposition, result.reason) == ('hold', 'routine_survey_repeats_prior_period')
+    further_detail = 'Seven districts reported weaker hiring compared with three a month earlier.'
+    assert decide(item(title, further_detail), 'market_news').reason != 'routine_survey_repeats_prior_period'
+
+
 @pytest.mark.parametrize('title', [
     'EIA GASOLINE INVENTORIES ACTUAL 1.138M (FORECAST 2M, PREVIOUS 1.733M) $MACRO|FJ',
     'EIA CRUDE CUSHING INVENTORIES ACTUAL -0.590M (FORECAST -, PREVIOUS -0.534M) $MACRO|FJ',

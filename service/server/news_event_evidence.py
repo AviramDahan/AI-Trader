@@ -112,7 +112,15 @@ _OPERATING_SCOPE = re.compile(
     r'\b(?:open(?:s|ing|ed)|expand(?:s|ing|ed)|roll(?:s|ing|ed)? out)\s+(?:its\s+)?'
     r'(?:commercial\s+)?robotaxi services?\b.{0,90}\b(?:across|in|to)\s+'
     r'(?:\d+|two|three|four|five|six|seven|eight|nine|ten)\s+(?:more\s+|new\s+)?(?:cities|markets)\b'
-    r'|\b(?:makes?|made|is making)\s+[A-Z][\w.-]*\b.{0,65}\bavailable\s+on[- ]premises\b', re.I)
+    r'|\b(?:makes?|made|is making)\s+[A-Z][\w.-]*\b.{0,65}\bavailable\s+on[- ]premises\b'
+    r'|\b(?:is|becomes?)\s+(?:the\s+)?first confirmed launch partner\s+for\s+'
+    r'[\w& -]{3,65}\s+in\s+(?:the\s+)?[A-Z][\w-]*(?:\s+[A-Z][\w-]*){0,3}\b', re.I)
+_CREDIT_OUTLOOK = re.compile(
+    r'^(?:Moody[’\x27]s|Fitch(?: Ratings)?|S&P(?: Global Ratings)?)\s+'
+    r'(?:affirms?|reaffirms?)\s+[^;,:?!]{3,80}\s+'
+    r'(?:[A-C]{1,3}[1-3+-]?)\s+(?:credit\s+)?rating,\s+'
+    r'(?:shifts?|changes?|revises?)\s+(?:the\s+)?outlook\s+to\s+'
+    r'(?:negative|positive|stable)\s+(?:following|after|on|due to)\s+\S', re.I)
 _SUPPLY_DISRUPTION = re.compile(
     r'\b(?:shipments?|deliveries|production)\b.{0,65}\b'
     r'(?:grinding to a halt|ground to a halt|halted|suspended|were stopped|have stopped)\b', re.I)
@@ -217,6 +225,8 @@ def reported_company_development(title, subject=None):
     claim = _LEADING_SYMBOL.sub('', title).strip()
     if not claim or _UNESTABLISHED_ACTION.search(claim) or _NOT_A_RELEASE.search(claim):
         return None
+    if subject is None and _CREDIT_OUTLOOK.search(claim):
+        return EventFact('attributed_credit_outlook_change', 'reported_outlook_change', claim)
     for pattern, kind, status in (
         (_FINANCING, 'quantified_company_financing', 'reported_financing'),
         (_DESIGNATION, 'clinical_fast_track_designation', 'reported_designation'),

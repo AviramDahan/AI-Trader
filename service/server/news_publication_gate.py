@@ -18,7 +18,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v10'
+VERSION = 'source-publication-v11'
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
@@ -145,6 +145,10 @@ _SECURITY_INQUIRY = re.compile(
     r'(?:(?:an?|the|possible|suspected|potential|reported)\s+){0,3}'
     r'(?:cyber[ -]?attack|(?:cybersecurity|security|data) breach|security incident)\b', re.I)
 _PRECAUTION = re.compile(r'\b(?:as a precaution|out of (?:an )?abundance of caution)\b', re.I)
+_UNCHANGED_DISTRICT_SURVEY = re.compile(
+    r"^(?:Fed(?:eral Reserve)? )?Beige Book:\s+(?:prices|wages|employment)\s+"
+    r"(?:increased|grew|rose|declined|fell)\s+(?:modestly|moderately|slightly)\s+overall,\s+"
+    r"as in the (?:prior|previous) reporting period\.?(?:\s*\|FJ)?$", re.I)
 _CONTRACT_SETTLEMENT = re.compile(
     r'^.{0,90}\bfutures?\s+settle(?:s|d)?\s+at\s+\$?\d[\d,.]*'
     r'(?:/[A-Za-z]+)?(?:\s+(?:\$\w+)?)?(?:\|FJ)?[.!]?$', re.I)
@@ -270,6 +274,8 @@ def decide(row, topic, *, watched=()):
     clauses = tuple(_clauses(title, excerpt))
     recap = bool(_RECAP.search(title))
     has_detail = has_source_detail(title, excerpt)
+    if not has_detail and _UNCHANGED_DISTRICT_SURVEY.fullmatch(title):
+        return Decision('hold', topic, 'routine_survey_repeats_prior_period')
     if not has_detail and _ROUTINE_REMARK.search(title):
         return Decision('hold', topic, 'routine_remark_without_new_fact')
     if (_FUND_STAKE_CHANGE.search(title) and not _GOVERNANCE_OR_DEAL.search(title + ' ' + excerpt)):

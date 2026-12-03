@@ -1,7 +1,7 @@
 Evidence-based publication gate
 ===============================
 
-The gate evaluates the original headline and retained facts once, after the
+The gate evaluates the original headline and retained facts after the
 existing translation, evidence, assignment, freshness and duplicate checks
 have established a publication candidate. It has no model calls. A factual
 decision carries an excerpt, a reason and the intended audience.
@@ -11,12 +11,15 @@ decision carries an excerpt, a reason and the intended audience.
   hourly-only Yahoo rule and separate analyst and earnings topics apply.
 * A confident hold removes known noise, confirmed misassignment or unusable
   source material. The article and the reason remain available to operators.
-* Review means the rules cannot decide from the retained source. In a first
-  rollout this outcome would keep the existing delivery decision. It
-  creates no pending queue, model call or public notification.
+* Review means the rules cannot decide from the retained source. It records
+  the reason on the completed news job for review and leaves the outbox empty.
 
-The prototype has no publication call site. Evaluation uses retained source
-snapshots and recorded receipts, with no new provider fetches.
+The news-only Phase 1 publisher uses
+``TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED``, which defaults to false. Enable it
+together with the hourly digest in the existing translation-only flow. A
+gate-created summary is versioned, rechecked at dispatch and cancelled when
+the gate is disabled. Evaluation uses retained source snapshots and
+recorded receipts, with no new provider fetches.
 
 Evaluation
 ----------
