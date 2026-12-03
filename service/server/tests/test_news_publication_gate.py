@@ -66,6 +66,70 @@ def test_weekly_fallback_does_not_delay_an_existing_market_alert():
     assert decide(item(title), 'market_news').disposition == 'direct'
 
 
+@pytest.mark.parametrize(('title','reason','status'), [
+    ('Synthetic Secures $118 Million Credit Facility From Example', 'quantified_company_financing', 'reported_financing'),
+    ('Synthetic Prices $281 Million Senior Notes Offering', 'quantified_company_financing', 'reported_financing'),
+    ('Synthetic granted FDA Fast Track designation for locally advanced lung cancer',
+     'clinical_fast_track_designation', 'reported_designation'),
+    ('Synthetic to pay $13M after violating state packaging law', 'quantified_enforcement_payment', 'reported_payment'),
+    ('Synthetic to lay off 28% of its staff', 'quantified_workforce_reduction', 'reported_reduction'),
+    ('Synthetic is opening its robotaxi services to riders in six more cities',
+     'concrete_operating_expansion', 'reported_expansion'),
+])
+def test_headline_can_report_a_company_action_without_an_excerpt(title, reason, status):
+    result = decide(item(title), 'market_news')
+    assert (result.disposition, result.reason, result.event_status) == ('digest', reason, status)
+    assert result.evidence == title
+
+
+@pytest.mark.parametrize('title', [
+    'Synthetic considers $118 Million Credit Facility From Example',
+    'Synthetic might secure $118 Million Credit Facility From Example',
+    'Synthetic did not price a $281 Million Senior Notes Offering',
+    'Synthetic granted FDA Fast Track designation',
+    'Synthetic is seeking FDA Fast Track designation for locally advanced lung cancer',
+    'Synthetic to pay $13M to expand its packaging factory',
+    'Synthetic plans to lay off staff',
+    'Synthetic may open its robotaxi service in six more cities',
+])
+def test_missing_evidence_does_not_establish_a_company_action(title):
+    from news_event_evidence import reported_company_development
+    assert reported_company_development(title) is None
+
+
+def test_attributed_inquiry_establishes_reported_inquiry_and_keeps_yahoo_hourly():
+    title = 'Synthetic, Example Under Investigation Over Possible Misuse of Data, Florida AG Says'
+    result = decide(item(title), 'stock_news')
+    assert (result.disposition, result.reason, result.event_status) == (
+        'direct', 'attributed_active_inquiry', 'reported_inquiry')
+    assert decide(item(title, provider='yahoo_priority'), 'stock_news').disposition == 'digest'
+    assert decide(item(title.replace('Under', 'May Be Under',1)), 'stock_news').disposition == 'review'
+
+
+def test_guidance_unchanged_with_new_context_uses_watched_issuer():
+    title = ('Synthetic CFO: New export controls have not changed its growth forecast for next fiscal year, '
+             'with demand still exceeding supply')
+    watched = [('SYN', 'Synthetic')]
+    result = decide(item(title), 'watchlist_news', watched=watched)
+    assert (result.disposition, result.event_status) == ('digest', 'reported_guidance_unchanged')
+    unrelated = title.replace('Synthetic CFO', 'Example CFO')
+    assert decide(item(unrelated, ticker='SYN'), 'watchlist_news', watched=watched).disposition != 'digest'
+
+
+def test_supply_disruption_requires_watched_subject_stoppage_and_reason_in_source():
+    title = "Synthetic's supply chain stretched to limit by latest US export controls"
+    body = 'Synthetic faces disruption, with shipments halted after new export controls.'
+    watched = [('SYN', 'Synthetic')]
+    result = decide(item(title, body), 'watchlist_news', watched=watched)
+    assert (result.disposition, result.reason, result.evidence) == ('digest', 'reported_supply_disruption', body)
+    for variant in (
+        body.replace('Synthetic', 'Example'),
+        body.replace('shipments halted', 'shipments may be halted'),
+        body.replace('after new export controls', 'without an explanation'),
+    ):
+        assert decide(item(title, variant), 'watchlist_news', watched=watched).reason != 'reported_supply_disruption'
+
+
 def test_watchlist_requires_direct_subject_and_yahoo_stays_hourly():
     watched = [('GOOGL', 'Alphabet Inc.'), ('MU', 'Micron Technology')]
     incidental = item("Bloom Energy’s $4.6 billion revenue goal could change its stock outlook", ticker='GOOGL')

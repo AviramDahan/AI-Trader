@@ -4,7 +4,10 @@ from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
 from news_copy import has_source_detail
-from news_event_evidence import formal_public_development, reported_figures, watchlist_business_development
+from news_event_evidence import (
+    attributed_company_disclosure, formal_public_development, reported_company_development,
+    reported_figures, reported_supply_disruption, watchlist_business_development,
+)
 from news_events.macro_rules import reported_market_movement, reported_weekly_comparison
 from news_official_macro import bulletin
 from news_public_facts import finding_evidence, hold_reason, source_reason
@@ -14,7 +17,7 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v8'
+VERSION = 'source-publication-v9'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
 
@@ -247,9 +250,16 @@ def decide(row, topic, *, watched=()):
             return decision(*watch_fact)
         if development := formal_public_development(title, excerpt, subject=subject):
             return decision('direct', development.kind, development.passage, development.status)
+        if disclosure := attributed_company_disclosure(title, subject):
+            lane = 'direct' if disclosure.status == 'reported_inquiry' else 'digest'
+            return decision(lane, disclosure.kind, disclosure.passage, disclosure.status)
         if development := watchlist_business_development(title, excerpt, subject):
             lane = 'direct' if development.kind == 'announced_material_investment' else 'digest'
             return decision(lane, development.kind, development.passage, development.status)
+        if development := reported_company_development(title, subject):
+            return decision('digest', development.kind, development.passage, development.status)
+        if development := reported_supply_disruption(excerpt, subject):
+            return decision('digest', development.kind, development.passage, development.status)
         watch_reason = outcomes[0]
         if not all(reason in {'watchlist_material_fact_missing', 'watchlist_price_only'} for reason in outcomes):
             return Decision('hold', topic, watch_reason)
@@ -279,6 +289,9 @@ def decide(row, topic, *, watched=()):
         if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
             return Decision('hold', topic, 'local_case_without_market_subject')
 
+    if topic != 'watchlist_news' and (disclosure := attributed_company_disclosure(title)):
+        lane = 'direct' if disclosure.status == 'reported_inquiry' else 'digest'
+        return decision(lane, disclosure.kind, disclosure.passage, disclosure.status)
     if figures and figures.kind == 'published_monthly_sales':
         return decision('direct', figures.kind, figures.passage, figures.status)
     important, reason = source_importance(title, excerpt)
@@ -317,6 +330,8 @@ def decide(row, topic, *, watched=()):
                 return decision('direct', 'named_regulatory_outcome', part)
     if topic != 'watchlist_news' and important and not _UNCERTAINTY.search(title):
         return decision('direct', 'material_company_event', title)
+    if topic != 'watchlist_news' and (development := reported_company_development(title)):
+        return decision('digest', development.kind, development.passage, development.status)
     findings = finding_evidence(title, excerpt)
     if findings and topic != 'watchlist_news':
         return decision('digest', 'report_with_source_finding', findings[0]['excerpt'])
