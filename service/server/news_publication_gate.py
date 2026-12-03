@@ -99,7 +99,6 @@ _RESULT_PERIOD = re.compile(
     r'\b(?:Q[1-4]|[1-4]Q|(?:first|second|third|fourth)[- ]quarter|'
     r'(?:FY|fiscal year)\s*20\d{2})\b', re.I)
 _RESULT_HEDGE = re.compile(r'\b(?:expected|forecast|estimated|could|might|projected|prior|previous)\b', re.I)
-_TARGET_PRICE = re.compile(r'\btarget price\b', re.I)
 _OPERATIONAL_PROJECT = re.compile(
     r'\b(?:told|informed|notified)\s+(?:its\s+)?(?:suppliers?|customers?|contractors?)\b'
     r'.{0,105}\b(?:project|production|shipment|deliveries)\b.{0,50}'
@@ -256,7 +255,7 @@ def decide(row, topic, *, watched=()):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
-    if is_analyst_update(_TARGET_PRICE.sub('price target', title), excerpt):
+    if is_analyst_update(title, excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
     if result_evidence:
         return Decision('specialist', 'company_report', 'reported_period_and_figures',

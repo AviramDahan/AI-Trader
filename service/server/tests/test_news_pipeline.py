@@ -300,7 +300,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual([r['news_id'] for r in json.loads(page['message'])['published_articles']],
                              [first, updated, corrected])
 
-    def test_verified_analyst_trim_reaches_the_specialist_topic(self):
+    def test_verified_analyst_trim_with_target_price_wording_reaches_the_specialist_topic(self):
         from news_hourly_digest import closed_hour
         from news_publication_gate import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION
@@ -312,7 +312,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',
                'TELEGRAM_ANALYST_UPDATES_THREAD_ID':'37','TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED':'true',FLAG:'true'}
         item = dict(self.item('yahoo_priority','https://finance.yahoo.com/news/test-analyst-trim.html','SYN'),
-                    title='Example Research Trims Price Target on Synthetic to $165 From $170, Keeps Buy Rating',
+                    title='Example Research Trims Target Price on Synthetic to $165 From $170, Keeps Buy Rating',
                     source_excerpt='')
         with patch.dict(os.environ,env):
             news_pipeline.ingest_items([item],self.clock)

@@ -11,6 +11,7 @@ from decimal import Decimal
 BROAD_TYPES=frozenset({'market_news','stock_news'})
 CONTROLS=re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
 RATING=r'(?:buy|sell|hold|neutral|overweight|underweight|outperform|underperform|equal[ -]weight|market[ -]perform|קנייה|קניה|מכירה|החזק|ניטרלי|תשואת יתר|תשואת חסר)'
+TARGET_PRICE=re.compile(r'\btarget[ -]price\b',re.I)
 
 
 def enabled():
@@ -30,6 +31,7 @@ def is_analyst_update(title, excerpt=''):
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     if not lines:return False
     headline=next((line.split('כותרת:',1)[1] for line in lines if line.startswith('כותרת:')),lines[0])
+    headline=TARGET_PRICE.sub('price target',headline)
     if (re.search(r'\b(?:could|might|may|would|will|should|potential|expects? to)\b|\?|ייתכן|עשוי|צפוי|האם',headline,re.I)
             or re.search(r'\b(?:my|our) (?:trade|trading|target)|\b(?:trading plan|entry target|take profit|buy zone|stop[ -]loss)\b|תוכנית מסחר|יעד הכניסה|הסטופ',headline,re.I)
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
