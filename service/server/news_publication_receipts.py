@@ -1,0 +1,156 @@
+"""Use confirmed same-audience deliveries to deduplicate public news."""
+import hashlib
+import json
+import os
+import re
+import unicodedata
+from datetime import timedelta, timezone
+from decimal import Decimal
+
+from news_copy import has_source_detail
+from news_events.factual_evidence import FACT
+from news_publication_review import release_comparison
+from news_quality import source_facts
+
+_KEY = 'news_confirmed_publications_v1'
+_LIMIT = 512
+_WINDOW = timedelta(hours=36)
+_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
+         'watchlist_news': 'watchlist-news', 'position_news': 'news'}
+_PUBLIC = {'market_news', 'stock_news', 'analyst_update', 'company_report'}
+_PERSONAL = {'watchlist_news', 'position_news'}
+_RELAY_PREFIX = re.compile(r'^(?:breaking|just in)\s*[:—-]\s*', re.I)
+_RELAY_SUFFIX = re.compile(r'\s*\|FJ\s*$', re.I)
+_CORRECTION = re.compile(r'\b(?:corrects?|corrected|correction|retracts?|retracted|retraction)\b', re.I)
+_PAST_ACTIONS = {
+    'announced': 'announces', 'approved': 'approves', 'raised': 'raises',
+    'reported': 'reports', 'signed': 'signs', 'launched': 'launches',
+    'acquired': 'acquires', 'appointed': 'appoints',
+}
+_ACTION = re.compile(r'\b(?:' + '|'.join(_PAST_ACTIONS) + r')\b')
+_NUMBER = re.compile(r'(?<![\d.])[+-]?\d+(?:,\d{3})*(?:\.\d+)?')
+_TICKER = re.compile(r'[A-Z][A-Z0-9.-]{0,14}')
+
+
+def _hash(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _plain(value):
+    return ' '.join(unicodedata.normalize('NFC', value).casefold().split()).strip().rstrip('.')
+
+
+def _headline(value):
+    normalized = _plain(_RELAY_SUFFIX.sub('', _RELAY_PREFIX.sub('', value.strip())))
+    return _ACTION.sub(lambda match: _PAST_ACTIONS[match[0]], normalized)
+
+
+def _numbers(value):
+    return {Decimal(item.replace(',', '')) for item in _NUMBER.findall(value)}
+
+
+def _stamp(at):
+    return at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def _binding(topic, direction):
+    from telegram_topics import thread_id_for_event
+
+    chat = os.getenv('TELEGRAM_CHAT_ID', '').strip()
+    thread = thread_id_for_event(topic, stock_direction=direction)
+    if not chat or not thread:
+        return None
+    # General and directional news can converge on one real thread. Specialist
+    # and personal audiences retain their scope even if some IDs coincide.
+    lane = 'general' if topic in {'market_news', 'stock_news'} else topic
+    return _hash(f'{chat}:{thread}:{lane}')
+
+
+def evidence(row, shown, topic, tickers, epoch, direction=None):
+    """Snapshot only exact original facts and visible copy, without raw text."""
+    if topic not in _PUBLIC | _PERSONAL or row.get('provider') == 'global_voices':
+        return None
+    if topic in _PERSONAL and not tickers:
+        return None
+    binding = _binding(topic, direction)
+    facts = source_facts(row)
+    title = _headline(facts['title'])
+    excerpt = facts['source_excerpt']
+    comparison = release_comparison(facts['title'])
+    if (not binding or not title or _CORRECTION.search(title + ' ' + excerpt)
+            or not (comparison or (len(title.split()) >= 6 and FACT.search(title)))):
+        return None
+    from news_pipeline import _published_time
+    from telegram_topics import without_news_metadata
+
+    published_at = _published_time(facts['published_at'])
+    visible = re.sub(r'https?://\S+', '', without_news_metadata(shown))
+    if not published_at or not visible.strip() or not _numbers(title) <= _numbers(visible):
+        return None
+    detail = _plain(excerpt) if has_source_detail(facts['title'], excerpt) else ''
+    structured = ''
+    if comparison and not detail and comparison.period:
+        structured = _hash('|'.join(str(value.normalize()) if isinstance(value, Decimal) else str(value)
+                                    for value in comparison))
+    return dict(binding=binding, epoch=epoch, day=published_at.date().isoformat(),
+                audience=sorted(set(tickers)) if topic in _PERSONAL else [],
+                title=_hash(title), detail=_hash(detail) if detail else '',
+                visible=_hash(_plain(visible)), structured=structured)
+
+
+def direct_evidence(conn, notice, shown, topic, epoch, direction=None):
+    kind = notice['event_type']
+    parts = notice['dedupe_key'].split(':')
+    if (kind not in _KEYS or len(parts) not in (3, 4)
+            or parts[0] != _KEYS[kind] or not parts[1].isdigit()):
+        return None
+    tickers = parts[3].split(',') if len(parts) == 4 else []
+    if any(not _TICKER.fullmatch(ticker) for ticker in tickers):
+        return None
+    row = conn.execute('SELECT * FROM scanner_news WHERE id=?', (int(parts[1]),)).fetchone()
+    if not row or (row['content_hash'] or 'v1') != parts[2]:
+        return None
+    return evidence(dict(row), shown, topic, tickers, epoch, direction)
+
+
+def history(conn, now):
+    row = conn.execute('SELECT value_json FROM scanner_settings WHERE key=?', (_KEY,)).fetchone()
+    if row:
+        try:
+            value = json.loads(row['value_json'])
+            if isinstance(value, list):
+                start, end = _stamp(now - _WINDOW), _stamp(now)
+                return [item for item in value[-_LIMIT:] if isinstance(item, dict)
+                        and isinstance(item.get('sent_at'), str) and start <= item['sent_at'] <= end]
+        except (ValueError, TypeError):
+            pass
+    return []
+
+
+def duplicate(candidate, confirmed):
+    if not candidate:
+        return False
+    for item in confirmed:
+        if any(candidate[key] != item.get(key) for key in ('binding', 'epoch', 'day', 'audience')):
+            continue
+        if candidate['structured'] and candidate['structured'] == item.get('structured'):
+            return True
+        if candidate['title'] != item.get('title'):
+            continue
+        if not candidate['detail'] or (candidate['detail'] == item.get('detail')
+                                       and candidate['visible'] == item.get('visible')):
+            return True
+    return False
+
+
+def remember(conn, candidates, now):
+    entries = [item for item in candidates if item]
+    if not entries:
+        return
+    # The Telegram lease serializes actual sends. Use the same transaction as
+    # the outbox ACK; a pending page or a failed attempt cannot suppress news.
+    stamp = _stamp(now)
+    retained = history(conn, now) + [{**item, 'sent_at': stamp} for item in entries]
+    conn.execute('''INSERT INTO scanner_settings(key,value_json,updated_at) VALUES(?,?,?)
+        ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at''',
+                 (_KEY, json.dumps(retained[-_LIMIT:], separators=(',', ':')), stamp))
