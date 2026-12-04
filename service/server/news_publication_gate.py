@@ -19,8 +19,8 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v14'
-COMPATIBLE_DIGEST_VERSIONS = frozenset({'source-publication-v11', 'source-publication-v12', 'source-publication-v13', VERSION})
+VERSION = 'source-publication-v13'
+COMPATIBLE_DIGEST_VERSIONS = frozenset({'source-publication-v11', 'source-publication-v12', VERSION})
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
