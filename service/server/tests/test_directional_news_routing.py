@@ -110,6 +110,20 @@ def test_report_override_wins_over_direction(dispatch):
     assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == 456
 
 
+@pytest.mark.parametrize('thread,accepted', [(201,True), (123,False)])
+def test_confirmed_receipt_belongs_to_the_effective_directional_topic(dispatch, monkeypatch, thread, accepted):
+    import stock_scanner
+
+    monkeypatch.setenv('TELEGRAM_CHAT_ID','-100123')
+    dispatch.post.return_value.json.return_value = {
+        'ok':True, 'result':{'message_id':905, 'chat':{'id':-100123}, 'message_thread_id':thread},
+    }
+    result = stock_scanner.send_telegram('Synthetic acquisition approved',{'telegram_enabled':True},
+                                         'stock_news',stock_direction='positive',require_receipt=True)
+    assert (result == 'sent') is accepted
+    assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == 201
+
+
 def test_general_key_encodes_effective_direction_only_when_enabled(monkeypatch):
     from news_events import runtime
     from news_events import general_news

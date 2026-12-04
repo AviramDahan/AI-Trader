@@ -203,6 +203,100 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual(dispatch(close),{'sent':1,'failed':0})
             self.assertIn('החל ממרץ',send.call_args.args[0])
 
+    def test_publication_receipt_converges_direct_and_hourly_news_without_losing_updates(self):
+        from news_hourly_digest import closed_hour, queue_or_send
+        from news_publication_gate import FLAG
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',FLAG:'true'}
+        original = 'Synthetic signs supply contract worth $340 million with Example'
+        translated = 'סינתטיק חתמה על הסכם אספקה של 340 מיליון דולר עם אקסמפל'
+
+        def queue(i, title, copy, at, provider='telegram_channels', excerpt=''):
+            stamp = news_pipeline._z(at)
+            with (database.get_db_connection() as conn, patch.object(scanner_engine,'now_z',return_value=stamp)):
+                cur = conn.cursor()
+                cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,
+                    fetched_at,provider,content_hash,source_facts_json,title_he,analysis_status)
+                    VALUES(?,'market',?,'Example',?,?,?,?,'v1',?,?,'public_translated')""",
+                    (f'global-receipt-{i}',title,f'https://example.test/receipt-{i}',stamp,stamp,
+                     provider,json.dumps({'source_excerpt':excerpt}),copy))
+                source = dict(cur.execute('SELECT * FROM scanner_news WHERE id=?',(cur.lastrowid,)).fetchone())
+                self.assertTrue(queue_or_send(cur,source,f"market-news:{source['id']}:v1",'market_news',copy,at,title=copy))
+
+        def dispatch(at):
+            with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
+                  patch.object(scanner_engine,'datetime',wraps=datetime) as clock,
+                  patch('stock_scanner.settings',return_value={'telegram_enabled':True})):
+                clock.now.return_value = at
+                return scanner_engine.process_telegram_outbox()
+
+        with patch.dict(os.environ,env), patch('stock_scanner.send_telegram',return_value='sent') as send:
+            queue(1,original,translated,self.clock)
+            self.assertEqual(dispatch(self.clock),{'sent':1,'failed':0})
+            self.assertTrue(send.call_args.kwargs['require_receipt'])
+
+            repeat = self.clock + timedelta(minutes=5)
+            queue(2,'Breaking: '+original.replace('signs','signed')+'|FJ',
+                  'אקסמפל וסינתטיק חתמו על הסכם אספקה בסך 340 מיליון דולר',repeat)
+            self.assertEqual(dispatch(repeat),{'sent':0,'failed':0})
+
+            queue(3,'Just in: '+original,translated,repeat,'yahoo_priority')
+            close = closed_hour(repeat)
+            self.assertEqual(dispatch(close),{'sent':0,'failed':0})
+
+            queue(4,'Breaking: '+original,translated+' האחריות תוארך עד 2029',close,
+                  excerpt='The parties also agreed to extend the warranty through 2029.')
+            self.assertEqual(dispatch(close),{'sent':1,'failed':0})
+            self.assertIn('2029',send.call_args.args[0])
+
+            changed = close + timedelta(minutes=3)
+            queue(5,'Synthetic signs separate supply contract worth $350 million with Example',
+                  translated.replace('340','350'),changed,'yahoo_priority')
+            self.assertEqual(dispatch(closed_hour(changed)),{'sent':1,'failed':0})
+            queue(6,'Breaking: Synthetic signs separate supply contract worth $350 million with Example',
+                  translated.replace('340','350'),closed_hour(changed)+timedelta(minutes=1))
+            self.assertEqual(dispatch(closed_hour(changed)+timedelta(minutes=1)),{'sent':0,'failed':0})
+            new_topic = closed_hour(changed)+timedelta(minutes=2)
+            with patch.dict(os.environ,{'TELEGRAM_MARKET_NEWS_THREAD_ID':'52'}):
+                queue(7, original, translated, new_topic)
+                self.assertEqual(dispatch(new_topic),{'sent':1,'failed':0})
+            second_story = 'Synthetic announces supply contract worth $360 million with Another Company'
+            queue(8,second_story,translated.replace('340','360'),new_topic,'yahoo_priority')
+            queue(9,'Breaking: '+second_story.replace('announces','announced')+'|FJ',
+                  'סינתטיק פרסמה על חוזה אספקה של 360 מיליון דולר',new_topic,'scanner_yahoo')
+            self.assertEqual(dispatch(closed_hour(new_topic)),{'sent':1,'failed':0})
+            self.assertEqual(send.call_args.args[0].count('360'),1)
+
+    def test_named_company_appearance_groups_fragments_independently_of_hourly_digest(self):
+        from news_hourly_digest import queue_or_send
+        from news_publication_gate import FLAG
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'false','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'false',
+               'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',FLAG:'true'}
+        samples = [
+            ('Synthetic CFO: Example is first confirmed launch partner for Synthetic Autos in UK',
+             'אקסמפל היא שותפת ההשקה הראשונה של סינתטיק בבריטניה'),
+            ('Synthetic CFO: overseas sales rose 8% in November versus last year',
+             'מכירות סינתטיק מחוץ למדינה עלו 8% בנובמבר'),
+        ]
+        with patch.dict(os.environ,env), database.get_db_connection() as conn:
+            for number,(title, shown) in enumerate(samples,1):
+                at = self.clock + timedelta(minutes=number)
+                provider = 'telegram_channels' if number == 1 else 'prnewswire'
+                row = dict(id=number,title=title+' - UBS Conference $SYN|FJ',provider=provider,
+                           published_at=news_pipeline._z(at))
+                self.assertTrue(queue_or_send(conn.cursor(),row,f'market-news:{number}:v1',
+                                              'market_news',shown,at,title=shown))
+            page, = conn.execute("SELECT message FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchall()
+            payload = json.loads(page['message'])
+            self.assertEqual(payload['group'],'conference')
+            self.assertEqual([item['news_id'] for item in payload['articles']],[1,2])
+
     def test_source_revision_resolves_review_in_normal_pipeline_without_extra_analysis(self):
         from news_hourly_digest import closed_hour, deliver
         from news_publication_gate import FLAG

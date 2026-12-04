@@ -1909,18 +1909,41 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
 
         if divert_claimed_yahoo(row, datetime.now(UTC)):
             continue
-        if (not canonical and row['event_type'] in {'market_news','watchlist_news','stock_news'}
-                and not (report_hint or analyst_hint or stock_direction)):
-            from news_publication_gate import enabled as gate_enabled
-            if gate_enabled():
-                from news_hourly_digest import duplicate_direct_notice
-                with get_db_connection() as publication_conn:
-                    if duplicate_direct_notice(publication_conn,row,datetime.now(UTC)):
-                        publication_conn.execute("""UPDATE scanner_telegram_outbox
-                            SET status='cancelled',last_error='publication_gate_already_sent'
-                            WHERE id=? AND status='sending' AND next_attempt_at=?""",
-                            (row['id'],row.get('_claimed_until',row['next_attempt_at'])))
-                        continue
+        send_options = {}
+        if results_only_enabled() and row['event_type'] in NEWS_TYPES:
+            send_options = dict(company_report=report_hint,
+                                analyst_update=analyst_hint if analyst_enabled() else None,
+                                stock_direction=stock_direction)
+        elif analyst_enabled() and row['event_type'] in BROAD_TYPES:
+            send_options = dict(analyst_update=analyst_hint, stock_direction=stock_direction)
+        elif row['event_type'] == 'stock_news' and directional_enabled():
+            send_options = dict(stock_direction=stock_direction)
+        from news_publication_gate import enabled as gate_enabled
+
+        receipt = None
+        if not canonical and row['event_type'] in NEWS_TYPES and gate_enabled():
+            from news_events.control import state
+            from news_hourly_digest import duplicate_direct_notice
+            from news_publication_receipts import direct_evidence, duplicate, history
+
+            at = datetime.now(UTC)
+            topic = delivery_type(row['event_type'],row['message'],
+                                  analyst_update=send_options.get('analyst_update'),
+                                  company_report=send_options.get('company_report'))
+            with get_db_connection() as publication_conn:
+                receipt = direct_evidence(publication_conn,row,row['message'],topic,
+                                          state(publication_conn)['epoch'],stock_direction)
+                already_sent = bool(receipt and duplicate(receipt,history(publication_conn,at)))
+                if not already_sent and not (report_hint or analyst_hint or stock_direction):
+                    already_sent = duplicate_direct_notice(publication_conn,row,at)
+                if already_sent:
+                    publication_conn.execute("""UPDATE scanner_telegram_outbox
+                        SET status='cancelled',last_error='publication_gate_already_sent'
+                        WHERE id=? AND status='sending' AND next_attempt_at=?""",
+                        (row['id'],row.get('_claimed_until',row['next_attempt_at'])))
+                    continue
+            if receipt:
+                send_options['require_receipt'] = True
         if album_dispatch:
             from trump_telegram_album_delivery import dispatch as dispatch_trump_album
             result = dispatch_trump_album(row,cfg)
@@ -1940,22 +1963,15 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
             from community_discussions import dispatch
             result = dispatch(row)
         else:
-            if results_only_enabled() and row['event_type'] in NEWS_TYPES:
-                result=send_telegram(row['message'],cfg,row['event_type'],company_report=report_hint,
-                    analyst_update=analyst_hint if analyst_enabled() else None,
-                    stock_direction=stock_direction)
-            elif analyst_enabled() and row['event_type'] in BROAD_TYPES:
-                result = send_telegram(row['message'], cfg, row['event_type'],analyst_update=analyst_hint,
-                                       stock_direction=stock_direction)
-            elif row['event_type'] == 'stock_news' and directional_enabled():
-                result = send_telegram(row['message'], cfg, row['event_type'],
-                                       stock_direction=stock_direction)
-            else:
-                result = send_telegram(row["message"], cfg, row["event_type"])
+            result = send_telegram(row['message'],cfg,row['event_type'],**send_options)
         conn = get_db_connection(); cur = conn.cursor()
         if result == "sent":
             cur.execute("UPDATE scanner_telegram_outbox SET status='sent',attempts=attempts+1,sent_at=?,last_error=NULL WHERE id=? AND status IN ('sending','community_sending','trump_sending','trump_hebrew_sending','trump_media_sending','trump_bilingual_sending','trump_album_sending')",
                         (now_z(), row["id"])); sent += 1
+            if cur.rowcount and receipt:
+                from news_publication_receipts import remember
+
+                remember(cur,(receipt,),datetime.now(UTC))
             portfolio_changed = portfolio_changed or row["event_type"] in {"entry", "tp", "stop", "sell", "stop_change"}
             if row["event_type"] == "entry":
                 signal_id = int(row["dedupe_key"].split(":")[-1])

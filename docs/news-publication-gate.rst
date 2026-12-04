@@ -32,6 +32,19 @@ for the same fiscal period and value use the version with the explicit prior
 value when available. Distinct periods, changed forecasts and new source
 detail remain eligible.
 
+General news, watchlist news and specialist topics served by the same
+publisher share a bounded, versioned record of confirmed sends. Direct
+notices and summaries use the real Telegram destination and active audience
+when matching a repeat. The record retains hashes of original evidence and
+is updated in the same transaction as the delivery acknowledgement. It
+recognizes repeated source copy despite relay prefixes, basic wording
+variants or a different publisher. A new figure, period, correction,
+different audience or missing delivery proof keeps the ordinary route.
+
+Recognized remarks from a named company appearance can also share a short
+bulletin. The existing material-event checks keep independently important
+decisions and announcements on their ordinary route.
+
 Evaluation
 ----------
 

@@ -1258,7 +1258,7 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
             result = receipt.get('result', {}) if isinstance(receipt, dict) and receipt.get('ok') is True else {}
             if (not isinstance(result, dict) or type(result.get('message_id')) is not int
                     or result['message_id'] <= 0 or (result.get('chat') or {}).get('id') != int(chat_id)
-                    or result.get('message_thread_id') != thread_id_for_event(event_type)):
+                    or result.get('message_thread_id') != thread_id_for_event(event_type, stock_direction=stock_direction)):
                 return json.dumps({'terminal': True, 'reason': 'delivery_unknown_manual_review' if require_receipt else 'sec_activity_delivery_unverified'})
         if event_type == 'trump_truth_post':
             receipt = response.json()
