@@ -22,6 +22,10 @@ def analyst_topic(monkeypatch):
 
 @pytest.mark.parametrize('headline',[
     'UBS upgrades Apple to Buy from Neutral',
+    'Cedar Shares Rise After Northbank Upgrade',
+    'Nova stock fell 3.2% following Apex Securities downgrade',
+    'Westport shares gain on Meridian equity rating upgrade',
+    'Apex Securities upgrades Nova to Sector Outperform from Sector Perform',
     'Morgan Stanley downgrades AAPL to Equal Weight from Overweight',
     'JPMorgan initiates coverage of Acme at Overweight',
     'Analyst raises AAPL price target to $250 from $220',
@@ -49,6 +53,9 @@ def test_original_excerpt_can_confirm_rating_but_cannot_promote_product_upgrade(
     'Could analysts raise Apple price target after next earnings?',
     'Analyst expects Apple revenue to rise next quarter',
     'Apple shares rise ahead of analyst conference',
+    'Cedar Shares Rise After Northbank Software Upgrade',
+    'Nova shares rise after product upgrade',
+    'Westport shares fall after Apex Securities credit rating downgrade',
     'Moody\'s upgrades government debt credit rating',
     'The company raises its revenue target for 2027',
     'יעד הכניסה שלי לאפל הוא 220 דולר והסטופ הוא 210',

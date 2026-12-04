@@ -128,32 +128,58 @@ def public_financial_terms(title_he, source_title):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
     if re.search(r'\bcredit.default swaps?\b|\bCDS\b', source_title, re.I):
         return bool(re.search(r'מרווח.{0,10}\bCDS\b|חוזי החלף|חוזי ביטוח|ביטוח מפני חדלות פירעון', title_he, re.I))
+    if re.search(r'\bexpects? (?:an? )?delay\b', source_title, re.I):
+        from news_publication_gate import regulatory_filing_delay_status
+
+        if regulatory_filing_delay_status(source_title) == 'expected_delay':
+            return bool(re.search(r'צופ(?:ה|ים|ות)|צפו(?:י|יה|יים|יות)|ציפי|צפי|מעריכ|הערכ|עשו(?:י|יה|יים|יות)|עלול',
+                                  title_he) and re.search(r'עיכוב|תתעכב|תעוכב|יידח|תידח|ידח|דחיי', title_he))
     return True
 
 
-def recent_events(row):
+def _gate_rejected_without_delivery(conn, row):
+    """An alert reservation made before gate review isn't a delivery."""
+    job = conn.execute('SELECT last_error FROM scanner_news_jobs WHERE news_id=?', (row['id'],)).fetchone()
+    if not job or not (job['last_error'] or '').startswith(('publication_gate_hold:', 'publication_gate_review:')):
+        return False
+    version = f"{row['id']}:{row.get('content_hash') or 'v1'}"
+    delivery = conn.execute("""SELECT 1 FROM scanner_telegram_outbox o
+        WHERE (o.dedupe_key=? OR o.dedupe_key LIKE ? OR o.dedupe_key LIKE ?)
+        AND (o.status IN ('pending','sending','sent') OR (o.status='news_digest_member'
+              AND EXISTS(SELECT 1 FROM scanner_telegram_outbox d WHERE d.dedupe_key=o.message
+                         AND d.status IN ('news_digest_pending','news_digest_sending','sent'))))
+        LIMIT 1""", (f'market-news:{version}', f'stock-news:{version}:%', f'watchlist-news:{version}:%')).fetchone()
+    return delivery is None
+
+
+def recent_events(row, *, public_gate=False):
     """Bound comparison by publication window and subject, not a news quota."""
     published = datetime.fromisoformat(row['published_at'].replace('Z', '+00:00'))
     cutoff = (published - timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
     upper = (published + timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
-    conn = get_db_connection()
-    try:
-        rows = [dict(r) for r in conn.execute("""SELECT * FROM scanner_news
-            WHERE id!=? AND published_at>=? AND published_at<=?
-              AND analysis_status IN ('analyzed','public_translated') AND (
-                EXISTS(SELECT 1 FROM scanner_news_broadcast_alerts a WHERE a.news_id=scanner_news.id)
-                OR EXISTS(SELECT 1 FROM scanner_news_alerts a WHERE a.news_id=scanner_news.id)
-                OR EXISTS(SELECT 1 FROM scanner_news_watchlist_alerts a WHERE a.news_id=scanner_news.id))
-              ORDER BY published_at DESC LIMIT 300""",
-            (row['id'], cutoff, upper)).fetchall()]
-    finally:
-        conn.close()
     stop = {'the','and','with','from','after','that','this','says','stock','stocks','new','its','for'}
+
     def words(title):
         return set(re.findall(r'[a-z]{3,}', title.lower())) - stop
+
     subject = words(row['title'])
-    scored = [(len(subject & words(r['title'])), r) for r in rows]
-    return [r for score, r in sorted(scored, key=lambda v: v[0], reverse=True)[:6] if score >= 2]
+    conn = get_db_connection()
+    try:
+        rows = [dict(r) for r in conn.execute("""SELECT n.* FROM scanner_news n
+            WHERE id!=? AND published_at>=? AND published_at<=?
+              AND analysis_status IN ('analyzed','public_translated') AND (
+                EXISTS(SELECT 1 FROM scanner_news_broadcast_alerts a WHERE a.news_id=n.id)
+                OR EXISTS(SELECT 1 FROM scanner_news_alerts a WHERE a.news_id=n.id)
+                OR EXISTS(SELECT 1 FROM scanner_news_watchlist_alerts a WHERE a.news_id=n.id))
+              ORDER BY published_at DESC LIMIT 300""",
+            (row['id'], cutoff, upper)).fetchall()]
+        scored = [(len(subject & words(r['title'])), r) for r in rows]
+        peers = [r for score, r in sorted(scored, key=lambda v: v[0], reverse=True)[:6] if score >= 2]
+        # Bound the delivery lookup by the original comparison set, even when
+        # the gate is holding many unrelated stories in the publication window.
+        return [peer for peer in peers if not public_gate or not _gate_rejected_without_delivery(conn, peer)]
+    finally:
+        conn.close()
 
 
 def checked_duplicate(duplicate, facts, peers):
@@ -396,10 +422,11 @@ def _review_public_translation(row, facts, draft, *, explain):
 
 def _public_duplicate(row, facts):
     from scanner_engine import _ollama_json
+    from news_publication_gate import enabled as publication_gate_enabled
     import jsonschema
 
     duplicate=0
-    peers=recent_events(row)
+    peers = recent_events(row, public_gate=True) if publication_gate_enabled() else recent_events(row)
     if peers:
         dedup_schema=object_schema({'duplicate_of':{'type':'integer','minimum':0},
                                     'material_new_fact':{'type':'boolean'}})
