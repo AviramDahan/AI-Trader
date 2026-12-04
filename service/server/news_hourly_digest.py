@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+from news_central_bank_briefing import Projection, briefing_key, briefing_label, distinct_members, projection
 from news_publication_review import ReleaseComparison, release_comparison
 
 
@@ -19,6 +20,7 @@ YAHOO_PROVIDERS = frozenset({'yahoo_priority', 'scanner_yahoo'})
 NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
              'watchlist_news': 'watchlist-news', 'position_news': 'news'}
 GATE_IDENTITY_PREFIX = 'publication-gate:'
+BRIEFING_WAIT = timedelta(minutes=18)
 DESTINATIONS = frozenset({'market_news', 'watchlist_news', 'analyst_update', 'company_report'})
 ISRAEL = ZoneInfo('Asia/Jerusalem')
 COMMENTARY_PUBLISHERS = frozenset({
@@ -102,6 +104,8 @@ def render(group, close, articles, *, compact=False):
         start = close - timedelta(hours=1)
         window = f'{start.astimezone(ISRAEL):%H:%M}–{close.astimezone(ISRAEL):%H:%M}'
         header = '📰 סיכום חדשות שעתי · ' + window
+    elif group == 'briefing':
+        header = '📰 עדכוני תדרוך · ' + briefing_label(articles[0]['briefing_bank'])
     else:
         header = '📰 עדכונים מאותה הופעה'
     lines = [header]
@@ -155,6 +159,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     from news_public_facts import enabled as require_facts, message_reason
     from scanner_engine import enqueue_telegram
     from news_publication_gate import VERSION, publication_decision
+    from news_pipeline import _published_time
 
     required = _required(row)
     decision = publication_decision(cur, row, kind, tickers)
@@ -164,13 +169,20 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
             cur.execute('UPDATE scanner_news_jobs SET last_error=? WHERE id=? AND status=\'done\'',
                         (f'publication_gate_{decision.disposition}:{decision.reason}', row['job_id']))
         return False
+    bank = briefing_key(row.get('title') or '') if (
+        decision is not None and kind == 'market_news' and not required
+        and decision.disposition in {'direct', 'digest'}) else ''
+    published = _published_time(row['published_at']) if bank else None
+    briefing = bool(bank and published)
 
     def immediate():
-        return not (required or gated_digest) and enqueue_telegram(
+        return not (required or gated_digest or briefing) and enqueue_telegram(
             cur, key, kind, message, published_at=row['published_at'])
 
     grouping = style(row) if enabled() else None
-    if gated_digest:
+    if briefing:
+        grouping = ('briefing', GATE_IDENTITY_PREFIX + VERSION + '|' + bank)
+    elif gated_digest:
         grouping = ('hourly', GATE_IDENTITY_PREFIX + VERSION) if enabled() else None
     elif decision is not None and decision.disposition == 'direct' and not required:
         grouping = None
@@ -183,6 +195,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     from news_pipeline import _parse_time
     if boundary and _parse_time(row['published_at']) < _parse_time(boundary):
         return False
+    if briefing and (forecast := projection(row)):
+        title = forecast.hebrew()
     title, _ = qualified_copy(row.get('title'), title, '')
     title = ' '.join(hide_relay_branding(title).split())
     if require_facts() and message_reason(row, title):
@@ -197,13 +211,14 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     if not binding:
         return immediate()
     group, identity = grouping
-    close = closed_hour(now)
+    close = closed_hour(published if briefing else now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
-    if (not public_headline_complete(row.get('title'),title)
-            or not fits(render(group,close,[{'title':title,'tickers':tickers}],compact=gated_digest))):
-        return immediate()
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
-    if required or gated_digest:
+    if briefing:
+        article['briefing_bank'] = bank
+    if not public_headline_complete(row.get('title'),title) or not fits(render(group,close,[article],compact=gated_digest)):
+        return immediate()
+    if required or gated_digest or briefing:
         article['original_kind'] = kind
     if claimed_id is None and cur.execute("SELECT 1 FROM scanner_telegram_outbox WHERE dedupe_key=?",(key,)).fetchone():
         return False
@@ -225,7 +240,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
 
     family = hashlib.sha256(f'{binding}|{mode["epoch"]}|{destination}|{group}|{identity}|{event_hour}|{_stamp(close)}'.encode()).hexdigest()
     prefix = f'news-digest:v1:{family}:'
-    first_due = close if group == 'hourly' else now + timedelta(seconds=90)
+    first_due = close if group == 'hourly' else now + (BRIEFING_WAIT if briefing else timedelta(seconds=90))
     for _ in range(3):
         last = cur.execute("""SELECT id,dedupe_key,status,message,next_attempt_at,attempts
             FROM scanner_telegram_outbox WHERE dedupe_key LIKE ? ORDER BY id DESC LIMIT 1""",
@@ -348,6 +363,7 @@ class _Story(NamedTuple):
     comparison: ReleaseComparison | None = None
     published_at: datetime | None = None
     comparison_details: frozenset[str] = frozenset()
+    projection: Projection | None = None
 
 
 def _story(row):
@@ -371,7 +387,7 @@ def _story(row):
         and not re.fullmatch(r'\(?@[\w]+\)?', text)
     ) if comparison else frozenset()
     return _Story(headline, day, url if strong_reference(url) else '', passages,
-                  comparison, _published_time(row['published_at']) if comparison else None, details)
+                  comparison, _published_time(row['published_at']) if comparison else None, details, projection(row))
 
 
 def _same_story(left, right):
@@ -410,6 +426,8 @@ def _sent_digest_articles(conn, row, payload, now):
         try:
             page = json.loads(receipt['message'])
             if any(page.get(k) != payload[k] for k in ('group', 'epoch', 'destination', 'binding')):
+                continue
+            if payload['group'] == 'briefing' and any(page.get(k) != payload[k] for k in ('identity', 'close')):
                 continue
             if isinstance(page.get('published_articles'), list):
                 sent.extend(page['published_articles'])
@@ -505,15 +523,19 @@ def _delivery_content(conn, row, now):
 
     payload = json.loads(row['message'])
     gated = payload['identity'].startswith(GATE_IDENTITY_PREFIX)
+    group = payload['group']
+    briefing = group == 'briefing'
+    gate_version, _, briefing_bank = payload['identity'][len(GATE_IDENTITY_PREFIX):].partition('|')
     mode = state(conn)
     boundary = os.getenv('TELEGRAM_NEWS_NOT_BEFORE','').strip()
     destination = payload['destination']
     due = _parse_time(payload['due'])
-    if (not enabled() or row['event_type']!=EVENT or payload['version']!=1
+    if ((not briefing and not enabled()) or row['event_type']!=EVENT or payload['version']!=1
             or destination not in DESTINATIONS or _destination(destination)!=payload['binding']
             or mode['mode']!='phase1' or mode['epoch']!=payload['epoch']
-            or (gated and (payload['identity'][len(GATE_IDENTITY_PREFIX):] not in COMPATIBLE_DIGEST_VERSIONS
-                           or payload['group'] != 'hourly'))
+            or (briefing and (not gated or not briefing_bank or destination != 'market_news'))
+            or (gated and (gate_version not in COMPATIBLE_DIGEST_VERSIONS or group not in ('hourly','briefing')
+                           or bool(briefing_bank) != briefing))
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
         return None
     articles = payload['articles']
@@ -535,8 +557,9 @@ def _delivery_content(conn, row, now):
     current = []
     included = []
     parents = {}
-    hourly = payload['group'] == 'hourly'
-    prior = _sent_digest_articles(conn, row, payload, now) if hourly else []
+    hourly = group == 'hourly'
+    prior = _sent_digest_articles(conn, row, payload, now) if hourly or briefing else []
+    briefing_candidates = []
     for index, article in enumerate(articles):
         n = retained.get(article['news_id'])
         if (not n or (n.get('content_hash') or 'v1')!=article['version']
@@ -550,8 +573,11 @@ def _delivery_content(conn, row, now):
         origin = article.get('original_kind')
         if gated:
             verdict = publication_decision(conn,n,origin,article['tickers'])
-            if (verdict is None or verdict.disposition != 'digest'
+            if (verdict is None or verdict.disposition not in ({'direct','digest'} if briefing else {'digest'})
                     or _route(n,origin,article['title']) != destination):
+                continue
+            if briefing and (briefing_key(n['title']) != briefing_bank or _required(n)
+                             or closed_hour(_parse_time(n['published_at'])) != close):
                 continue
         elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
@@ -579,6 +605,9 @@ def _delivery_content(conn, row, now):
                     continue
         guard_enabled = require_facts()
         if guard_enabled and message_reason(n, article['title']):
+            continue
+        if briefing:
+            briefing_candidates.append((_story(n), {**article, 'briefing_bank': briefing_bank}))
             continue
         if not hourly:
             current.append(article)
@@ -617,6 +646,9 @@ def _delivery_content(conn, row, now):
         receipt['published_copy'] = published_copy
         prior.append((story, receipt))
         included.append(receipt)
+    if briefing:
+        current = list(distinct_members(briefing_candidates, prior))
+        included = [{k: article[k] for k in ('news_id','version','title','tickers')} for article in current]
     if not current:
         return None
     text = render(payload['group'],close,current,compact=gated)

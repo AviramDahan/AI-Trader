@@ -25,6 +25,13 @@ gate-created summary is versioned, rechecked at dispatch and cancelled when
 the gate is disabled. Evaluation uses retained source snapshots and
 recorded receipts, with no new provider fetches.
 
+Attributed central-bank remarks from the same source hour can share a short
+bulletin. The first queued remark gives related remarks 18 minutes to arrive.
+Primary rate decisions retain their immediate route. Repeated GDP forecasts
+for the same fiscal period and value use the version with the explicit prior
+value when available. Distinct periods, changed forecasts and new source
+detail remain eligible.
+
 Evaluation
 ----------
 
