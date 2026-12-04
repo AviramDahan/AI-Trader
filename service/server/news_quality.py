@@ -426,7 +426,7 @@ def _public_duplicate(row, facts):
     import jsonschema
 
     duplicate=0
-    peers=recent_events(row, public_gate=publication_gate_enabled())
+    peers = recent_events(row, public_gate=True) if publication_gate_enabled() else recent_events(row)
     if peers:
         dedup_schema=object_schema({'duplicate_of':{'type':'integer','minimum':0},
                                     'material_new_fact':{'type':'boolean'}})
