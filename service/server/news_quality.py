@@ -128,22 +128,42 @@ def public_financial_terms(title_he, source_title):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
     if re.search(r'\bcredit.default swaps?\b|\bCDS\b', source_title, re.I):
         return bool(re.search(r'מרווח.{0,10}\bCDS\b|חוזי החלף|חוזי ביטוח|ביטוח מפני חדלות פירעון', title_he, re.I))
+    if re.search(r'\bexpects? (?:an? )?delay\b', source_title, re.I):
+        from news_publication_gate import regulatory_filing_delay_status
+
+        if regulatory_filing_delay_status(source_title) == 'expected_delay':
+            return bool(re.search(r'צופ(?:ה|ים|ות)|צפו(?:י|יה|יים|יות)|ציפי|צפי|מעריכ|הערכ|עשו(?:י|יה|יים|יות)|עלול',
+                                  title_he) and re.search(r'עיכוב|תתעכב|תעוכב|יידח|תידח|ידח|דחיי', title_he))
     return True
 
 
-def recent_events(row):
+def recent_events(row, *, public_gate=False):
     """Bound comparison by publication window and subject, not a news quota."""
     published = datetime.fromisoformat(row['published_at'].replace('Z', '+00:00'))
     cutoff = (published - timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
     upper = (published + timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
     conn = get_db_connection()
     try:
-        rows = [dict(r) for r in conn.execute("""SELECT * FROM scanner_news
+        # An alert row can be reserved before editorial admission. A gate
+        # rejection without a viable outbox row isn't a published precedent.
+        gate_filter = """
+          AND (NOT EXISTS(SELECT 1 FROM scanner_news_jobs j WHERE j.news_id=n.id
+                 AND (j.last_error LIKE 'publication_gate_hold:%' OR j.last_error LIKE 'publication_gate_review:%'))
+            OR EXISTS(SELECT 1 FROM scanner_telegram_outbox o
+               WHERE (o.dedupe_key='market-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1')
+                   OR o.dedupe_key LIKE 'stock-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1') || ':%'
+                   OR o.dedupe_key LIKE 'watchlist-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1') || ':%')
+               AND (o.status IN ('pending','sending','sent') OR (o.status='news_digest_member'
+                   AND EXISTS(SELECT 1 FROM scanner_telegram_outbox d WHERE d.dedupe_key=o.message
+                        AND d.status IN ('news_digest_pending','news_digest_sending','sent'))))))
+        """ if public_gate else ''
+        rows = [dict(r) for r in conn.execute(f"""SELECT n.* FROM scanner_news n
             WHERE id!=? AND published_at>=? AND published_at<=?
               AND analysis_status IN ('analyzed','public_translated') AND (
-                EXISTS(SELECT 1 FROM scanner_news_broadcast_alerts a WHERE a.news_id=scanner_news.id)
-                OR EXISTS(SELECT 1 FROM scanner_news_alerts a WHERE a.news_id=scanner_news.id)
-                OR EXISTS(SELECT 1 FROM scanner_news_watchlist_alerts a WHERE a.news_id=scanner_news.id))
+                EXISTS(SELECT 1 FROM scanner_news_broadcast_alerts a WHERE a.news_id=n.id)
+                OR EXISTS(SELECT 1 FROM scanner_news_alerts a WHERE a.news_id=n.id)
+                OR EXISTS(SELECT 1 FROM scanner_news_watchlist_alerts a WHERE a.news_id=n.id))
+              {gate_filter}
               ORDER BY published_at DESC LIMIT 300""",
             (row['id'], cutoff, upper)).fetchall()]
     finally:
@@ -396,10 +416,11 @@ def _review_public_translation(row, facts, draft, *, explain):
 
 def _public_duplicate(row, facts):
     from scanner_engine import _ollama_json
+    from news_publication_gate import enabled as publication_gate_enabled
     import jsonschema
 
     duplicate=0
-    peers=recent_events(row)
+    peers=recent_events(row, public_gate=publication_gate_enabled())
     if peers:
         dedup_schema=object_schema({'duplicate_of':{'type':'integer','minimum':0},
                                     'material_new_fact':{'type':'boolean'}})

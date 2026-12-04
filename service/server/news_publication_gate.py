@@ -19,8 +19,10 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v13'
-COMPATIBLE_DIGEST_VERSIONS = frozenset({'source-publication-v11', 'source-publication-v12', VERSION})
+VERSION = 'source-publication-v14'
+COMPATIBLE_DIGEST_VERSIONS = frozenset({
+    'source-publication-v11', 'source-publication-v12', 'source-publication-v13', VERSION,
+})
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
 YAHOO_PROVIDERS = {'yahoo_priority', 'scanner_yahoo'}
@@ -73,6 +75,16 @@ _REGULATORY_OUTCOME = re.compile(
     rf'\b{_HEALTH_AUTHORITY}\b.{{0,85}}\b(?:approves?|approved|rejects?|rejected|clears?|cleared)\b'
     rf'|\b(?:gets?|receives?|received|wins?|won|secures?|secured)\b.{{0,45}}'
     rf'\b{_HEALTH_AUTHORITY}\s+(?:approval|clearance)\b', re.I)
+_FILING_DELAY = re.compile(
+    r'^.{2,100}?\s+(?P<status>expects? (?:an? )?delay (?:to|in)|'
+    r'(?:announces?|confirms?) (?:an? )?delay (?:to|in)|(?:delays?|delayed|postpones?|postponed))'
+    r'\s+.{0,110}\b(?:submission|filing|application)\b', re.I)
+_REGULATED_FILING = re.compile(
+    rf'\b(?:{_HEALTH_AUTHORITY}|regulatory|marketing authori[sz]ation|'
+    r'drug (?:approval|application|filing|submission)|NDA|BLA|clinical|treatment)\b', re.I)
+_DOUBTFUL_DELAY = re.compile(
+    r'\?|\b(?:may|might|could|would|whether|if|rumou?rs?|unconfirmed|'
+    r'not|denies?|denied|reportedly|according to sources|analysts?|investors?)\b', re.I)
 _AUTHORITY_FINDING = re.compile(
     r'^.{0,85}\b(?:regulator|commission|authority|central bank|federal agency)\s*:\s*'
     r'.{0,30}\b(?:found evidence|found no evidence|reported|concluded)\b'
@@ -236,6 +248,13 @@ def _watchlist_fact(title, subject):
     return None
 
 
+def regulatory_filing_delay_status(passage):
+    match = _FILING_DELAY.match(passage)
+    if not match or not _REGULATED_FILING.search(passage) or _DOUBTFUL_DELAY.search(passage):
+        return ''
+    return 'expected_delay' if match['status'].lower().startswith('expect') else 'reported_delay'
+
+
 def decide(row, topic, *, watched=()):
     """A review outcome preserves uncertainty when the source doesn't establish a decision."""
     if topic not in PUBLIC_TOPICS:
@@ -374,6 +393,11 @@ def decide(row, topic, *, watched=()):
             return Decision('hold', topic, 'price_or_market_recap')
         return Decision('review', topic, watch_reason or 'catalyst_not_established')
     for part in clauses:
+        delay_status = regulatory_filing_delay_status(part)
+        if delay_status and (topic != 'watchlist_news' or subject(part)):
+            reason = ('expected_regulatory_filing_delay' if delay_status == 'expected_delay'
+                      else 'reported_regulatory_filing_delay')
+            return decision('digest', reason, part, delay_status)
         if _MONTHLY_SALES_TOTAL.search(part) and not (_UNCERTAINTY.search(part) or _RESULT_HEDGE.search(part)):
             if not matched or any(_notification_subject({**row, 'title': part}, ticker, name, watchlist=True)
                                   for ticker, name in matched):

@@ -10,7 +10,7 @@ from decimal import Decimal
 
 BROAD_TYPES=frozenset({'market_news','stock_news'})
 CONTROLS=re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')
-RATING=r'(?:strong[ -](?:buy|sell)|buy|sell|hold|neutral|overweight|underweight|outperform|underperform|equal[ -]?weight|market[ -]?perform|קנייה|קניה|מכירה|החזק|ניטרלי|תשואת יתר|תשואת חסר)'
+RATING=r'(?:strong[ -](?:buy|sell)|buy|sell|hold|neutral|overweight|underweight|(?:sector[ -])?(?:outperform|underperform)|equal[ -]?weight|(?:market|sector)[ -]?perform|קנייה|קניה|מכירה|החזק|ניטרלי|תשואת יתר|תשואת חסר)'
 TARGET_PRICE=re.compile(r'\btarget[ -]price\b',re.I)
 _RATED_ISSUER = r'[A-Za-z0-9][^:;!?]{1,95}?'
 _START_WITH_TARGET = re.compile(
@@ -21,6 +21,17 @@ _START_WITH_TARGET = re.compile(
 _RATING_ACTION = re.compile(
     rf'^\s*{_RATED_ISSUER}\s+(?:cuts?|cut|raises?|raised|lowers?|lowered|lifts?|lifted)\s+'
     rf'{_RATED_ISSUER}\s+(?:stock|shares?|(?:equity\s+)?rating)\s+to\s+[“"\x27]?{RATING}\b', re.I)
+_AFTER_RATING = re.compile(
+    rf'^\s*{_RATED_ISSUER}\s+(?:stock|shares?)\s+'
+    r'(?:rises?|rose|gains?|gained|climbs?|climbed|jumps?|jumped|'
+    r'falls?|fell|drops?|dropped|slides?|slid|up|down)'
+    r'(?:\s+[+-]?\d+(?:\.\d+)?%)?\s+(?:after|following|on)\s+'
+    r'(?P<broker>[A-Za-z][A-Za-z0-9&.\x27 -]{1,64}?)\s+'
+    r'(?:(?P<equity>(?:stock|equity|share)\s+rating)\s+)?(?:upgrade|downgrade)'
+    r'(?:\s*\|FJ)?[.!]?$', re.I)
+_FINANCIAL_FIRM = re.compile(
+    r'\b(?:[a-z]*bank|securities|brokerage|equity research|investment research|analyst)\b', re.I)
+_NON_EQUITY_UPGRADE = re.compile(r'\b(?:software|systems?|platform|product|infrastructure|network|technology|credit)\b', re.I)
 
 
 def enabled():
@@ -67,6 +78,10 @@ def is_analyst_update(title, excerpt=''):
     if re.search(r'(?:העלה|העלתה|הוריד|הורידה|שדרג|שדרגה|הפחית|מעלה|מוריד).{0,35}המלצ.{0,90}'+RATING,headline,re.I):return True
     if re.search(r'(?:החל|החלה).{0,15}לסקר.{0,90}המלצ.{0,20}'+RATING,headline,re.I):return True
     if _START_WITH_TARGET.search(headline) or _RATING_ACTION.search(headline):return True
+    if action := _AFTER_RATING.fullmatch(headline):
+        if action['equity'] or (_FINANCIAL_FIRM.search(action['broker'])
+                                and not _NON_EQUITY_UPGRADE.search(action['broker'])):
+            return True
     context=CONTROLS.sub('',excerpt)[:4000] if isinstance(excerpt,str) else ''
     if (re.search(r'\b(?:upgrad(?:es?|ed)|downgrad(?:es?|ed))\b',headline,re.I)
             and not re.search(r'\b(?:software|devices?|platform|cloud|infrastructure|credit)\b|תוכנה|מכשיר|דירוג אשראי',headline,re.I)

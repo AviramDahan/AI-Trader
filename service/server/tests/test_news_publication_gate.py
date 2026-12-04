@@ -53,6 +53,29 @@ def test_factual_actions_remain_distinct_from_previews(title, disposition, reaso
     assert (result.disposition, result.reason)==(disposition, reason)
 
 
+@pytest.mark.parametrize('title,status', [
+    ('Cedar Bio Expects Delay in US Novera Submission for Lymphoma Treatment', 'expected_delay'),
+    ('Northstar Therapeutics Postpones FDA Filing for its New Treatment', 'reported_delay'),
+    ('Northstar Therapeutics Provides Update on Regulatory Timeline', ''),
+    ('Cedar Bio Could Delay US Novera Submission for Lymphoma Treatment', ''),
+    ('Analysts Expect Delay in Cedar Bio US Submission for Lymphoma Treatment', ''),
+    ('Cedar Bio Does Not Expect Delay in US Novera Submission for Lymphoma Treatment', ''),
+])
+def test_reported_regulatory_delay_preserves_status(title, status):
+    result = decide(item(title, provider='yahoo_priority'), 'stock_news')
+    assert (result.event_status if 'filing_delay' in result.reason else '') == status
+    if status:
+        assert (result.disposition, result.evidence) == ('digest', title)
+
+
+def test_a_company_forecast_of_delay_cannot_be_translated_as_a_completed_delay():
+    from news_quality import public_financial_terms
+
+    original = 'Cedar Bio Expects Delay in US Novera Submission for Lymphoma Treatment'
+    assert public_financial_terms('סידר ביו צופה עיכוב בהגשת הבקשה בארצות הברית', original)
+    assert not public_financial_terms('סידר ביו דחתה את הגשת הבקשה בארצות הברית', original)
+
+
 def test_security_investigation_cannot_establish_a_broader_confirmed_incident():
     title = 'National agency suffers cyberattack'
     excerpt = ('The payments division is investigating a cybersecurity breach and took some systems offline '
