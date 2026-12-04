@@ -220,6 +220,10 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
             return immediate()
         title += ' — ' + fact
     destination = _route(row, kind, title)
+    if destination == 'analyst_update':
+        from news_analyst_presentation import clear_target_comparison
+
+        title = clear_target_comparison(title)
     binding = _destination(destination)
     if not binding:
         return immediate()
@@ -621,6 +625,10 @@ def _delivery_content(conn, row, now):
         guard_enabled = require_facts()
         if guard_enabled and message_reason(n, article['title']):
             continue
+        if destination == 'analyst_update':
+            from news_analyst_presentation import clear_target_comparison
+
+            article = {**article, 'title': clear_target_comparison(article['title'])}
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
             continue

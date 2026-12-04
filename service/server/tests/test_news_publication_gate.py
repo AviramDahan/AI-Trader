@@ -38,6 +38,21 @@ def test_exact_report_conclusion_becomes_digest_and_actual_figures_keep_reports_
     assert (earnings.disposition, earnings.topic) == ('specialist', 'company_report')
 
 
+@pytest.mark.parametrize('title,disposition,reason', [
+    ('Example Securities Initiates Cedar Holdings at Buy With $56 Price Target', 'specialist', 'verified_analyst_action'),
+    ('Vendor Desk Cuts Nova Industries Stock to Underweight', 'specialist', 'verified_analyst_action'),
+    ('Nova Systems initiates cloud upgrade at major facility', 'review', 'material_change_not_established'),
+    ('Cedar Bio reports positive topline results from Phase 3 vaccine trials', 'digest', 'reported_pivotal_trial_results'),
+    ('ORX Drug Meets Goals in 2 Phase III Skin Disease Studies', 'digest', 'reported_pivotal_trial_results'),
+    ('Cedar Bio expects to report positive topline results from Phase 3 drug trials', 'review', 'unconfirmed_development'),
+    ('Cedar Energy Texas Solar Facility Now Operational in Texas', 'digest', 'completed_commercial_operation'),
+    ('North Energy plans to start commercial operations at its wind farm in June', 'review', 'material_change_not_established'),
+])
+def test_factual_actions_remain_distinct_from_previews(title, disposition, reason):
+    result = decide(item(title, provider='yahoo_priority'), 'stock_news')
+    assert (result.disposition, result.reason)==(disposition, reason)
+
+
 def test_security_investigation_cannot_establish_a_broader_confirmed_incident():
     title = 'National agency suffers cyberattack'
     excerpt = ('The payments division is investigating a cybersecurity breach and took some systems offline '

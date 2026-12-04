@@ -1136,6 +1136,44 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         useful = 'שמירה על התחזית משמרת את אומדן המכירות שעליו החברה דיווחה.'
         self.assertIn(useful, news_pipeline._public_news_explanation(dict(row, interpretation_he=useful)))
 
+    def test_one_macro_bulletin_across_sources_without_inference_and_without_invented_consensus(self):
+        from unittest.mock import Mock
+        from news_quality import translate_public_news
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only','STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED':'true','TELEGRAM_PUBLIC_NEWS_REQUIRE_FACTS_ENABLED':'true'}
+        sources = [
+            ('telegram_channels','UNIVERSITY MICHIGAN 1 YR INFLATION PRELIM ACTUAL 2.7% (FORECAST 2.8%, PREVIOUS 2.9%) $MACRO|FJ',''),
+            ('existing_market','US Univ. Of Michigan Sentiment Dec 2026 P: 62.4 (est 59.6; prev 58.8)',
+             ' - Current Conditions: 60.2 (est 58.0; prev 57.3) - 1-Year Inflation: 2.7% (est 2.6%; prev 2.9%)'),
+            ('telegram_channels','U.S. CONSUMER SENTIMENT BEATS EXPECTATIONS IN DECEMBER',
+             'University of Michigan consumer sentiment rose to 62.4 in December.'),
+            ('existing_market','US Univ. Of Michigan Sentiment Dec 2026 P: 61.2 (est 59.6; prev 58.8)',''),
+        ]
+        with patch.dict(os.environ,env), patch('scanner_engine._ollama_json') as model:
+            for ix,(provider,title,excerpt) in enumerate(sources):
+                at = self.clock+timedelta(seconds=ix+2)
+                item = dict(self.item(provider,f'https://example.test/release-{ix}'),title=title,
+                            source_excerpt=excerpt,published_at=at.isoformat())
+                news_pipeline.ingest_items([item],at)
+                news_pipeline.analyze_news_jobs(analyzer=lambda rows:[
+                    translate_public_news(row,explain=True) for row in rows],at=at)
+            model.assert_not_called()
+            notice, = self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news'")
+            send = Mock(return_value='sent')
+            due = self.clock+timedelta(minutes=2)
+            with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(due)),
+                  patch('stock_scanner.settings',return_value={'telegram_enabled':True}),
+                  patch('stock_scanner.send_telegram',send)):
+                self.assertEqual(scanner_engine.process_telegram_outbox(), {'sent':1,'failed':0})
+            send.assert_called_once()
+        assert 'דצמבר 2026' in notice['message']
+        assert 'ציפיות אינפלציה לשנה: בפועל 2.7% · צפי לא אחיד' in notice['message']
+        assert 'מדד אמון הצרכנים: בפועל 62.4 · צפי 59.6 · קודם 58.8' in notice['message']
+        assert 'מדד התנאים הכלכליים הנוכחיים: בפועל 60.2' in notice['message']
+        assert '61.2' not in notice['message']
+
     def test_market_bulletin_omits_a_nearly_identical_summary_and_keeps_explanation(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from telegram_topics import with_news_community_link

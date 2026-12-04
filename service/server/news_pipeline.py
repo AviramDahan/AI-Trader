@@ -1551,10 +1551,13 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _notice_importance(message, row, *, report=False, analyst=False):
     from news_notice_importance import add_importance, news_importance
     from news_quality import source_facts
+    from operation_mode import news_only
 
     facts = source_facts(row)
-    return add_importance(message, news_importance(
-        facts['title'], facts['source_excerpt'], report=report, analyst=analyst))
+    importance = news_importance(facts['title'], facts['source_excerpt'], report=report, analyst=analyst)
+    if news_only() and importance.startswith('חשיבות לא נקבעה ·'):
+        return message
+    return add_importance(message, importance)
 
 
 def _compact_stock_notice(row, *, heading, personal=False):
@@ -1731,10 +1734,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
             return False
     release_bulletin = None
     from news_quality import unvetoed_public_flow
-    if unvetoed_public_flow() and row.get("provider") == "telegram_channels":
-        from news_macro_release_groups import parse, prepare
-        source = _loads(row.get("source_facts_json"), {})
-        release = parse(row.get("title"), source.get("source_excerpt", "") if isinstance(source, dict) else "")
+    if unvetoed_public_flow():
+        from news_macro_release_groups import public_release, prepare
+        from news_quality import source_facts
+        release = public_release(row, source_facts(row))
         if release is not None:
             release_bulletin = prepare(cur, row, release, current)
             if release_bulletin is None:

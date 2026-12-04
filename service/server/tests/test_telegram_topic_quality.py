@@ -67,7 +67,7 @@ def test_analyst_target_comparison_uses_both_values_without_reordering():
 
     title = "בית ההשקעות מעדכן את מחיר היעד ל-86 דולר מתוך 100 דולר"
     assert compact_parts(title, title, "SYN") == [
-        "📊 בית ההשקעות מעדכן את מחיר היעד ל-86 דולר (לעומת 100 דולר קודם)", "מניות: SYN"]
+        "📊 בית ההשקעות מעדכן את מחיר היעד מ־100 ל־86 דולר (ירידה)", "מניות: SYN"]
     assert compact_parts("דיווח על 86 דולר מתוך 100 דולר", "") == [
         "📊 דיווח על 86 דולר מתוך 100 דולר"]
 

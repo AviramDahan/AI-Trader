@@ -140,6 +140,22 @@ _GUIDANCE_UNCHANGED = re.compile(
     r'(?:\s+\$[A-Z][A-Z0-9.-]{0,9})?(?:\s*\|FJ)?\.?$', re.I)
 
 
+_PIVOTAL_READOUT = re.compile(
+    r'\b(?:(?:meets?|met|hits?|hit)\s+(?:its |the )?(?:primary |co-primary )?(?:endpoints?|goals?)\s+'
+    r'in\s+(?:(?:two|2|both|pivotal|its|a)\s+){0,3}(?:phase[ -](?:3|III)|pivotal)\b'
+    r'|(?:announces?|reports?)\s+(?:positive|negative|mixed)\s+(?:top[ -]?line\s+)?'
+    r'results\s+(?:from|in)\s+(?:its\s+)?phase[ -](?:3|III)\b).{2,130}\b(?:trials?|stud(?:y|ies))\b', re.I)
+_FUTURE_OR_RECAP = re.compile(
+    r'\b(?:plans?|intends?|expects?|expected|scheduled|set|due|prepar(?:es?|ing))\s+to\b'
+    r'|\b(?:last month|last year|last quarter|recap|previously announced)\b', re.I)
+_COMMERCIAL_OPERATION = re.compile(
+    r'\b(?:begins?|began|enters?|entered|starts?|started|achieves?|achieved)\s+(?:full\s+)?commercial operations?\b'
+    r'|\bnow\s+(?:fully\s+)?operational\s+in\s+[A-Za-z]', re.I)
+_OPERATING_ASSET = re.compile(
+    r'\b(?:solar|wind|nuclear|battery storage|semiconductor|manufacturing|generating|lng|production)\s+'
+    r'(?:farm|facility|project|plant|terminal|site)\b', re.I)
+
+
 def _source_lines(excerpt):
     return [line.strip() for line in re.split(r'[\n;•]+', excerpt) if line.strip()]
 
@@ -227,14 +243,22 @@ def reported_company_development(title, subject=None):
         return None
     if subject is None and _CREDIT_OUTLOOK.search(claim):
         return EventFact('attributed_credit_outlook_change', 'reported_outlook_change', claim)
+    if match := _COMMERCIAL_OPERATION.search(claim):
+        actor = claim[:match.start()].strip()
+        if (_OPERATING_ASSET.search(claim) and actor and not _DISTANT_ACTOR.search(actor)
+                and not _FUTURE_OR_RECAP.search(claim) and (subject is None or subject(actor))):
+            return EventFact('completed_commercial_operation', 'reported_operation', claim)
     for pattern, kind, status in (
         (_FINANCING, 'quantified_company_financing', 'reported_financing'),
         (_DESIGNATION, 'clinical_fast_track_designation', 'reported_designation'),
+        (_PIVOTAL_READOUT, 'reported_pivotal_trial_results', 'reported_trial_results'),
         (_ENFORCEMENT_SETTLEMENT, 'quantified_enforcement_payment', 'reported_payment'),
         (_WORKFORCE_REDUCTION, 'quantified_workforce_reduction', 'reported_reduction'),
         (_OPERATING_SCOPE, 'concrete_operating_expansion', 'reported_expansion'),
     ):
         if not (match := pattern.search(claim)):
+            continue
+        if pattern is _PIVOTAL_READOUT and _FUTURE_OR_RECAP.search(claim):
             continue
         actor = claim[:match.start()].strip()
         if actor and not _DISTANT_ACTOR.search(actor) and (subject is None or subject(actor)):

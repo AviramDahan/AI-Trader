@@ -274,6 +274,10 @@ def source_reason(row):
 def message_reason(row, text):
     """Test the content Telegram will show, excluding attribution and AI commentary."""
     title = row.get('title') or ''
+    from news_quality import public_financial_terms
+
+    if not public_financial_terms(text, title):
+        return UNGROUNDED
     kind = release_type(title)
     if not kind:
         return None
