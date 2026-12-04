@@ -137,43 +137,49 @@ def public_financial_terms(title_he, source_title):
     return True
 
 
+def _gate_rejected_without_delivery(conn, row):
+    """An alert reservation made before gate review isn't a delivery."""
+    job = conn.execute('SELECT last_error FROM scanner_news_jobs WHERE news_id=?', (row['id'],)).fetchone()
+    if not job or not (job['last_error'] or '').startswith(('publication_gate_hold:', 'publication_gate_review:')):
+        return False
+    version = f"{row['id']}:{row.get('content_hash') or 'v1'}"
+    delivery = conn.execute("""SELECT 1 FROM scanner_telegram_outbox o
+        WHERE (o.dedupe_key=? OR o.dedupe_key LIKE ? OR o.dedupe_key LIKE ?)
+        AND (o.status IN ('pending','sending','sent') OR (o.status='news_digest_member'
+              AND EXISTS(SELECT 1 FROM scanner_telegram_outbox d WHERE d.dedupe_key=o.message
+                         AND d.status IN ('news_digest_pending','news_digest_sending','sent'))))
+        LIMIT 1""", (f'market-news:{version}', f'stock-news:{version}:%', f'watchlist-news:{version}:%')).fetchone()
+    return delivery is None
+
+
 def recent_events(row, *, public_gate=False):
     """Bound comparison by publication window and subject, not a news quota."""
     published = datetime.fromisoformat(row['published_at'].replace('Z', '+00:00'))
     cutoff = (published - timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
     upper = (published + timedelta(hours=36)).isoformat().replace('+00:00', 'Z')
+    stop = {'the','and','with','from','after','that','this','says','stock','stocks','new','its','for'}
+
+    def words(title):
+        return set(re.findall(r'[a-z]{3,}', title.lower())) - stop
+
+    subject = words(row['title'])
     conn = get_db_connection()
     try:
-        # An alert row can be reserved before editorial admission. A gate
-        # rejection without a viable outbox row isn't a published precedent.
-        gate_filter = """
-          AND (NOT EXISTS(SELECT 1 FROM scanner_news_jobs j WHERE j.news_id=n.id
-                 AND (j.last_error LIKE 'publication_gate_hold:%' OR j.last_error LIKE 'publication_gate_review:%'))
-            OR EXISTS(SELECT 1 FROM scanner_telegram_outbox o
-               WHERE (o.dedupe_key='market-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1')
-                   OR o.dedupe_key LIKE 'stock-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1') || ':%'
-                   OR o.dedupe_key LIKE 'watchlist-news:' || CAST(n.id AS TEXT) || ':' || COALESCE(n.content_hash,'v1') || ':%')
-               AND (o.status IN ('pending','sending','sent') OR (o.status='news_digest_member'
-                   AND EXISTS(SELECT 1 FROM scanner_telegram_outbox d WHERE d.dedupe_key=o.message
-                        AND d.status IN ('news_digest_pending','news_digest_sending','sent'))))))
-        """ if public_gate else ''
-        rows = [dict(r) for r in conn.execute(f"""SELECT n.* FROM scanner_news n
+        rows = [dict(r) for r in conn.execute("""SELECT n.* FROM scanner_news n
             WHERE id!=? AND published_at>=? AND published_at<=?
               AND analysis_status IN ('analyzed','public_translated') AND (
                 EXISTS(SELECT 1 FROM scanner_news_broadcast_alerts a WHERE a.news_id=n.id)
                 OR EXISTS(SELECT 1 FROM scanner_news_alerts a WHERE a.news_id=n.id)
                 OR EXISTS(SELECT 1 FROM scanner_news_watchlist_alerts a WHERE a.news_id=n.id))
-              {gate_filter}
               ORDER BY published_at DESC LIMIT 300""",
             (row['id'], cutoff, upper)).fetchall()]
+        scored = [(len(subject & words(r['title'])), r) for r in rows]
+        peers = [r for score, r in sorted(scored, key=lambda v: v[0], reverse=True)[:6] if score >= 2]
+        # Bound the delivery lookup by the original comparison set, even when
+        # the gate is holding many unrelated stories in the publication window.
+        return [peer for peer in peers if not public_gate or not _gate_rejected_without_delivery(conn, peer)]
     finally:
         conn.close()
-    stop = {'the','and','with','from','after','that','this','says','stock','stocks','new','its','for'}
-    def words(title):
-        return set(re.findall(r'[a-z]{3,}', title.lower())) - stop
-    subject = words(row['title'])
-    scored = [(len(subject & words(r['title'])), r) for r in rows]
-    return [r for score, r in sorted(scored, key=lambda v: v[0], reverse=True)[:6] if score >= 2]
 
 
 def checked_duplicate(duplicate, facts, peers):
