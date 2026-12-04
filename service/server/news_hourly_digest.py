@@ -113,7 +113,15 @@ def render(group, close, articles, *, compact=False):
         symbols = ', '.join(article['tickers'])
         update_separator = ' · עדכון · ' if compact else '\n  עדכון · '
         updates = ''.join(update_separator + update for update in article.get('updates', ()))
-        lines.append('• ' + (symbols + ' · ' if symbols else '') + article['title'] + updates)
+        title = article['title']
+        if group == 'briefing':
+            # Repeat neither the heading nor a bare bank attribution. Leave
+            # speaker names, roles, qualifiers and all reported facts intact.
+            bank = briefing_label(articles[0]['briefing_bank'])
+            label = re.match(rf'^\s*{re.escape(bank)}\s*[:：–—]\s*(?=\S)', title)
+            if label:
+                title = title[label.end():]
+        lines.append('• ' + (symbols + ' · ' if symbols else '') + title + updates)
     return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
 

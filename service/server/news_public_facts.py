@@ -141,26 +141,74 @@ def _existing_report_finding(excerpt):
     return _FINDING.search(excerpt) or _HE_ACTION.search(excerpt) or _numbers(excerpt)
 
 
-def exact_document_excerpt(row, sources):
-    """Reuse retained excerpts only for the same URL, headline and release time."""
-    import json
+_OFFICIAL_HOSTS = {
+    'bea': {'bea.gov', 'www.bea.gov', 'apps.bea.gov'},
+    'bls': {'bls.gov', 'www.bls.gov'},
+    'doj': {'justice.gov', 'www.justice.gov'},
+    'ecb': {'ecb.europa.eu', 'www.ecb.europa.eu'},
+    'eia': {'eia.gov', 'www.eia.gov'},
+    'fda': {'fda.gov', 'www.fda.gov'},
+    'federal_reserve': {'federalreserve.gov', 'www.federalreserve.gov'},
+    'ftc': {'ftc.gov', 'www.ftc.gov'},
+}
+
+
+def _release_headline(text):
     from news_evidence import normalized
 
-    title = normalized(row.get('title')).casefold()
-    release = row.get('published_at')
+    return re.sub(r'\s*\|\s*FJ$', '', normalized(text), flags=re.I).casefold()
+
+
+def retained_report_excerpt(row, source, raw):
+    """Require a document link or a matching release from a verified publisher."""
+    from urllib.parse import urlsplit
+
+    from news_evidence import normalized
+    from news_pipeline import _published_time
+    from news_source_links import URL, safe_source_url
+
+    published = _published_time(row.get('published_at'))
+    if (not published or _published_time(source['published_at']) != published
+            or source['provider'] == 'global_voices' or row.get('provider') == 'global_voices'
+            or _release_headline(raw.get('title')) != _release_headline(row.get('title'))):
+        return ''
+    excerpt = URL.sub('', normalized(raw.get('source_excerpt'))).strip()
+    if not excerpt or len(excerpt) > 2000 or not finding_evidence(row['title'], excerpt):
+        return ''
+    if source['url'] == row.get('url'):
+        return excerpt
+
+    # An ingest dedupe key alone is insufficient across URLs. The completing
+    # source must be an existing official adapter with its own release URL or
+    # an issuer's release from the validated wire adapter.
+    link = safe_source_url(source['url'])
+    if not link:
+        return ''
+    host = urlsplit(link).hostname
+    official = host in _OFFICIAL_HOSTS.get(source['provider'], ())
+    from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
+
+    publisher = normalized(raw.get('publisher')).casefold()
+    wire = (source['provider'] == 'yahoo_priority' and host == HOST
+            and (raw.get('source_kind') or source['source_kind']) == SOURCE_KIND and publisher in WIRES)
+    same_publisher = publisher and publisher == normalized(row.get('original_publisher') or row.get('publisher')).casefold()
+    references = {safe_source_url(match.rstrip(').,;')) for match in URL.findall(_excerpt(row))}
+    if not ((official and (same_publisher or link in references)) or (wire and same_publisher)):
+        return ''
+    return excerpt
+
+
+def exact_document_excerpt(row, sources):
+    """Select one unambiguous finding from retained release observations."""
+    import json
+
     found = {}
     for source in sources:
-        if (source['url'] != row.get('url') or source['published_at'] != release
-                or source['provider'] == 'global_voices'):
-            continue
         try:
             raw = json.loads(source['raw_metadata_json'] or '{}')
         except (TypeError, ValueError):
             continue
-        if not isinstance(raw, dict) or normalized(raw.get('title')).casefold() != title:
-            continue
-        excerpt = normalized(raw.get('source_excerpt'))[:1500]
-        if excerpt:
+        if isinstance(raw, dict) and (excerpt := retained_report_excerpt(row, source, raw)):
             found[excerpt.casefold()] = excerpt
     return next(iter(found.values())) if len(found) == 1 else ''
 

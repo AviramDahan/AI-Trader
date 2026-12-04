@@ -1081,8 +1081,10 @@ def _with_report_findings(facts):
 
 def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -> dict[str, int]:
     from news_events.yahoo_press_release import SOURCE_KIND as WIRE_RELEASE
+    from news_public_facts import MISSING, enabled as require_public_facts, retained_report_excerpt, source_reason
 
     stamp = _z(current)
+    complete_reports = require_public_facts()
     inserted = sources = linked = duplicates = rejected_invalid = rejected_date = 0
     by_url, by_key = _existing_news_ids(cur, items)
     for raw in items:
@@ -1137,8 +1139,13 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             wire_missing_on_refresh = (old_facts.get("content_available") == WIRE_RELEASE
                                        and content_available != WIRE_RELEASE
                                        and _normal_title(existing["title"]) == _normal_title(item["title"]))
+            retained_finding_missing_on_refresh = (old_facts.get('excerpt_from_retained_release') is True
+                and item['title'] == existing['title'] and item['published_at'] == existing['published_at']
+                and source_reason({'title': item['title'], 'source_facts_json': _json({
+                    'source_excerpt': item.get('source_excerpt') or ''})}) == MISSING)
             if (old_version and old_version != version and not same_published_content
                     and not excerpt_missing_on_refresh and not wire_missing_on_refresh
+                    and not retained_finding_missing_on_refresh
                     and _canonical_url(existing["url"]) == item["url"]):
                 facts = {"title": item["title"], "source_excerpt": item.get("source_excerpt") or "",
                          "publisher": item["publisher"], "published_at": item["published_at"],
@@ -1191,8 +1198,9 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
         cur.execute("SELECT id,raw_metadata_json FROM scanner_news_sources WHERE provider=? AND url=?", (item["provider"], item["url"]))
         existing_source = cur.fetchone()
         from news_source_metadata import retain
+        previous_source = _loads(existing_source['raw_metadata_json'], {}) if existing_source else {}
         source_metadata=retain({**item,'original_url':raw.get('url',item['url'])},
-            _loads(existing_source['raw_metadata_json'],{}) if existing_source else {},collected_at=stamp)
+                               previous_source,collected_at=stamp)
         if not existing_source:
             cur.execute("""INSERT INTO scanner_news_sources(news_id,source_key,provider,publisher,url,published_at,collected_at,
                         source_kind,headline_only,raw_metadata_json) VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -1204,6 +1212,16 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             cur.execute("""UPDATE scanner_news_sources SET published_at=?,collected_at=?,raw_metadata_json=?
                            WHERE id=?""", (item["published_at"], stamp,
                                            _json(source_metadata), existing_source["id"]))
+        if (complete_reports and existing and item['url'] != existing['url']
+                and source_metadata.get('source_excerpt') != previous_source.get('source_excerpt')
+                and source_reason(dict(existing)) == MISSING
+                and retained_report_excerpt(dict(existing), {**item, 'source_kind': item.get('source_kind')},
+                                            source_metadata)):
+            # A natural source update can wake a factual hold early. The normal
+            # analyzer still checks freshness, agreement and the precise version.
+            cur.execute("""UPDATE scanner_news_jobs SET next_attempt_at=?,updated_at=?
+                WHERE news_id=? AND status='retry' AND last_error=? AND next_attempt_at>?""",
+                (stamp, stamp, news_id, MISSING, stamp))
         for trade_id in trade_ids:
             cur.execute("""INSERT INTO scanner_trade_news(trade_id,news_id,linked_at)
                 VALUES(?,?,?) ON CONFLICT(trade_id,news_id) DO NOTHING""", (trade_id, news_id, stamp))
@@ -1600,13 +1618,13 @@ def _watchlist_alert_message(row: dict[str, Any]) -> str:
 def _stock_broadcast_alert_message(row: dict[str, Any]) -> str:
     from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
     from news_report_routing import is_company_report
+    from operation_mode import news_only
     facts = _loads(row.get('source_facts_json'), {})
     excerpt = facts.get('source_excerpt', '') if isinstance(facts, dict) else ''
     if (analyst_enabled() and is_analyst_update(row['title'], excerpt)
             and not is_company_report(row['title'], excerpt)
             and (row.get('title_he') or row.get('summary_he'))):
         from news_analyst_presentation import compact_parts
-        from operation_mode import news_only
         ticker = row['ticker']
         if news_only():
             from news_only_editorial import analyst_subject_symbol, qualified_copy
@@ -1616,8 +1634,11 @@ def _stock_broadcast_alert_message(row: dict[str, Any]) -> str:
         else:
             title, summary = row.get('title_he'), row.get('summary_he')
         parts = compact_parts(title, summary, ticker)
-        parts.append('פורסם: '+_publication_time_he(row['published_at']))
+        if not news_only():
+            parts.append('פורסם: '+_publication_time_he(row['published_at']))
         return _notice_importance('\n'.join(parts), row, analyst=True)
+    if news_only() and not is_company_report(row['title'], excerpt):
+        return _watchlist_alert_message(row)
     return _compact_stock_notice(row, heading='ידיעה שאינה סיגנל')
 
 
@@ -1811,10 +1832,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         parts.append(explanation)
     # General translation/source limitations live in the pinned topic notice.
     # Never remove attribution or uncertainty from the actual reported facts.
-    if telegram_post:
+    if not news_only() and telegram_post:
         # Keep provenance in storage, but omit channel promotion from the bulletin.
         parts.append(f"פורסם: {_publication_time_he(row['published_at'])}")
-    else:
+    elif not news_only():
         parts.append(f"מקור: {row.get('original_publisher') or row['publisher']}\n"
                      f"פורסם: {_publication_time_he(row['published_at'])}\n{row['url']}")
     if row.get('provider') == 'global_voices':
@@ -2156,15 +2177,15 @@ def _ready_public_release(row, current, stamp):
     with get_db_connection() as conn:
         cur = conn.cursor()
         _begin_news_ingestion(cur)
-        sources = cur.execute("""SELECT url,published_at,provider,raw_metadata_json
-            FROM scanner_news_sources WHERE news_id=? AND url=? ORDER BY id LIMIT 12""",
-            (row['id'], row['url'])).fetchall()
-        excerpt = exact_document_excerpt(row, sources) if len(sources) < 12 else ''
+        sources = cur.execute("""SELECT url,published_at,provider,source_kind,raw_metadata_json
+            FROM scanner_news_sources WHERE news_id=? ORDER BY id LIMIT 17""", (row['id'],)).fetchall()
+        excerpt = exact_document_excerpt(row, sources) if len(sources) < 17 else ''
         if excerpt:
             facts = _loads(row.get('source_facts_json'), {})
-            encoded = _json(_with_report_findings({**facts, 'title': row['title'], 'source_excerpt': excerpt}))
+            encoded = _json(_with_report_findings({**facts, 'title': row['title'], 'source_excerpt': excerpt,
+                                                  'excerpt_from_retained_release': True}))
             revised = {**row, 'source_facts_json': encoded,
-                       'content_hash': _event_version({'title': row['title'], 'source_excerpt': excerpt})}
+                       'content_hash': _sha(f"retained-release|{row['content_hash'] or ''}|{excerpt}")[:20]}
             if not source_reason(revised):
                 cur.execute("""UPDATE scanner_news SET source_facts_json=?, content_hash=?, updated_at=?
                     WHERE id=? AND COALESCE(content_hash,'')=? AND EXISTS (SELECT 1

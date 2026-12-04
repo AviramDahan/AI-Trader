@@ -6,7 +6,7 @@ from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 def retain(item, previous=None, *, collected_at):
     previous=previous or {}
     current={k:item[k] for k in ('title','publisher','published_at','original_url','url',
-        'source_excerpt','provider_tickers','relatedTickers','summary','categories','exchange','cik') if k in item}
+        'source_excerpt','source_kind','provider_tickers','relatedTickers','summary','categories','exchange','cik') if k in item}
     for key in ('provider_tickers','relatedTickers'):
         if key in current:
             values=current[key] if isinstance(current[key],(list,tuple)) else []
@@ -24,6 +24,8 @@ def retain(item, previous=None, *, collected_at):
     # headline is a new observation; never lend the old text to that headline.
     if current.get('title')==previous.get('title') and not str(current.get('source_excerpt') or '').strip():
         current['source_excerpt']=previous.get('source_excerpt','')
+        if current['source_excerpt'] and 'source_kind' in previous:
+            current['source_kind']=previous['source_kind']
     current['collected_at']=collected_at
     current['first_observation']=previous.get('first_observation') or {k:v for k,v in current.items()}
     return current
