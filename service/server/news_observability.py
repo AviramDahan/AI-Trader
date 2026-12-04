@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from datetime import timedelta
 
 from news_events.control import state
+from news_hourly_digest import DESTINATIONS, EVENT as DIGEST, NEWS_KEYS
 from news_public_facts import MISSING, OMITTED, UNGROUNDED, hold_reason
 
 NEWS_LIMIT = 10000
@@ -13,8 +14,10 @@ FILING_LIMIT = 512
 NEWS_TYPES = (
     'market_news', 'stock_news', 'watchlist_news', 'position_news',
     'watchlist_news_correction', 'correction', 'trump_truth_post',
-    'sec_intelligence', 'ownership_activity', 'buyback_activity', 'analyst_update', 'company_report',
+    'sec_intelligence', 'ownership_activity', 'buyback_activity', 'analyst_update', 'company_report', DIGEST,
 )
+_VERSION = re.compile(r'^(?:v1|[0-9a-f]{20})$')
+_TICKER = re.compile(r'^[A-Z][A-Z0-9.-]{0,9}$')
 CANONICAL_ROUTES = frozenset({'market_news', 'portfolio_watchlist', 'important_stock_news'})
 REASONS = frozenset({
     'identity_unverified', 'insufficient_information', 'quality_failed',
@@ -122,15 +125,19 @@ def _delivery(conn, mode, start, end):
     linked = 'links.topic, links.event_id' if mode == 'canonical' else 'NULL AS topic, NULL AS event_id'
     join = 'LEFT JOIN ne_outbox links ON links.dedupe_key=o.dedupe_key' if mode == 'canonical' else ''
     rows = conn.execute(f"""SELECT o.event_type, o.status, o.sent_at, o.created_at, o.last_error,
-            o.dedupe_key, {linked}
+            o.dedupe_key, {linked}, CASE WHEN o.event_type=? AND o.status='sent'
+                AND length(o.message)<=131072 THEN o.message ELSE NULL END receipt
         FROM scanner_telegram_outbox o {join}
         WHERE o.event_type IN ({_params(NEWS_TYPES)}) AND
+            o.status<>'news_digest_member' AND
             ((o.created_at>=? AND o.created_at<?) OR
              (o.status='sent' AND o.sent_at>=? AND o.sent_at<?))
-        LIMIT ?""", (*NEWS_TYPES, start, end, start, end, NEWS_LIMIT + 1)).fetchall()
+        LIMIT ?""", (DIGEST, *NEWS_TYPES, start, end, start, end, NEWS_LIMIT + 1)).fetchall()
     groups = defaultdict(Counter)
     reasons = defaultdict(Counter)
     acknowledged = set()
+    published = defaultdict(lambda: defaultdict(set))
+    missing_digest_receipts = 0
     for row in rows[:NEWS_LIMIT]:
         topic = row['topic']
         key = ('canonical_route', topic) if topic in CANONICAL_ROUTES else ('message_type', row['event_type'])
@@ -150,13 +157,78 @@ def _delivery(conn, mode, start, end):
             if mode == 'canonical':
                 if row['event_id']:
                     acknowledged.add(row['event_id'])
+            elif row['event_type'] == DIGEST:
+                receipts = _digest_receipts(row['receipt'])
+                if not receipts:
+                    missing_digest_receipts += 1
+                for article, version, route, tickers in receipts:
+                    acknowledged.add(article)
+                    published[article][version, route].update(tickers)
             else:
-                match = re.match(r'^(market-news|stock-news|watchlist-news|news):([0-9]{1,18}):', row['dedupe_key'])
-                if match:
-                    acknowledged.add(int(match.group(2)))
+                prefix, _, remainder = row['dedupe_key'].partition(':')
+                match = re.fullmatch(r'([0-9]{1,18}):([^:]+)(?::([^:]*))?', remainder)
+                if prefix == NEWS_KEYS.get(row['event_type']) and match:
+                    article, version, symbols = int(match[1]), match[2], (match[3] or '').split(',')
+                    acknowledged.add(article)
+                    if _VERSION.fullmatch(version):
+                        published[article][version, row['event_type']].update(t for t in symbols if _TICKER.fullmatch(t))
     return (dict(rows=[dict(basis=basis, route=route, counts=dict(counts), reasons=dict(reasons[basis, route]))
                        for (basis, route), counts in sorted(groups.items())],
-                 partial=len(rows) > NEWS_LIMIT), acknowledged)
+                 partial=len(rows) > NEWS_LIMIT), acknowledged, published, missing_digest_receipts)
+
+
+def _digest_receipts(value):
+    try:
+        page = json.loads(value or '{}')
+        articles = page['published_articles']
+        route = page['destination']
+        if page['version'] != 1 or route not in DESTINATIONS or not isinstance(articles, list) or len(articles) > 256:
+            return []
+        receipts = []
+        for article in articles:
+            news_id, version, tickers = article['news_id'], article['version'], article['tickers']
+            if (type(news_id) is not int or not 0 < news_id < 10**18 or not _VERSION.fullmatch(version)
+                    or not isinstance(tickers, list) or len(tickers) > WATCH_LIMIT):
+                return []
+            receipts.append((news_id, version, route, {t for t in tickers if _TICKER.fullmatch(t)}))
+        return receipts
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return []
+
+
+def _source_yield(conn, start, end, acknowledged, published, missing_receipts, partial):
+    # The first provider belongs to the original article row. Alternate source
+    # collection timestamps are refreshed, so cannot establish first arrival.
+    rows = conn.execute("""SELECT id,provider,content_hash,news_category FROM scanner_news
+        WHERE collected_at>=? AND collected_at<? LIMIT ?""", (start, end, NEWS_LIMIT + 1)).fetchall()
+    watch = conn.execute("""SELECT ticker FROM scanner_news_watchlist WHERE enabled=1
+        ORDER BY ticker LIMIT ?""", (WATCH_LIMIT + 1,)).fetchall()
+    active = {row['ticker'] for row in watch[:WATCH_LIMIT]}
+    by_provider = defaultdict(lambda: dict(items=0, topics=Counter(), categories=Counter(), watch=set()))
+    unresolved = 0
+    for row in rows[:NEWS_LIMIT]:
+        item, version = row['id'], row['content_hash'] or 'v1'
+        if item not in acknowledged:
+            continue
+        provider = _safe_provider(row['provider'])
+        routes = [(topic, tickers) for (proof, topic), tickers in published.get(item, {}).items() if proof == version]
+        if provider == 'other' or not routes:
+            unresolved += 1
+            continue
+        counter = by_provider[provider]
+        counter['items'] += 1
+        category = row['news_category']
+        counter['categories'][category if category in {'company', 'macro', 'industry', 'world'} else 'other'] += 1
+        for topic, tickers in routes:
+            counter['topics'][topic] += 1
+            if topic == 'watchlist_news':
+                counter['watch'].update(active & tickers)
+    result = [dict(provider=provider, first_published=data['items'], topics=dict(data['topics']),
+                   categories=dict(data['categories']), watched_tickers=len(data['watch']))
+              for provider, data in sorted(by_provider.items(), key=lambda pair: (-pair[1]['items'], pair[0]))]
+    return dict(rows=result[:48], unlinked_articles=unresolved, unlinked_digest_pages=missing_receipts,
+                partial=bool(partial or unresolved or missing_receipts or len(rows)>NEWS_LIMIT
+                             or len(watch)>WATCH_LIMIT or len(result)>48))
 
 
 def _earnings(conn, start, end):
@@ -209,9 +281,11 @@ def build(conn, now):
     end = _stamp(now)
     start = _stamp(now - timedelta(hours=6))
     report_start = _stamp(now - timedelta(days=30))
-    delivery, acknowledged = _delivery(conn, mode, start, end)
+    delivery, acknowledged, published, missing_receipts = _delivery(conn, mode, start, end)
     sources, report_holds = _sources(conn, mode, start, end, acknowledged)
     sources['partial'] |= delivery['partial']
     return dict(observed_at=now.isoformat(), status='observed', mode=mode,
                 news_hours=6, report_days=30, sources=sources, report_holds=report_holds,
+                source_yield=_source_yield(conn, start, end, acknowledged, published, missing_receipts,
+                                           delivery['partial']) if mode == 'phase1' else None,
                 delivery=delivery, earnings=_earnings(conn, report_start, end))

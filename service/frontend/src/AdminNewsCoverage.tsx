@@ -16,6 +16,7 @@ const labels: Record<string, string> = {
   trump_truth_post: 'טראמפ', sec_intelligence: 'דיווחי SEC ותוצאות', ownership_activity: 'תנועות פנים',
   buyback_activity: 'רכישות עצמיות', analyst_update: 'עדכוני אנליסטים', company_report: 'דיווחי חברות',
   portfolio_watchlist: 'תיק ומעקב', important_stock_news: 'חדשות מניות חשובות',
+  news_digest: 'סיכום חדשות', company: 'חברות', macro: 'מאקרו', industry: 'ענפים', world: 'עולם',
   report_source_empty: 'תוכן המקור חסר', report_finding_unrecognized: 'יש תוכן, לא זוהתה מסקנה',
   public_news_source_fact_missing: 'ממצא חסר במקור',
   public_news_fact_missing_from_message: 'ממצא חסר בתרגום', public_news_fact_not_grounded: 'תרגום אינו תואם למקור',
@@ -31,6 +32,7 @@ export function AdminNewsCoverage({ data, retained }: { data?: NewsObservation; 
     return <section className="ops-infrastructure"><h2>חדשות וכיסוי דוחות</h2><p>המדידה אינה זמינה כרגע.</p></section>
   }
   const { sources, delivery, earnings, report_holds } = data
+  const sourceYield = data.source_yield
   return <section className="ops-infrastructure" aria-label="חדשות וכיסוי דוחות">
     <h2>חדשות וכיסוי דוחות</h2>
     <p>{retained ? 'נתונים שמורים · ' : ''}תצפית מ־<bdi>{opsTime(data.observed_at)}</bdi> · שעון ישראל</p>
@@ -44,10 +46,27 @@ export function AdminNewsCoverage({ data, retained }: { data?: NewsObservation; 
           {sources.rows.map(row => <div className="ops-provider" key={row.provider}>
             <strong><bdi>{row.provider}</bdi></strong>
             <p>{row.receipts} קליטות · {row.items} ידיעות · {row.linked_acknowledged} ידיעות עם אישור שליחה מקושר</p>
+            {sourceYield && <small>פרסומים ששויכו לקליטה ראשונה: {sourceYield.rows.find(provider => provider.provider === row.provider)?.first_published
+              ?? (sourceYield.partial ? 'טרם אומת במדגם' : 0)}</small>}
             <p>{countsLine(row.stages)}</p>
             {Object.keys(row.reasons).length > 0 && <p>{countsLine(row.reasons)}</p>}
             {row.latest_check && <small>מוני המקור בבדיקה האחרונה <bdi>{opsTime(row.latest_check.at)}</bdi><br />{countsLine(row.latest_check.counts)}</small>}
           </div>)}
+        </div>
+      </details>
+      <details className="ops-card">
+        <summary><h3>תרומה ייחודית לפי מקור</h3><p>{data.news_hours} השעות האחרונות</p></summary>
+        <div className="ops-evidence ops-providers">
+          {!sourceYield ? <p>שיוך למקור הראשון אינו זמין במסלול הזה.</p> : <>
+            <p>כל ידיעה נספרת פעם אחת למקור הראשון שקלט אותה אצלנו, כאשר נקלטה וקיבלה אישור שליחה בחלון.</p>
+            {sourceYield.partial && <p>המדגם חלקי. {sourceYield.unlinked_articles} ידיעות ו־{sourceYield.unlinked_digest_pages} סיכומים ללא שיוך ודאי.</p>}
+            {!sourceYield.rows.length && <p>אין ידיעות עם שיוך ואישור שליחה שניתן לאמת בחלון.</p>}
+            {sourceYield.rows.map(row => <div className="ops-provider" key={row.provider}>
+              <strong><bdi>{row.provider}</bdi></strong>
+              <p>{row.first_published} ידיעות ייחודיות · {row.watched_tickers} סימבולים פעילים שקיבלו עדכון בטופיק המעקב</p>
+              <p>{countsLine(row.categories)}<br />{countsLine(row.topics)}</p>
+            </div>)}
+          </>}
         </div>
       </details>
       {report_holds && <details className="ops-card">

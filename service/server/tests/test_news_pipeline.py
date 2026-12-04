@@ -486,6 +486,50 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
             self.assertIn('השלימה את הבדיקה', notice['message'])
 
+    def test_held_report_resumes_with_linked_official_facts_without_a_refetch(self):
+        from news_public_facts import FLAG, MISSING
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', FLAG: 'true',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false'}
+        official = 'https://www.ftc.gov/news/synthetic-progress-report'
+        primary = dict(self.item('telegram_channels', 'https://t.me/synthetic/12'),
+                       title='Agency publishes a new progress report', source_excerpt=official)
+        release = dict(primary, provider='ftc', publisher='Synthetic official agency', url=official,
+                       source_excerpt='The agency completed the inspection of its tracking system.')
+        reviewed = []
+
+        def analyze(rows):
+            reviewed.extend(rows)
+            return [dict(id=r['id'], title_he='הרשות פרסמה דוח התקדמות',
+                         summary_he='הרשות השלימה את הבדיקה של מערכת המעקב', interpretation_he='',
+                         related=True, quality_version=PUBLIC_EDITORIAL_VERSION, _public_translation_only=True)
+                    for r in rows]
+
+        with patch.dict(os.environ, env):
+            news_pipeline.ingest_items([primary], self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyze, at=self.clock)['alerts'], 0)
+            self.assertFalse(reviewed)
+            held, = self.rows('SELECT attempts,last_error FROM scanner_news_jobs')
+            self.assertEqual(held, dict(attempts=0, last_error=MISSING))
+
+            next_at = self.clock + timedelta(minutes=1)
+            unrelated = dict(release, url='https://www.ftc.gov/news/synthetic-other-release')
+            news_pipeline.ingest_items([unrelated], next_at)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyze, at=next_at)['alerts'], 0)
+            self.assertFalse(reviewed)
+
+            news_pipeline.ingest_items([release], next_at)
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyze, at=next_at)['alerts'], 1)
+            facts = json.loads(reviewed[0]['source_facts_json'])
+            self.assertEqual(facts['source_excerpt'], release['source_excerpt'])
+            self.assertTrue(facts['excerpt_from_retained_release'])
+            news_pipeline.ingest_items([primary, release], next_at + timedelta(minutes=1))
+            self.assertEqual(news_pipeline.analyze_news_jobs(analyzer=analyze, at=next_at+timedelta(minutes=16))['alerts'], 0)
+            self.assertEqual(len(reviewed), 1)
+            self.assertEqual(len(self.rows("SELECT id FROM scanner_telegram_outbox WHERE event_type='market_news'")), 1)
+
     def test_yahoo_digest_rechecks_queued_noise_and_keeps_source_facts_after_hour_close(self):
         from news_hourly_digest import FLAG as DIGEST, YAHOO_ONLY_FLAG, closed_hour, delivery_message
         from news_public_facts import FLAG

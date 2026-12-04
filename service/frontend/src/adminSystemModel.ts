@@ -7,6 +7,8 @@ export type NewsObservation =
       sources: NewsSample<{ provider: string; receipts: number; items: number; linked_acknowledged: number; stages: NewsCounts; reasons: NewsCounts
         latest_check: { at: string; counts: NewsCounts } | null }>
       report_holds?: NewsSample<{ provider: string; reasons: NewsCounts }> | null
+      source_yield?: (NewsSample<{ provider: string; first_published: number; topics: NewsCounts
+        categories: NewsCounts; watched_tickers: number }> & { unlinked_articles: number; unlinked_digest_pages: number }) | null
       delivery: NewsSample<{ basis: string; route: string; counts: NewsCounts; reasons: NewsCounts }>
       earnings: NewsSample<{ ticker: string; discovery_checked_at: string | null; counts: NewsCounts | null }> & { mapping_at: string | null }
     }

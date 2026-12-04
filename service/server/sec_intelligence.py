@@ -1106,7 +1106,8 @@ def _company_report_text(text: str) -> str:
     # This SEC comparison producer has no analyst-consensus input. Prior-year
     # values are actual results, never estimates. Do not invent EPS or surprise.
     from operation_mode import news_only
-    if not news_only():
+    compact_notice = news_only()
+    if not compact_notice:
         output.append('🔮 ציפיות האנליסטים\nלא זמין')
     output.append('📋 התוצאות בפועל')
     meanings = set(_PUBLIC_MEANING.values())
@@ -1116,6 +1117,8 @@ def _company_report_text(text: str) -> str:
         compact = re.sub(r'([-+]?\d[\d,]*(?:\.\d+)?) USD',
             lambda match: _public_compact_usd(match[1].replace(',', '')), '\n'.join(kept))
         compact = compact.replace('נוכחי:', 'בפועל:').replace('קודם:', 'בתקופה המקבילה:')
+        if compact_notice:
+            compact = re.sub(r'\nשינוי: ', ' · ', compact)
         output.append(compact)
     return '\n\n'.join(output)
 
