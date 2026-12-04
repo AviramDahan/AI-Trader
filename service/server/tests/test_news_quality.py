@@ -35,6 +35,18 @@ def test_durable_goods_does_not_become_appliances_or_previous_estimate():
     assert quality.terminology_grounded(value,facts)
 
 
+@pytest.mark.parametrize('original,broken,correct', [
+    ('Consumers report lower inflation expectations', 'האינפלציה ירדה', 'ציפיות האינפלציה של הצרכנים ירדו'),
+    ('Bank Two five-year credit default swaps widen', 'סושאלים של בנק שתיים התרחבו',
+     'מרווחי CDS של בנק שתיים התרחבו'),
+    ('Canadian Ivey PMI falls', 'מדד הייצור בקנדה ירד', 'מדד מנהלי הרכש בקנדה ירד'),
+])
+def test_material_translation_terms_keep_scope_and_instrument(original, broken, correct):
+    facts = {'title':original}
+    assert not quality.terminology_grounded({'title_he':broken, 'summary_he':''}, facts)
+    assert quality.terminology_grounded({'title_he':correct, 'summary_he':''}, facts)
+
+
 def test_source_translation_cannot_see_thesis_or_previous_generated_text():
     value=row() | {'summary_he':'invented previous text'}
     with patch('news_quality.recent_events',return_value=[]), patch('scanner_engine._ollama_json',

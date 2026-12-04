@@ -24,6 +24,10 @@ LABELS = {
     'quits_rate': 'שיעור התפטרויות', 'layoffs_level': 'פיטורים',
     'layoffs_rate': 'שיעור פיטורים', 'private': 'בנייה פרטית', 'public': 'בנייה ציבורית',
     'annualized': 'קצב שנתי בטריליוני דולר',
+    'michigan': 'סקר הצרכנים של אוניברסיטת מישיגן', 'sentiment': 'מדד אמון הצרכנים',
+    'conditions': 'מדד התנאים הכלכליים הנוכחיים', 'expectations': 'מדד ציפיות הצרכנים',
+    'inflation_1y': 'ציפיות אינפלציה לשנה', 'inflation_long': 'ציפיות אינפלציה ל־5–10 שנים',
+    'ivey': 'מדד מנהלי הרכש של Ivey בכלל המשק הקנדי', 'ivey_index': 'המדד',
 }
 _PREFIX = r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?U\.?S\.?\s+'
 _MONTH = r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
@@ -43,6 +47,20 @@ _SOURCE_FIELDS = (
 )
 _FIELDS = ('בפועל', 'צפי', 'קודם', 'קודם מתוקן')
 _GROUP = {'jolts': 'jolts', 'construction': 'construction'}
+_FAMILIES = frozenset({'michigan', 'ivey'})
+_MARKET = r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?(?:U\.?S\.?\s+)?'
+_MICHIGAN = r'(?:Univ(?:ersity)?\.?\s+(?:of\s+)?Michigan|U(?:\.|)\s*Michigan)'
+_TAIL = r'(?:\s+\$MACRO)?(?:\s*\|FJ)?[.]?'
+_EDITION = {'prelim': 'ראשוני', 'p': 'ראשוני', 'preliminary': 'ראשוני',
+            'final': 'סופי', 'revised': 'מתוקן'}
+_MICHIGAN_METRICS = {
+    'sentiment': r'(?:Consumer\s+)?Sentiment',
+    'conditions': r'(?:Current\s+)?Conditions?',
+    'expectations': r'(?:Consumer\s+)?Expectations',
+    'inflation_1y': r'1[ -]?(?:Y(?:R)?|YEAR)\s+Inflation(?: Expectations)?',
+    'inflation_long': r'5(?:[–-]10)?[ -]?(?:Y(?:R)?|YEAR)\s+Inflation(?: Expectations)?',
+}
+_FORBIDDEN = re.compile(r'\?|\b(?:preview|could|might|expected to|forecasts? for|scheduled for)\b', re.I)
 
 
 @dataclass(frozen=True)
@@ -50,6 +68,8 @@ class Bulletin:
     family: str
     period: str
     figures: dict
+    edition: str = ''
+    year: str = ''
 
 
 def _value(text):
@@ -58,15 +78,71 @@ def _value(text):
 
 def _values(actual, context):
     forecast = re.search(rf'\b(?:FORECAST|EST\.?)\s+({_NUMBER})', context, re.I)
-    previous = re.search(rf'\b(?:PREVIOUS|PREV)\s+({_NUMBER})', context, re.I)
+    previous = re.search(rf'\b(?:PREVIOUS|PRIOR|PREV)\s+({_NUMBER})', context, re.I)
     revised = re.search(rf'\bPREV R\s+({_NUMBER})', context, re.I)
     return tuple(_value(a) for a in (actual, forecast[1] if forecast else '',
                                      previous[1] if previous else '', revised[1] if revised else ''))
 
 
+def _observation(title, excerpt):
+    if _FORBIDDEN.search(title):
+        return None
+    for metric, metric_label in _MICHIGAN_METRICS.items():
+        match = re.fullmatch(
+            rf'{_MARKET}{_MICHIGAN}\s+{metric_label}'
+            rf'(?:\s+(?P<month>{_MONTH})\.?(?:\s+(?P<year>20\d{{2}}))?)?'
+            rf'(?:\s+(?P<edition>{"|".join(_EDITION)}))?\s*:?\s*(?:(?P<actual_word>ACTUAL)\s+)?'
+            rf'(?P<value>{_NUMBER})\s*\((?P<context>[^)]{{1,120}})\){_TAIL}', title, re.I,
+        )
+        if not match:
+            continue
+        fields = _values(match['value'], match['context'])
+        if not fields[2] or any(v and v.endswith('%') != metric.startswith('inflation_') for v in fields):
+            return None
+        if not (match['actual_word'] or match['month'] or match['edition']):
+            return None
+        figures = {metric: fields}
+        for key, label in _MICHIGAN_METRICS.items():
+            if key == metric:
+                continue
+            sub = re.search(rf'(?:^|\n|\s[-–]\s)\s*{label}:\s*({_NUMBER})\s*\(([^)]{{1,120}})\)',
+                            excerpt, re.I)
+            if sub:
+                details = _values(sub[1], sub[2])
+                if details[2] and all(not v or v.endswith('%') == key.startswith('inflation_') for v in details):
+                    figures[key] = details
+        return Bulletin('michigan', (match['month'] or '')[:3].lower(), figures,
+                        _EDITION.get((match['edition'] or '').lower(), ''), match['year'] or '')
+    match = re.fullmatch(
+        rf'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?(?:Canadian|Canada)\s+(?:Ivey PMI)(?:\s+SA)?'
+        rf'(?:\s+(?P<month>{_MONTH})\.?(?:\s+(?P<year>20\d{{2}}))?)?'
+        rf'\s*:?\s*(?:ACTUAL\s+)?(?P<value>{_NUMBER})\s*\((?P<context>[^)]{{1,120}})\){_TAIL}', title, re.I,
+    )
+    if match:
+        fields = _values(match['value'], match['context'])
+        if fields[2] and all(not v or not v.endswith(('M','%')) for v in fields):
+            return Bulletin('ivey', (match['month'] or '')[:3].lower(), {'ivey_index': fields}, '', match['year'] or '')
+    summary = re.fullmatch(
+        rf'{_MARKET}Consumer Sentiment (?:beats?|misses?) (?:market )?expectations in ({_MONTH}){_TAIL}',
+        title, re.I,
+    )
+    if summary:
+        main = re.search(
+            rf'\b{_MICHIGAN}\s+consumer sentiment\s+(?:rose|fell|climbed|dropped) to '
+            rf'({_NUMBER}) in ({_MONTH})\b', excerpt, re.I,
+        )
+        if main and main[2][:3].lower() == summary[1][:3].lower() and not _value(main[1]).endswith(('M','%')):
+            # A relay's paraphrase identifies the actual and the period. Its
+            # unlabeled comparisons cannot establish a consensus or a prior.
+            return Bulletin('michigan', main[2][:3].lower(), {'sentiment': (_value(main[1]), '', '', '')})
+    return None
+
+
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
+    if bulletin := _observation(title, excerpt):
+        return bulletin
     for metric, name in _NAMES:
         match = re.fullmatch(
             rf'{_PREFIX}(?:(?P<pre>{_MONTH})\.?\s+)?{name}'
@@ -113,6 +189,19 @@ def parse(title, excerpt):
     return None
 
 
+def public_release(row, facts):
+    """Keep existing specialist, licensed and hourly-only provider contracts."""
+    from news_hourly_digest import YAHOO_PROVIDERS
+
+    provider = row.get('provider')
+    if not provider or provider in YAHOO_PROVIDERS | {'global_voices'} or row.get('scope') != 'market':
+        return None
+    release = parse(facts['title'], facts['source_excerpt'])
+    if release and (provider == 'telegram_channels' or release.family in _FAMILIES):
+        return release
+    return None
+
+
 def _equivalent(a, b):
     unit_a, unit_b = (v[-1] if v[-1] in 'M%' else '' for v in (a, b))
     if unit_a != unit_b:
@@ -126,14 +215,18 @@ def _equivalent(a, b):
     return aa.quantize(quantum, rounding=ROUND_HALF_UP) == bb.quantize(quantum, rounding=ROUND_HALF_UP)
 
 
-def combine(old, new):
+def combine(old, new, *, variable_expectations=False):
     """Return combined facts and the additions, or None on conflicting actuals."""
     result, additions = dict(old), {}
     for key, facts in new.items():
         previous = old.get(key, ('', '', '', ''))
-        if any(v and w and not _equivalent(v,w) for v,w in zip(previous,facts)):
+        conflicts = {index for index,(v,w) in enumerate(zip(previous,facts))
+                     if v and w and v != w and (v == '?' or w == '?' or not _equivalent(v,w))}
+        if conflicts - ({1} if variable_expectations else set()):
             return None
         combined = tuple(max((before, after), key=len) for before, after in zip(previous, facts))
+        if 1 in conflicts:
+            combined = (combined[0], '?', *combined[2:])
         result[key] = combined
         if any(after and not before for before, after in zip(previous, facts)):
             additions[key] = combined
@@ -144,12 +237,14 @@ def _same_period(a, b):
     return not a or not b or a == b
 
 
-def render(family, period, figures, *, addition=False):
-    title = '📰 ' + LABELS[family] + (' · ' + MONTHS[period] if period else '')
+def render(family, period, figures, *, addition=False, edition='', year=''):
+    title = '📰 ' + LABELS[family] + (' · ' + MONTHS[period] + (f' {year}' if year else '') if period else '')
+    if edition:
+        title += ' · ' + edition
     if addition:
         title += ' · נתונים נוספים'
     return '\n'.join([title, *(LABELS[k] + ': ' + ' · '.join(
-        f'{field} {v}' for field,v in zip(_FIELDS,figures[k]) if v)
+        f'{field} {v if v != "?" else "לא אחיד"}' for field,v in zip(_FIELDS,figures[k]) if v)
         for k in LABELS if k in figures)])
 
 
@@ -160,9 +255,10 @@ def _rendered_facts(message):
         label, marker, values = line.partition(': ')
         if not marker or label not in reverse:
             continue
-        fields = {part.rpartition(' ')[0]:part.rpartition(' ')[2] for part in values.split(' · ')}
+        fields = dict(part.replace('לא אחיד', '?').rsplit(' ', 1) for part in values.split(' · ')
+                      if ' ' in part)
         values = tuple(fields.get(field, '') for field in _FIELDS)
-        if values[0] and all(not v or re.fullmatch(_NUMBER,v) for v in values):
+        if values[0] and all(not v or (v == '?' and i == 1) or re.fullmatch(_NUMBER,v) for i,v in enumerate(values)):
             facts[reverse[label]] = values
     return facts
 
@@ -178,7 +274,7 @@ def prepare(cur, row, bulletin, now):
         JOIN scanner_news seen ON seen.id=a.news_id
         JOIN scanner_telegram_outbox o
           ON o.dedupe_key=('market-news:' || CAST(seen.id AS TEXT) || ':' || a.event_version)
-        WHERE a.channel='market' AND seen.provider='telegram_channels'
+        WHERE a.channel='market'
           AND seen.published_at BETWEEN ? AND ?
           AND o.status IN ('pending','retry','sending','sent')
         ORDER BY o.id DESC LIMIT 80
@@ -187,6 +283,8 @@ def prepare(cur, row, bulletin, now):
     pending = None
     used_in_prior_send = False
     period = bulletin.period
+    edition, year = bulletin.edition, bulletin.year
+    variable_expectations = bulletin.family in _FAMILIES
     label = '📰 ' + LABELS[bulletin.family]
     for entry in prior:
         if not entry['message'].startswith(label):
@@ -198,24 +296,33 @@ def prepare(cur, row, bulletin, now):
         if not original or original.family != bulletin.family:
             continue
         recorded_period=recorded_period or original.period
-        if not _same_period(period,recorded_period):
+        recorded_edition = next((value for value in set(_EDITION.values()) if ' · '+value in body_title), original.edition)
+        matched_year = re.search(r'\b20\d{2}\b', body_title)
+        recorded_year = matched_year[0] if matched_year else original.year
+        if not (_same_period(period,recorded_period) and _same_period(edition,recorded_edition)
+                and _same_period(year,recorded_year)):
             continue
         recorded = _rendered_facts(entry['message'])
-        fits = combine(recorded, bulletin.figures)
-        combined = combine(seen, recorded)
+        fits = combine(recorded, bulletin.figures, variable_expectations=variable_expectations)
+        if not fits and variable_expectations:
+            # Conflicting actuals in copies of the same release are unresolved.
+            # An explicitly labeled revised/final release has its own edition.
+            return None
+        combined = combine(seen, recorded, variable_expectations=variable_expectations)
         if not fits or not combined:
             continue
         period = period or recorded_period
+        edition, year = edition or recorded_edition, year or recorded_year
         seen = combined[0]
         if entry['status']=='pending' and entry['attempts']==0 and pending is None:
             pending=entry
         else:
             used_in_prior_send = True
-    combined, extra = combine(seen, bulletin.figures)
+    combined, extra = combine(seen, bulletin.figures, variable_expectations=variable_expectations)
     if pending is not None and not used_in_prior_send:
         cur.execute("""UPDATE scanner_telegram_outbox SET message=?
                        WHERE id=? AND status='pending' AND attempts=0 AND message=?""",
-                    (render(bulletin.family,period,combined),pending["outbox_id"],pending["message"]))
+                    (render(bulletin.family,period,combined,edition=edition,year=year),pending["outbox_id"],pending["message"]))
         if cur.rowcount:
             return None
-    return render(bulletin.family,period,extra,addition=bool(seen)) if extra else None
+    return render(bulletin.family,period,extra,addition=bool(seen),edition=edition,year=year) if extra else None
