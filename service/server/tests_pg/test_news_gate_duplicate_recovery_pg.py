@@ -111,5 +111,5 @@ def test_yahoo_rating_action_under_price_headline_enters_analyst_digest(pg, monk
         source = dict(cur.execute('SELECT * FROM scanner_news').fetchone())
         key = f"market-news:{source['id']}:v1"
         assert queue_or_send(cur, source, key, 'market_news', title, at, title=title)
-        payload, = cur.execute("SELECT message FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchone()
+        payload = cur.execute("SELECT message FROM scanner_telegram_outbox WHERE event_type='news_digest'").fetchone()['message']
         assert json.loads(payload)['destination'] == 'analyst_update'
