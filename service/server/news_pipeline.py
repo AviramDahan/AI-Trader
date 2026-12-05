@@ -2010,7 +2010,7 @@ def _expire_public_news_jobs(cur, stamp, cutoff, day_start):
     if not rows:
         return
     slots = ','.join('?' for _ in rows)
-    cur.execute(f"UPDATE scanner_news_jobs SET status='stale_skipped',updated_at=? WHERE id IN ({slots})",
+    cur.execute(f"UPDATE scanner_news_jobs SET status='stale_skipped',last_error='stale_content',updated_at=? WHERE id IN ({slots})",
                 (stamp, *(row['job_id'] for row in rows)))
     cur.execute(f"UPDATE scanner_news SET analysis_status='stale_skipped',updated_at=? WHERE id IN ({slots})",
                 (stamp, *(row['news_id'] for row in rows)))
@@ -2044,6 +2044,37 @@ def _retire_market_jobs_without_publishing_evidence(cur, stamp, cutoff):
                         (reason, stamp, row['job_id']))
             cur.execute("UPDATE scanner_news SET analysis_status='irrelevant',updated_at=? WHERE id=?",
                         (stamp, row['id']))
+
+
+def _skip_confirmed_market_copies(rows, current, stamp):
+    from news_publication_gate import enabled
+    from news_publication_receipts import already_sent_exact_market_source
+    from news_quality import public_translation_only
+
+    if not enabled() or not any(public_translation_only(row) for row in rows):
+        return rows
+    retained = []
+    with get_db_connection() as conn:
+        cur = conn.cursor()
+        _begin_news_ingestion(cur)
+        for row in rows:
+            if (not public_translation_only(row) or (row.get('quality_version') or 0) < 0
+                    or row.get('provider') in {None, 'global_voices', 'sec_edgar'}
+                    or not already_sent_exact_market_source(cur, row, current)):
+                retained.append(row)
+                continue
+            cur.execute("""UPDATE scanner_news_jobs SET status='done',last_error='public_news_exact_sent_before_model',
+                updated_at=? WHERE id=? AND status IN ('pending','retry') AND attempts=?
+                AND EXISTS(SELECT 1 FROM scanner_news WHERE id=? AND content_hash=? AND scope='market'
+                    AND ticker IS NULL AND signal_id IS NULL
+                    AND COALESCE(verified_tickers_json,'[]') IN ('[]',''))""",
+                (stamp, row['job_id'], row['attempts'], row['id'], row.get('content_hash')))
+            if cur.rowcount:
+                cur.execute("UPDATE scanner_news SET analysis_status='duplicate_event',updated_at=? WHERE id=?",
+                            (stamp, row['id']))
+            else:
+                retained.append(row)
+    return retained
 
 
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
@@ -2128,6 +2159,10 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     if require_public_facts():
         rows = [ready for row in rows
                 if (ready := _ready_public_release(row, current, stamp)) is not None]
+        if not rows:
+            return {"analyzed": 0, "alerts": 0, "errors": []}
+    if public_cutoff:
+        rows = _skip_confirmed_market_copies(rows, current, stamp)
         if not rows:
             return {"analyzed": 0, "alerts": 0, "errors": []}
     try:

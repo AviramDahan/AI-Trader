@@ -263,6 +263,49 @@ def _rendered_facts(message):
     return facts
 
 
+def digest_increment(conn, source, now):
+    """Project the new figures against rendered, acknowledged direct releases."""
+    from news_pipeline import _published_time, _z
+    from news_quality import source_facts
+
+    facts = source_facts(source)
+    bulletin = parse(facts['title'], facts['source_excerpt'])
+    if not bulletin or not bulletin.period or not bulletin.edition or not bulletin.year:
+        return None
+    observed = _published_time(source['published_at'])
+    if not observed:
+        return None
+    rows = conn.execute("""SELECT seen.title,seen.source_facts_json,o.message
+        FROM scanner_news_broadcast_alerts a JOIN scanner_news seen ON seen.id=a.news_id
+        JOIN scanner_telegram_outbox o
+          ON o.dedupe_key='market-news:' || CAST(seen.id AS TEXT) || ':' || a.event_version
+        WHERE a.channel='market' AND a.event_version=seen.content_hash AND o.status='sent' AND o.sent_at<=?
+          AND seen.published_at BETWEEN ? AND ?
+        ORDER BY o.id DESC LIMIT 32""", (_z(now), _z(observed-WINDOW), _z(observed+WINDOW)))
+    shown = {}
+    for item in rows:
+        if not item['message'].startswith('📰 ' + LABELS[bulletin.family]):
+            continue
+        previous = source_facts(dict(item))
+        original = parse(previous['title'], previous['source_excerpt'])
+        heading = item['message'].splitlines()[0]
+        if (not original or original.family != bulletin.family
+                or f' · {MONTHS[bulletin.period]} {bulletin.year}' not in heading
+                or ' · '+bulletin.edition not in heading):
+            continue
+        combined = combine(shown, _rendered_facts(item['message']), variable_expectations=True)
+        if not combined:
+            return None
+        shown = combined[0]
+    if not shown or not (result := combine(shown, bulletin.figures, variable_expectations=True)):
+        return None
+    extra = result[1]
+    if not extra:
+        return ''
+    return render(bulletin.family, bulletin.period, extra, addition=True,
+                  edition=bulletin.edition, year=bulletin.year).removeprefix('📰 ')
+
+
 def prepare(cur, row, bulletin, now):
     """Return a new payload, or suppress/merge with an exact live outbox row."""
     from news_pipeline import _loads, _parse_time, _z

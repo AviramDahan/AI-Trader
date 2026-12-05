@@ -171,6 +171,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
 
     required = _required(row)
     decision = publication_decision(cur, row, kind, tickers)
+    if decision is not None and decision.reason == 'confirmed_urgent_issuer_release':
+        required = False
     gated_digest = decision is not None and decision.disposition == 'digest'
     if decision is not None and decision.disposition in {'hold', 'review'}:
         if row.get('job_id') is not None:
@@ -319,8 +321,13 @@ def divert_claimed_yahoo(row, now):
         if not lease:
             return True
         source = dict(source)
+        from news_publication_gate import publication_decision
+
         version = source.get('content_hash') or 'v1'
         tickers = (source.get('ticker'),) if fingerprint_key else (parts[3].split(',') if len(parts) == 4 else ())
+        verdict = publication_decision(cur, source, kind, tuple(filter(None, tickers)))
+        if not fingerprint_key and parts[2] == version and verdict and verdict.reason == 'confirmed_urgent_issuer_release':
+            return False
         previous_error = row.get('_claim_previous_error', row.get('last_error'))
         if (not lease['attempts'] and previous_error != 'stale_dispatch_lease_recovered'
                 and (fingerprint_key or parts[2] == version)
@@ -629,6 +636,17 @@ def _delivery_content(conn, row, now):
             from news_analyst_presentation import clear_target_comparison
 
             article = {**article, 'title': clear_target_comparison(article['title'])}
+        increment = None
+        if track_receipts and destination == 'market_news':
+            from news_macro_release_groups import digest_increment
+
+            increment = digest_increment(conn, n, now)
+            if increment == '':
+                continue
+            if increment and not message_reason(n, increment):
+                article = {**article, 'title': increment.replace('\n', ' · ')}
+            else:
+                increment = None
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
             continue
@@ -645,7 +663,7 @@ def _delivery_content(conn, row, now):
 
         story = _story(n)
         detail = hide_relay_branding(n.get('summary_he') or '')
-        parent, addition = _fold_story(story, article, prior, detail)
+        parent, addition = (None, article['title']) if increment else _fold_story(story, article, prior, detail)
         if not addition:
             continue
         published_copy = article['title']

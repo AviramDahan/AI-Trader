@@ -1,6 +1,7 @@
 """Evaluate a public news item against one source-based editorial policy."""
 import os
 import re
+from datetime import date
 from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
@@ -19,9 +20,9 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v14'
+VERSION = 'source-publication-v15'
 COMPATIBLE_DIGEST_VERSIONS = frozenset({
-    'source-publication-v11', 'source-publication-v12', 'source-publication-v13', VERSION,
+    'source-publication-v11', 'source-publication-v12', 'source-publication-v13', 'source-publication-v14', VERSION,
 })
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
@@ -75,6 +76,34 @@ _REGULATORY_OUTCOME = re.compile(
     rf'\b{_HEALTH_AUTHORITY}\b.{{0,85}}\b(?:approves?|approved|rejects?|rejected|clears?|cleared)\b'
     rf'|\b(?:gets?|receives?|received|wins?|won|secures?|secured)\b.{{0,45}}'
     rf'\b{_HEALTH_AUTHORITY}\s+(?:approval|clearance)\b', re.I)
+_EARNINGS_PREVIEW = re.compile(
+    r'\b(?:gear up for|what to expect from|preview)\b.{0,95}\b(?:earnings|results)\b', re.I)
+_EARNINGS_RETROSPECTIVE = re.compile(
+    r'\b(?:revisiting|looking back at)\b.{0,100}\b(?:earnings|results)\b'
+    r'|\b(?:earnings|financial results)\b.{0,50}\b(?:drive|drove|drove its)\b'
+    r'.{0,65}\b(?:outperformance|underperformance)\b', re.I)
+_DATED_RECAP = re.compile(r'^.{0,80}\b(?:recaps?|revisits?|looks back at)\b.{0,100}'
+                          r'\b(?:announced|released|reported) on (20\d{2}-\d{2}-\d{2})[.!]?$', re.I)
+_URGENT_ISSUER_ACTION = re.compile(
+    r'^[^:;!?]{2,80}?\s+(?:files? for (?:chapter 11|bankruptcy)|'
+    r'(?:suspends?|suspended) (?:its )?(?:dividend|operations)|'
+    r'(?:initiates?|announces?) (?:an? )?(?:voluntary |mandatory )?(?:product )?recall of)\b', re.I)
+_CONDITIONAL_ACTION = re.compile(
+    r'\?|\b(?:may|might|could|plans?|proposes?|intends?|preparing|potential|subject to)\b', re.I)
+
+
+def verified_urgent_wire(row, title, excerpt):
+    from urllib.parse import urlsplit
+
+    from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
+    from news_source_links import safe_source_url
+
+    publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
+    return (row.get('provider') == 'yahoo_priority' and row.get('source_kind') == SOURCE_KIND
+            and publisher in WIRES and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST
+            and bool(_URGENT_ISSUER_ACTION.search(title))
+            and not _CONDITIONAL_ACTION.search(title)
+            and not _CONDITIONAL_ACTION.search(excerpt[:180]))
 _FILING_DELAY = re.compile(
     r'^.{2,100}?\s+(?P<status>expects? (?:an? )?delay (?:to|in)|'
     r'(?:announces?|confirms?) (?:an? )?delay (?:to|in)|(?:delays?|delayed|postpones?|postponed))'
@@ -255,6 +284,16 @@ def regulatory_filing_delay_status(passage):
     return 'expected_delay' if match['status'].lower().startswith('expect') else 'reported_delay'
 
 
+def dated_retrospective(title, published_at):
+    match = _DATED_RECAP.fullmatch(title)
+    if not match:
+        return False
+    try:
+        return date.fromisoformat(match[1]) < date.fromisoformat(str(published_at)[:10])
+    except ValueError:
+        return False
+
+
 def decide(row, topic, *, watched=()):
     """A review outcome preserves uncertainty when the source doesn't establish a decision."""
     if topic not in PUBLIC_TOPICS:
@@ -264,12 +303,16 @@ def decide(row, topic, *, watched=()):
     provider = row.get('provider')
     if not title:
         return Decision('hold', topic, 'source_missing')
+    if not excerpt and dated_retrospective(title, row.get('published_at')):
+        return Decision('hold', topic, 'retrospective_without_current_result', title, 'historical_event')
     figures = reported_figures(title, excerpt)
     result_evidence = _reported_result_evidence(title, excerpt)
     if figures and figures.kind == 'compact_earnings_release':
         result_evidence = figures.passage
-    if _RESULTS_SCHEDULE.search(title) and not result_evidence:
+    if (_RESULTS_SCHEDULE.search(title) or _EARNINGS_PREVIEW.search(title)) and not result_evidence:
         return Decision('hold', topic, 'scheduled_results_without_actuals')
+    if not result_evidence and _EARNINGS_RETROSPECTIVE.search(title):
+        return Decision('hold', topic, 'retrospective_without_current_result')
     if topic == 'market_news' and _MACRO_PREVIEW.search(title):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
@@ -363,6 +406,8 @@ def decide(row, topic, *, watched=()):
         if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
             return Decision('hold', topic, 'local_case_without_market_subject')
 
+    if topic in BROAD_TYPES and verified_urgent_wire(row, title, excerpt):
+        return Decision('direct', topic, 'confirmed_urgent_issuer_release', title, 'reported_action')
     if topic != 'watchlist_news' and (disclosure := attributed_company_disclosure(title)):
         lane = 'direct' if disclosure.status == 'reported_inquiry' else 'digest'
         return decision(lane, disclosure.kind, disclosure.passage, disclosure.status)

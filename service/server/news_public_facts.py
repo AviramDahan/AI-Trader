@@ -278,6 +278,9 @@ def message_reason(row, text):
 
     if not public_financial_terms(text, title):
         return UNGROUNDED
+    if re.search(r'\b(?:agrees? to|signed (?:an? |the )?agreement to)\s+(?:sell|acquire|buy|merge|divest)\b',
+                 title, re.I) and re.search(r'השלי(?:ם|מה|מו) את (?:הרכישה|המכירה|המיזוג|העסקה)|העסקה הושלמה', text):
+        return UNGROUNDED
     kind = release_type(title)
     if not kind:
         return None
