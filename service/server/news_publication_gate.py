@@ -79,8 +79,9 @@ _REGULATORY_OUTCOME = re.compile(
 _EARNINGS_PREVIEW = re.compile(
     r'\b(?:gear up for|what to expect from|preview)\b.{0,95}\b(?:earnings|results)\b', re.I)
 _EARNINGS_RETROSPECTIVE = re.compile(
-    r'\b(?:investor letter|fund commentary)\b.{0,180}\b(?:first|second|third|fourth)[ -]quarter\b'
-    r'|\b(?:revisiting|looking back at)\b.{0,100}\b(?:earnings|results)\b', re.I)
+    r'\b(?:revisiting|looking back at)\b.{0,100}\b(?:earnings|results)\b'
+    r'|\b(?:earnings|financial results)\b.{0,50}\b(?:drive|drove|drove its)\b'
+    r'.{0,65}\b(?:outperformance|underperformance)\b', re.I)
 _DATED_RECAP = re.compile(r'^.{0,80}\b(?:recaps?|revisits?|looks back at)\b.{0,100}'
                           r'\b(?:announced|released|reported) on (20\d{2}-\d{2}-\d{2})[.!]?$', re.I)
 _URGENT_ISSUER_ACTION = re.compile(
@@ -310,7 +311,7 @@ def decide(row, topic, *, watched=()):
         result_evidence = figures.passage
     if (_RESULTS_SCHEDULE.search(title) or _EARNINGS_PREVIEW.search(title)) and not result_evidence:
         return Decision('hold', topic, 'scheduled_results_without_actuals')
-    if not result_evidence and _EARNINGS_RETROSPECTIVE.search(title + ' ' + excerpt[:420]):
+    if not result_evidence and _EARNINGS_RETROSPECTIVE.search(title):
         return Decision('hold', topic, 'retrospective_without_current_result')
     if topic == 'market_news' and _MACRO_PREVIEW.search(title):
         return Decision('hold', topic, 'scheduled_release_without_actuals')

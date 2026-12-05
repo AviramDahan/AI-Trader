@@ -56,6 +56,9 @@ def test_previews_and_explicit_retrospectives_cannot_be_published_as_actuals():
     recap = dict(title='Cedar recaps results reported on 2026-11-04', published_at='2026-12-05T09:00:00Z')
     assert decide(recap,'stock_news').event_status=='historical_event'
     assert not decide(dict(recap,published_at='2026-11-04T09:00:00Z'),'stock_news').event_status
+    current = dict(title='Cedar signs a $200 million supply contract',
+                   source_facts_json=json.dumps({'source_excerpt':'The investor letter discussed first quarter growth.'}))
+    assert decide(current,'stock_news').disposition=='direct'
 
 
 def test_macro_increment_keeps_only_novel_fields_and_requires_exact_period():
