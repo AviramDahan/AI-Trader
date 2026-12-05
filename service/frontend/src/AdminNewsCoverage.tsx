@@ -20,6 +20,16 @@ const labels: Record<string, string> = {
   report_source_empty: 'תוכן המקור חסר', report_finding_unrecognized: 'יש תוכן, לא זוהתה מסקנה',
   public_news_source_fact_missing: 'ממצא חסר במקור',
   public_news_fact_missing_from_message: 'ממצא חסר בתרגום', public_news_fact_not_grounded: 'תרגום אינו תואם למקור',
+  public_news_exact_sent_before_model: 'עותק שכבר נמסר, נחסך תרגום',
+  publication_gate_already_sent: 'כבר נמסרה ידיעה על האירוע',
+  retrying_translation: 'תרגום לא שלם',
+  material_change_not_established: 'המקור לא מבהיר מה השתנה',
+  catalyst_not_established: 'לא זוהתה סיבה לתנועת המחיר',
+  watchlist_material_fact_missing: 'אין עובדה מהותית על החברה במעקב',
+  watchlist_subject_not_verified: 'החברה במעקב אינה מזוהה כנושא',
+  scheduled_results_without_actuals: 'צפי לפני הדוח',
+  retrospective_without_current_result: 'סקירה של דוח קודם',
+  unconfirmed_development: 'התפתחות ללא אישור',
   received: 'התקבלו', ingested: 'נשמרו', rejected_assignment: 'שיוך לא אומת', rejected_date: 'תאריך נדחה',
 }
 

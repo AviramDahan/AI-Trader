@@ -24,7 +24,20 @@ REASONS = frozenset({
     'duplicate', 'stale_content', 'news_pipeline_fenced',
     'company_report_requires_structured_filing', 'disabled_by_configuration',
     'missing_credentials', 'news_cutover_fence', 'canonical_safety_rollback', MISSING, OMITTED, UNGROUNDED,
+    'public_news_exact_sent_before_model', 'publication_gate_already_sent', 'retrying_translation',
+    'material_change_not_established', 'catalyst_not_established', 'watchlist_material_fact_missing',
+    'watchlist_subject_not_verified', 'scheduled_results_without_actuals', 'retrospective_without_current_result',
+    'unconfirmed_development', 'report_source_empty', 'report_finding_unrecognized',
 })
+
+
+def editorial_stage_reason(row):
+    reason = row['job_error'] or row['reason']
+    if reason and reason.startswith(('publication_gate_hold:', 'publication_gate_review:')):
+        reason = reason.split(':', 1)[1]
+    if row['stage'] == 'analysis_error' and reason and 'news_public_translation_incomplete' in reason:
+        return 'retrying_translation'
+    return reason
 LEGACY_STAGES = {
     'pending_analysis': 'pending', 'analyzed': 'analyzed', 'analysis_error': 'error',
     'duplicate_event': 'duplicate', 'stale_skipped': 'stale', 'rejected': 'filtered',
@@ -106,8 +119,9 @@ def _sources(conn, mode, start, end, acknowledged):
         reasons = Counter()
         for row in items[provider].values():
             counts[stages.get(row['stage'], 'other')] += 1
-            if row['reason']:
-                reasons[row['reason'] if row['reason'] in REASONS else 'other'] += 1
+            reason = editorial_stage_reason(row) if mode == 'phase1' else row['reason']
+            if reason:
+                reasons[reason if reason in REASONS else 'other'] += 1
         result.append(dict(provider=provider, receipts=count, items=len(items[provider]),
                            linked_acknowledged=sum(item in acknowledged for item in items[provider]),
                            stages=dict(counts), reasons=dict(reasons), latest_check=checks.get(provider)))

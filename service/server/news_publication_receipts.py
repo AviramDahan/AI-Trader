@@ -127,6 +127,23 @@ def history(conn, now):
     return []
 
 
+def already_sent_exact_market_source(conn, row, now):
+    """Save model work only for source facts confirmed for this same audience."""
+    from news_analyst_routing import is_analyst_update
+    from news_events.control import state
+    from news_report_routing import is_company_report
+
+    facts = source_facts(row)
+    title, excerpt = facts['title'], facts['source_excerpt']
+    if is_analyst_update(title, excerpt) or is_company_report(title, excerpt):
+        return False
+    candidate = evidence(row, title, 'market_news', (), state(conn)['epoch'])
+    if not candidate or (excerpt.strip() and not candidate['detail']):
+        return False
+    identity = ('binding', 'epoch', 'day', 'audience', 'title', 'detail')
+    return any(all(prior.get(key) == candidate[key] for key in identity) for prior in history(conn, now))
+
+
 def duplicate(candidate, confirmed):
     if not candidate:
         return False
