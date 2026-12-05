@@ -44,15 +44,15 @@ def test_yahoo_immediate_exception_requires_verified_current_issuer_action(title
 
 def test_previews_and_explicit_retrospectives_cannot_be_published_as_actuals():
     from news_publication_gate import decide
-    from news_quality import public_financial_terms
+    from news_public_facts import UNGROUNDED, message_reason
 
     assert decide({'title':'Gear Up for Cedar Q4 Earnings: Metrics to Watch'}, 'stock_news').reason == (
         'scheduled_results_without_actuals')
     assert decide({'title':'Revisiting Cedar Q2 Earnings and Revenue'}, 'stock_news').reason == (
         'retrospective_without_current_result')
-    original = 'Cedar Agrees to Sell a Semiconductor Facility'
-    assert public_financial_terms('סידר חתמה על הסכם למכירת מתקן', original)
-    assert not public_financial_terms('סידר השלימה את המכירה', original)
+    original = {'title':'Cedar Agrees to Sell a Semiconductor Facility'}
+    assert message_reason(original, 'סידר חתמה על הסכם למכירת מתקן') is None
+    assert message_reason(original, 'סידר השלימה את המכירה') == UNGROUNDED
     recap = dict(title='Cedar recaps results reported on 2026-11-04', published_at='2026-12-05T09:00:00Z')
     assert decide(recap,'stock_news').event_status=='historical_event'
     assert not decide(dict(recap,published_at='2026-11-04T09:00:00Z'),'stock_news').event_status

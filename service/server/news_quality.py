@@ -124,10 +124,6 @@ def terminology_grounded(result, facts):
 
 def public_financial_terms(title_he, source_title):
     """Keep the measurement or instrument explicit in the public headline."""
-    if re.search(r'\b(?:agrees? to|signed (?:an? |the )?agreement to)\s+(?:sell|acquire|buy|merge|divest)\b',
-                 source_title, re.I):
-        return bool(re.search(r'הסכי(?:ם|מה|מו)|הסכם|חתמ(?:ה|ו)? על|מתוכננ|צפו(?:י|יה|יים|יות)', title_he)
-                    and not re.search(r'השלי(?:ם|מה|מו) את (?:הרכישה|המכירה|המיזוג|העסקה)|העסקה הושלמה', title_he))
     if re.search(r'\binflation expectations\b|\bmichigan\b.{0,65}\binflation\b', source_title, re.I):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
     if re.search(r'\bcredit.default swaps?\b|\bCDS\b', source_title, re.I):
