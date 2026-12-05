@@ -274,9 +274,13 @@ def source_reason(row):
 def message_reason(row, text):
     """Test the content Telegram will show, excluding attribution and AI commentary."""
     title = row.get('title') or ''
+    from news_event_evidence import quantified_issuer_forecast
     from news_quality import public_financial_terms
 
     if not public_financial_terms(text, title):
+        return UNGROUNDED
+    if quantified_issuer_forecast(title) and not re.search(
+            r'תחזית|צופ(?:ה|ים|ות)|צפו(?:י|יה|יים|יות)|צפי|מעריכ|הערכ|יעד', text):
         return UNGROUNDED
     if re.search(r'\b(?:agrees? to|signed (?:an? |the )?agreement to)\s+(?:sell|acquire|buy|merge|divest)\b',
                  title, re.I) and re.search(r'השלי(?:ם|מה|מו) את (?:הרכישה|המכירה|המיזוג|העסקה)|העסקה הושלמה', text):
@@ -331,9 +335,18 @@ def outbox_reason(cur, key, event_type, message):
         return None
     parts = key.split(':')
     if len(parts) in (3, 4) and parts[0] == _KEYS[event_type] and parts[1].isdigit():
-        row = cur.execute("SELECT title,source_facts_json FROM scanner_news WHERE id=?", (int(parts[1]),)).fetchone()
+        row = cur.execute("SELECT title,provider,source_facts_json FROM scanner_news WHERE id=?", (int(parts[1]),)).fetchone()
     elif len(parts) == 2 and parts[0] == 'position-news' and event_type == 'position_news':
-        row = cur.execute("SELECT title,source_facts_json FROM scanner_news WHERE fingerprint=?", (parts[1],)).fetchone()
+        row = cur.execute("SELECT title,provider,source_facts_json FROM scanner_news WHERE fingerprint=?", (parts[1],)).fetchone()
     else:
         return None  # Canonical notices use their own retained event version.
-    return message_reason(dict(row), message) if row else None
+    if not row:
+        return None
+    record = dict(row)
+    if record.get('provider') == 'global_voices':
+        from news_publication_gate import publication_decision
+
+        verdict = publication_decision(cur, record, event_type, ())
+        if verdict and verdict.disposition == 'hold':
+            return verdict.reason
+    return message_reason(record, message)

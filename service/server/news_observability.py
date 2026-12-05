@@ -27,7 +27,7 @@ REASONS = frozenset({
     'public_news_exact_sent_before_model', 'publication_gate_already_sent', 'retrying_translation',
     'material_change_not_established', 'catalyst_not_established', 'watchlist_material_fact_missing',
     'watchlist_subject_not_verified', 'scheduled_results_without_actuals', 'retrospective_without_current_result',
-    'unconfirmed_development', 'report_source_empty', 'report_finding_unrecognized',
+    'unconfirmed_development', 'report_source_empty', 'report_finding_unrecognized', 'licensed_no_market_fact',
 })
 
 
