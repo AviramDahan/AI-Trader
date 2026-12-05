@@ -9,6 +9,7 @@ from news_copy import has_source_detail
 from news_event_evidence import (
     attributed_company_disclosure, formal_public_development, reported_company_development,
     reported_figures, reported_supply_disruption, watchlist_business_development,
+    quantified_issuer_forecast, rated_issuer_change,
 )
 from news_events.macro_rules import reported_market_movement, reported_weekly_comparison
 from news_official_macro import bulletin
@@ -20,9 +21,10 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v15'
+VERSION = 'source-publication-v16'
 COMPATIBLE_DIGEST_VERSIONS = frozenset({
-    'source-publication-v11', 'source-publication-v12', 'source-publication-v13', 'source-publication-v14', VERSION,
+    'source-publication-v11', 'source-publication-v12', 'source-publication-v13', 'source-publication-v14',
+    'source-publication-v15', VERSION,
 })
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
@@ -227,8 +229,6 @@ def publication_decision(conn, row, kind, tickers):
     """Evaluate the existing general/watchlist destination in Phase 1."""
     if kind not in {'market_news', 'stock_news', 'watchlist_news'} or not enabled():
         return None
-    if row.get('provider') == 'global_voices':
-        return None  # Licensed translations use their existing attribution template.
     if kind == 'stock_news' and not covers_general_stock(row):
         return None
     from news_events.control import state
@@ -303,6 +303,10 @@ def decide(row, topic, *, watched=()):
     provider = row.get('provider')
     if not title:
         return Decision('hold', topic, 'source_missing')
+    if provider == 'global_voices':
+        if topic == 'market_news' and market_has_material_fact(title, excerpt):
+            return Decision('direct', topic, 'licensed_material_market_news', title)
+        return Decision('hold', topic, 'licensed_no_market_fact')
     if not excerpt and dated_retrospective(title, row.get('published_at')):
         return Decision('hold', topic, 'retrospective_without_current_result', title, 'historical_event')
     figures = reported_figures(title, excerpt)
@@ -317,7 +321,7 @@ def decide(row, topic, *, watched=()):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
-    if is_analyst_update(title, excerpt):
+    if not rated_issuer_change(title) and is_analyst_update(title, excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
     if result_evidence:
         return Decision('specialist', 'company_report', 'reported_period_and_figures',
@@ -363,6 +367,10 @@ def decide(row, topic, *, watched=()):
             return any(_notification_subject({**row, 'title': text}, ticker, name,
                        watchlist=True, allow_question=True) for ticker, name in matched)
 
+        for part in clauses:
+            for recognize in (rated_issuer_change, quantified_issuer_forecast):
+                if development := recognize(part, subject):
+                    return decision('digest', development.kind, development.passage, development.status)
         if watch_fact := _watchlist_fact(title, subject):
             return decision(*watch_fact)
         if development := formal_public_development(title, excerpt, subject=subject):
@@ -406,6 +414,11 @@ def decide(row, topic, *, watched=()):
         if _LOCAL_CRIMINAL_NOTICE.search(title) and not _MARKET_CONNECTION.search(title + ' ' + excerpt):
             return Decision('hold', topic, 'local_case_without_market_subject')
 
+    if topic in BROAD_TYPES:
+        for part in clauses:
+            for recognize in (rated_issuer_change, quantified_issuer_forecast):
+                if development := recognize(part):
+                    return decision('digest', development.kind, development.passage, development.status)
     if topic in BROAD_TYPES and verified_urgent_wire(row, title, excerpt):
         return Decision('direct', topic, 'confirmed_urgent_issuer_release', title, 'reported_action')
     if topic != 'watchlist_news' and (disclosure := attributed_company_disclosure(title)):

@@ -115,6 +115,26 @@ _OPERATING_SCOPE = re.compile(
     r'|\b(?:makes?|made|is making)\s+[A-Z][\w.-]*\b.{0,65}\bavailable\s+on[- ]premises\b'
     r'|\b(?:is|becomes?)\s+(?:the\s+)?first confirmed launch partner\s+for\s+'
     r'[\w& -]{3,65}\s+in\s+(?:the\s+)?[A-Z][\w-]*(?:\s+[A-Z][\w-]*){0,3}\b', re.I)
+_CREDIT_CHANGE = re.compile(
+    r"^(?:Moody[’']s(?: Ratings)?|Fitch(?: Ratings)?|S\s*&\s*P(?: Global(?: Ratings)?)?)\s+"
+    r"(?P<action>upgrades?|upgraded|downgrades?|downgraded|cuts?|raises?)\s+"
+    r"(?P<issuer>[^:;?!]{2,85}?)\s+(?:credit (?:rating )?\s*)?(?:to|at)\s+"
+    r"['’‘\"]?(?P<rating>AAA|AA[+-]?|A[+-]?|BBB[+-]?|BB[+-]?|B[+-]?|CCC[+-]?|CC|C|SD|RD|D|"
+    r"Aaa|Aa[123]|A[123]|Baa[123]|Ba[123]|B[123]|Caa[123]|Ca)['’‘\"]?(?![\w+-])"
+    r"(?:\s+(?:from|on|after|following|due to)\s+[^?;]{2,130}|[,.;]?\s*)$", re.I)
+_ISSUER_FORECAST = re.compile(
+    r'^(?P<issuer>[\w &.()\x27’,-]{2,80}?)\s+(?:projects?|forecasts?|sees?|expects?)\s+'
+    r'(?:its\s+)?(?:FY\s*)?(?:20\d{2}\s+)?(?:[^.;!?]{0,45}\s+)?'
+    r'(?P<metric>sales|revenue|(?:adjusted )?EPS|earnings per share|operating margin|free cash flow)\b'
+    r'[^.;!?]{0,38}(?:\d+(?:\.\d+)?\s*%|(?:US)?[$€£]\s*\d+(?:\.\d+)?)', re.I)
+_ISSUER_GROWTH_FORECAST = re.compile(
+    r'^(?P<issuer>[\w &.()\x27’,-]{2,80}?)\s+(?:projects?|forecasts?|sees?|expects?)\s+'
+    r'(?:(?:up to|between)\s+)?\d+(?:\.\d+)?\s*%\s+'
+    r'(?:sales|revenue|earnings)\s+growth\s+(?:in|for)\s+(?:FY\s*)?20\d{2}\b', re.I)
+_FORECAST_PERIOD = re.compile(r'\b(?:20\d{2}|Q[1-4]|(?:next|current) fiscal (?:year|quarter))\b', re.I)
+_FORECAST_NONISSUER = re.compile(
+    r'\b(?:analysts?|wall street|investors?|strategists?|brokers?|research|survey|poll|consensus|could|might|may|'
+    r'reaffirms?|reiterates?|previously|last year|as expected|opinion)\b|\?', re.I)
 _CREDIT_OUTLOOK = re.compile(
     r'^(?:Moody[’\x27]s|Fitch(?: Ratings)?|S&P(?: Global Ratings)?)\s+'
     r'(?:affirms?|reaffirms?)\s+[^;,:?!]{3,80}\s+'
@@ -264,6 +284,28 @@ def reported_company_development(title, subject=None):
         if actor and not _DISTANT_ACTOR.search(actor) and (subject is None or subject(actor)):
             return EventFact(kind, status, claim)
     return None
+
+
+def rated_issuer_change(passage, subject=None):
+    claim = re.sub(r'\s*\|FJ$', '', passage).strip()
+    match = _CREDIT_CHANGE.fullmatch(claim)
+    if not match or _UNESTABLISHED_ACTION.search(claim) or _FUTURE_OR_RECAP.search(claim):
+        return None
+    issuer = match['issuer']
+    if (re.search(r'\b(?:price target|equity rating|stock recommendation)\b', issuer, re.I)
+            or (subject is not None and not subject(issuer))):
+        return None
+    return EventFact('issuer_credit_rating_change', 'reported_credit_rating_action', claim)
+
+
+def quantified_issuer_forecast(passage, subject=None):
+    claim = re.sub(r'\s*\|FJ$', '', passage).strip()
+    match = _ISSUER_FORECAST.match(claim) or _ISSUER_GROWTH_FORECAST.match(claim)
+    if (not match or not _FORECAST_PERIOD.search(claim) or _FORECAST_NONISSUER.search(claim)
+            or _DISTANT_ACTOR.search(match['issuer'])
+            or (subject is not None and not subject(match['issuer']))):
+        return None
+    return EventFact('quantified_issuer_forecast', 'reported_guidance', claim)
 
 
 def reported_supply_disruption(excerpt, subject):

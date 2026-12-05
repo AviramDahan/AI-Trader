@@ -30,6 +30,7 @@ const labels: Record<string, string> = {
   scheduled_results_without_actuals: 'צפי לפני הדוח',
   retrospective_without_current_result: 'סקירה של דוח קודם',
   unconfirmed_development: 'התפתחות ללא אישור',
+  licensed_no_market_fact: 'אין עובדה רלוונטית לשוק במקור',
   received: 'התקבלו', ingested: 'נשמרו', rejected_assignment: 'שיוך לא אומת', rejected_date: 'תאריך נדחה',
 }
 
