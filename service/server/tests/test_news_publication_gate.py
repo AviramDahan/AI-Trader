@@ -76,6 +76,30 @@ def test_a_company_forecast_of_delay_cannot_be_translated_as_a_completed_delay()
     assert not public_financial_terms('סידר ביו דחתה את הגשת הבקשה בארצות הברית', original)
 
 
+def test_historical_dividend_streak_with_income_teaser_is_held():
+    title = ("Cedar Raised Its Dividend 35 Straight Years. Here's How Many Shares You Need "
+             "for $1,000 in Yearly Passive Income.")
+    result = decide(item(title, provider='yahoo_priority'), 'stock_news')
+    assert (result.disposition, result.reason) == ('hold', 'public_news_investment_hypothetical')
+
+
+def test_current_dividend_declaration_is_not_evergreen_teaser():
+    from news_public_noise import public_noise_reason
+
+    title = ("Cedar Declares Quarterly Dividend of $0.75. Here's How Many Shares You Need "
+             "for $1,000 in Yearly Passive Income.")
+    assert public_noise_reason(item(title)) is None
+
+
+def test_market_digest_ticker_labels_require_original_headline_evidence(monkeypatch):
+    from news_hourly_digest import _market_headline_tickers
+
+    issuers = {'MO': 'Altria Group', 'NVDA': 'NVIDIA Corporation'}
+    monkeypatch.setattr('news_pipeline._company_for_ticker', lambda _, ticker: issuers[ticker])
+    row = {'title': 'Altria declares a quarterly dividend of $1.06'}
+    assert _market_headline_tickers(None, row, ['MO', 'NVDA']) == ['MO']
+
+
 def test_security_investigation_cannot_establish_a_broader_confirmed_incident():
     title = 'National agency suffers cyberattack'
     excerpt = ('The payments division is investigating a cybersecurity breach and took some systems offline '

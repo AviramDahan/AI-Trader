@@ -158,6 +158,14 @@ def _route(row, kind, title):
     return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
 
 
+def _market_headline_tickers(cur, row, tickers):
+    from news_pipeline import _company_for_ticker, _notification_subject
+
+    return [ticker for ticker in tickers
+            if _notification_subject(row, ticker, _company_for_ticker(cur, ticker),
+                                     watchlist=True, allow_question=True)]
+
+
 def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', tickers=(), claimed_id=None):
     """Choose exactly one send path, inside the caller's news write transaction."""
     from news_events.control import publication_allowed, state
@@ -222,6 +230,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
             return immediate()
         title += ' — ' + fact
     destination = _route(row, kind, title)
+    if decision is not None and kind == 'stock_news' and destination == 'market_news':
+        tickers = _market_headline_tickers(cur, row, tickers)
     if destination == 'analyst_update':
         from news_analyst_presentation import clear_target_comparison
 
@@ -607,6 +617,8 @@ def _delivery_content(conn, row, now):
                 continue
         elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
+        if track_receipts and origin == 'stock_news' and destination == 'market_news':
+            article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'])}
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
         if destination=='watchlist_news':
