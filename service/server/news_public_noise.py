@@ -43,6 +43,12 @@ _INVESTMENT_HYPOTHETICAL = re.compile(
     r"^(?:if you invest(?:ed)?|here['’]s how many shares of|how much would you need to invest in)\b"
     r".{2,200}\b(?:need|would|could|to generate|to receive|to earn)\b.{0,80}"
     r"(?:dividends?|be worth|a month|a year|by 20\d{2})\s*[.!?]?$", re.I)
+_INCOME_TEASER = re.compile(
+    r"(?:^|[.!?;–—]\s+)here['’]s how many shares\b.{0,150}"
+    r"\b(?:passive income|dividend income|(?:yearly|annual|monthly) dividends?)\b", re.I)
+_CURRENT_PAYOUT = re.compile(
+    r'\b(?:announces?|declares?|declared|raises?|increases?|cuts?|suspends?)\b.{0,65}'
+    r'\b(?:quarterly|monthly|annual|special|cash)\s+dividend\b', re.I)
 _PROMOTIONAL_CATALOG = re.compile(
     r'^.{2,100}\b(?:global|worldwide)\s+strategic\s+business\s+report\s+20\d{2}\s*:\s*'
     r'(?:secure share|capitalize on|capture the|market outlook)\b', re.I)
@@ -78,6 +84,8 @@ def public_noise_reason(row):
     if ownership_filing_stub(row):
         return 'public_news_sec_ownership_metadata'
     title = str(row.get('title') or '').strip()
+    if (teaser := _INCOME_TEASER.search(title)) and not _CURRENT_PAYOUT.search(title[:teaser.start()]):
+        return 'public_news_investment_hypothetical'
     if _CONFERENCE_NOTICE.search(title):
         reason = 'public_news_conference_notice'
     elif _OPINION.search(title):
