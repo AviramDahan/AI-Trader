@@ -545,3 +545,18 @@ def test_financing_copy_must_preserve_staff_level():
     assert message_reason(row, 'קרן המטבע הגיעה להסכמה בדרג המקצועי על הסקירה הראשונה') is None
     assert message_reason(row, 'קרן המטבע אישרה את העברת הכספים')
     assert message_reason(row, 'הושגה הסכמה בדרג המקצועי והמימון הועבר')
+
+
+def test_digest_folds_attributed_financing_updates_without_dropping_new_figures():
+    from news_hourly_digest import _fold_story, _story
+
+    def row(title):
+        return _story(dict(title=title, url='', published_at='2026-12-06T14:14:00Z'))
+
+    first = row("IMF staff reach agreement on second and third reviews under Ukraine's extended fund facility")
+    better = row("IMF staff reach staff-level agreement on second and third reviews of Ukraine's $8.1 billion EFF")
+    original = dict(title='הושגה הסכמה בדרג המקצועי', tickers=[])
+    added = dict(title='הושגה הסכמה בדרג המקצועי על סקירת התוכנית בהיקף 8.1 מיליארד דולר', tickers=[])
+    assert first.market_identity == better.market_identity and first.market_identity
+    assert _fold_story(first, original, [(better, added)], '') == (added, '')
+    assert _fold_story(better, added, [(first, original)], '') == (original, added['title'])

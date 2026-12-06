@@ -398,9 +398,12 @@ class _Story(NamedTuple):
     published_at: datetime | None = None
     comparison_details: frozenset[str] = frozenset()
     projection: Projection | None = None
+    market_identity: tuple[str, ...] = ()
+    market_figures: frozenset[str] = frozenset()
 
 
 def _story(row):
+    from news_confirmed_market_event import confirmed_market_event
     from news_events.model import strong_reference
     from news_pipeline import _published_time
     from news_quality import source_facts
@@ -420,8 +423,12 @@ def _story(row):
         and text != original
         and not re.fullmatch(r'\(?@[\w]+\)?', text)
     ) if comparison else frozenset()
-    return _Story(headline, day, url if strong_reference(url) else '', passages,
-                  comparison, _published_time(row['published_at']) if comparison else None, details, projection(row))
+    event = confirmed_market_event(facts['title'])
+    identity = (event.kind, *event.identity) if event and event.identity else ()
+    figures = frozenset(re.findall(r'(?<![\d.])\d+(?:[.,]\d+)*', headline)) if identity else frozenset()
+    return _Story(headline, day, url if strong_reference(url) else '', passages, comparison,
+                  _published_time(row['published_at']) if (comparison or identity) else None,
+                  details, projection(row), identity, figures)
 
 
 def _same_story(left, right):
@@ -485,6 +492,15 @@ def _fold_story(story, article, prior, detail):
     from news_copy import complementary_text
 
     article_tickers = set(article['tickers'])
+    if story.market_identity and story.published_at:
+        for other, shown in prior:
+            if (other.market_identity == story.market_identity and other.day == story.day
+                    and other.published_at and abs(story.published_at - other.published_at) <= timedelta(hours=1)
+                    and article_tickers <= set(shown['tickers'])):
+                if story.market_figures <= other.market_figures and story.passages <= other.passages:
+                    return shown, ''
+                extra = complementary_text(article['title'], detail, shown.get('published_copy', shown['title']))
+                return shown, article['title'] + (' — ' + ' '.join(extra.split()) if extra else '')
     releases = [(other, shown) for other, shown in prior if _same_release(story, other)
                 and article_tickers <= set(shown['tickers'])]
     if releases:
