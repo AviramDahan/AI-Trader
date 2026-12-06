@@ -7,6 +7,7 @@ import unicodedata
 from datetime import timedelta, timezone
 from decimal import Decimal
 
+from news_confirmed_market_event import confirmed_market_event
 from news_copy import has_source_detail
 from news_events.factual_evidence import FACT
 from news_publication_review import release_comparison
@@ -77,8 +78,9 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     title = _headline(facts['title'])
     excerpt = facts['source_excerpt']
     comparison = release_comparison(facts['title'])
+    market_event = confirmed_market_event(facts['title']) if topic == 'market_news' else None
     if (not binding or not title or _CORRECTION.search(title + ' ' + excerpt)
-            or not (comparison or (len(title.split()) >= 6 and FACT.search(title)))):
+            or not (comparison or market_event or (len(title.split()) >= 6 and FACT.search(title)))):
         return None
     from news_pipeline import _published_time
     from telegram_topics import without_news_metadata
@@ -92,6 +94,11 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     if comparison and not detail and comparison.period:
         structured = _hash('|'.join(str(value.normalize()) if isinstance(value, Decimal) else str(value)
                                     for value in comparison))
+    if market_event and market_event.identity and not detail:
+        # Numbers represent additional facts. Keep an update if figures change,
+        # even when it describes the same entity and action.
+        figures = '|'.join(str(number.normalize()) for number in sorted(_numbers(title)))
+        structured = _hash('|'.join((market_event.kind, *market_event.identity, figures)))
     return dict(binding=binding, epoch=epoch, day=published_at.date().isoformat(),
                 audience=sorted(set(tickers)) if topic in _PERSONAL else [],
                 title=_hash(title), detail=_hash(detail) if detail else '',

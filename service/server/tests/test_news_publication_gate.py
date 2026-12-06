@@ -490,3 +490,73 @@ def test_a_roundup_can_include_real_news_when_the_headline_states_it():
     assert public_noise_reason(item('Stocks to Watch: Synthetic Files for Bankruptcy, Example')) is None
     assert public_noise_reason(item('Central bank cut rates before the interview ends')) is None
     assert public_noise_reason(item('Regulator subpoenas Synthetic; CEO interview ends')) is None
+
+
+@pytest.mark.parametrize('title,reason,status', [
+    ("IMF: staff and Ukrainian authorities reach staff-level agreement on second and third reviews of Ukraine's $8.1 billion EFF|FJ",
+     'official_financing_review_agreement', 'staff_level_agreement'),
+    ('World Bank staff reached agreement on the first review of a credit facility',
+     'official_financing_review_agreement', 'staff_level_agreement'),
+    ('US military aircraft disable Angola-flagged M/T Fogas with precision munitions: CENTCOM|FJ',
+     'attributed_commercial_maritime_action', 'reported_action'),
+    ('Coast Guard detains commercial tanker M/T Cedar Dawn near the strait',
+     'attributed_commercial_maritime_action', 'reported_action'),
+])
+def test_market_gate_accepts_attributed_events_at_their_actual_stage(title, reason, status):
+    result = decide(item(title), 'market_news')
+    assert (result.disposition, result.reason, result.event_status) == ('digest', reason, status)
+
+
+@pytest.mark.parametrize('title', [
+    'IMF staff might reach agreement on the first review of a financing program',
+    'World Bank staff reach agreement on routine procurement policy',
+    'Coast Guard denies it seized the tanker M/T Cedar Dawn near the strait',
+    'Rumor: unidentified forces seized the tanker M/T Cedar Dawn near the strait',
+    'Navy plans to detain tanker M/T Cedar Dawn',
+])
+def test_market_event_does_not_promote_rumors_or_routine_updates(title):
+    from news_confirmed_market_event import confirmed_market_event
+
+    assert confirmed_market_event(title) is None
+
+
+def test_editorial_routes_analyst_target_and_holds_dividend_history(monkeypatch):
+    from news_hourly_digest import _route
+
+    monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED', 'true')
+    monkeypatch.setenv('TELEGRAM_NEWS_YAHOO_HOURLY_ONLY_ENABLED', 'true')
+    monkeypatch.setattr('news_hourly_digest._required', lambda row: True)
+    update = item('BMO Cut Its Vistra Target to $190 From $196. It Still Sees 47% Upside', provider='yahoo_priority')
+    assert decide(update, 'stock_news').topic == 'analyst_update'
+    assert _route(update, 'stock_news', 'מחיר היעד עודכן') == 'analyst_update'
+    for title in ('Agency cuts its spending target to $190 from $196',
+                  'Broker cuts Cedar target to $196 from $190'):
+        assert _route(item(title), 'stock_news', 'מחיר היעד עודכן') == 'market_news'
+    history = item('Cedar Has Raised Its Dividend for 16 Straight Years, but the Raises Keep Getting Smaller')
+    assert decide(history, 'stock_news').reason == 'public_news_dividend_history_without_new_terms'
+    fresh_terms = item(history['title'], 'Cedar declared a quarterly dividend of $0.65 per share with a record date of December 20.')
+    assert decide(fresh_terms, 'stock_news').reason != 'public_news_dividend_history_without_new_terms'
+
+
+def test_financing_copy_must_preserve_staff_level():
+    from news_public_facts import message_reason
+
+    row = item('IMF staff reached staff-level agreement on the first review of the extended fund facility')
+    assert message_reason(row, 'קרן המטבע הגיעה להסכמה בדרג המקצועי על הסקירה הראשונה') is None
+    assert message_reason(row, 'קרן המטבע אישרה את העברת הכספים')
+    assert message_reason(row, 'הושגה הסכמה בדרג המקצועי והמימון הועבר')
+
+
+def test_digest_folds_attributed_financing_updates_without_dropping_new_figures():
+    from news_hourly_digest import _fold_story, _story
+
+    def row(title):
+        return _story(dict(title=title, url='', published_at='2026-12-06T14:14:00Z'))
+
+    first = row("IMF staff reach agreement on second and third reviews under Ukraine's extended fund facility")
+    better = row("IMF staff reach staff-level agreement on second and third reviews of Ukraine's $8.1 billion EFF")
+    original = dict(title='הושגה הסכמה בדרג המקצועי', tickers=[])
+    added = dict(title='הושגה הסכמה בדרג המקצועי על סקירת התוכנית בהיקף 8.1 מיליארד דולר', tickers=[])
+    assert first.market_identity == better.market_identity and first.market_identity
+    assert _fold_story(first, original, [(better, added)], '') == (added, '')
+    assert _fold_story(better, added, [(first, original)], '') == (original, added['title'])

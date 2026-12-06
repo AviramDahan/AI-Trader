@@ -279,6 +279,14 @@ def message_reason(row, text):
 
     if not public_financial_terms(text, title):
         return UNGROUNDED
+    from news_confirmed_market_event import confirmed_market_event
+
+    if (event := confirmed_market_event(title)) and event.status == 'staff_level_agreement':
+        if not (re.search(r'הסכמ|הסכם', text)
+                and re.search(r'דרג.{0,18}מקצועי|בדרג.{0,18}הצוות|צוותי?|ברמת הסגל', text)):
+            return OMITTED
+        if re.search(r'הכסף הועבר|המימון הועבר|ההלוואה הועברה|אושר.{0,25}בדירקטוריון|כבר קיבלה', text):
+            return UNGROUNDED
     if quantified_issuer_forecast(title) and not re.search(
             r'תחזית|צופ(?:ה|ים|ות)|צפו(?:י|יה|יים|יות)|צפי|מעריכ|הערכ|יעד', text):
         return UNGROUNDED

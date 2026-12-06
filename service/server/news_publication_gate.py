@@ -6,6 +6,7 @@ from typing import NamedTuple
 
 from news_analyst_routing import BROAD_TYPES, is_analyst_update
 from news_copy import has_source_detail
+from news_confirmed_market_event import confirmed_market_event
 from news_event_evidence import (
     attributed_company_disclosure, formal_public_development, reported_company_development,
     reported_figures, reported_supply_disruption, watchlist_business_development,
@@ -21,10 +22,10 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v16'
+VERSION = 'source-publication-v17'
 COMPATIBLE_DIGEST_VERSIONS = frozenset({
     'source-publication-v11', 'source-publication-v12', 'source-publication-v13', 'source-publication-v14',
-    'source-publication-v15', VERSION,
+    'source-publication-v15', 'source-publication-v16', VERSION,
 })
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
@@ -389,6 +390,8 @@ def decide(row, topic, *, watched=()):
         if not all(reason in {'watchlist_material_fact_missing', 'watchlist_price_only'} for reason in outcomes):
             return Decision('hold', topic, watch_reason)
     elif topic == 'market_news':
+        if event := confirmed_market_event(title):
+            return decision('digest', event.kind, title, event.status)
         if tariff_proposal(title) or _TARIFF_PROPOSAL_WITH_RATE.search(title):
             return decision('direct', 'formal_policy_proposal', title, 'proposal')
         if development := formal_public_development(title, excerpt, allow_budget=True):

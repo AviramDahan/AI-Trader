@@ -46,6 +46,14 @@ _INVESTMENT_HYPOTHETICAL = re.compile(
 _INCOME_TEASER = re.compile(
     r"(?:^|[.!?;–—]\s+)here['’]s how many shares\b.{0,150}"
     r"\b(?:passive income|dividend income|(?:yearly|annual|monthly) dividends?)\b", re.I)
+_DIVIDEND_STREAK = re.compile(
+    r'\b(?:rais(?:e[sd]?|ing)|grow[sn]?|increas(?:e[sd]?|ing)|hiked|paid)\b'
+    r'.{0,45}\bdividends?\b.{0,45}\b[0-9]+\s+(?:(?:straight|consecutive)\s+years|years\s+in\s+a\s+row)\b', re.I)
+_NEW_DIVIDEND_TERMS = re.compile(
+    r'\b(?:declar(?:es?|ed)|announc(?:es?|ed)|approv(?:es?|ed)|rais(?:es?|ed)|'
+    r'cuts?|reduc(?:es?|ed)|suspends?|suspended)\b[^.!?;]{0,65}\bdividends?\b'
+    r'[^!?;]{0,80}(?:(?:\$|€|£)\s*\d+(?:\.\d+)?\s+per\s+share|'
+    r'\b(?:ex-dividend|record date|payable on)\b)', re.I)
 _CURRENT_PAYOUT = re.compile(
     r'\b(?:announces?|declares?|declared|raises?|increases?|cuts?|suspends?)\b.{0,65}'
     r'\b(?:quarterly|monthly|annual|special|cash)\s+dividend\b', re.I)
@@ -86,6 +94,12 @@ def public_noise_reason(row):
     title = str(row.get('title') or '').strip()
     if (teaser := _INCOME_TEASER.search(title)) and not _CURRENT_PAYOUT.search(title[:teaser.start()]):
         return 'public_news_investment_hypothetical'
+    if _DIVIDEND_STREAK.search(title):
+        from news_quality import source_facts
+
+        excerpt = row.get('source_excerpt') or source_facts(row)['source_excerpt']
+        if not any(_NEW_DIVIDEND_TERMS.search(text) for text in (title, excerpt)):
+            return 'public_news_dividend_history_without_new_terms'
     if _CONFERENCE_NOTICE.search(title):
         reason = 'public_news_conference_notice'
     elif _OPINION.search(title):
