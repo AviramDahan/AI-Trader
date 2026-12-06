@@ -1837,7 +1837,11 @@ async def stock_news_translation_loop() -> None:
         if loop.time()>=next_legacy:
             try:
                 await asyncio.to_thread(ingest_market_news)
-                await asyncio.to_thread(translate_pending_news)
+                from operation_mode import news_only
+
+                translated = await asyncio.to_thread(translate_pending_news)
+                if news_only() and not translated:
+                    set_service_status("news", "no_new", "No fresh legacy headline pending", success=True)
             except Exception as exc:
                 reason = ('legacy_translation_no_hebrew' if isinstance(exc, ValueError)
                           and str(exc) == 'legacy_translation_no_hebrew' else type(exc).__name__)

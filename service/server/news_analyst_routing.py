@@ -29,6 +29,15 @@ _AFTER_RATING = re.compile(
     r'(?P<broker>[A-Za-z][A-Za-z0-9&.\x27 -]{1,64}?)\s+'
     r'(?:(?P<equity>(?:stock|equity|share)\s+rating)\s+)?(?:upgrade|downgrade)'
     r'(?:\s*\|FJ)?[.!]?$', re.I)
+_MONETARY_TARGET_CHANGE = re.compile(
+    rf'^\s*{_RATED_ISSUER}\s+(?P<action>cuts?|lowers?|lowered|reduces?|reduced|'
+    rf'raises?|raised|lifts?|lifted|hikes?|hiked|trims?|trimmed)\s+'
+    rf'{_RATED_ISSUER}\s+(?:price\s+)?target\s+to\s+'
+    r'(?P<currency>(?:US|C|A)?[$€£])\s*(?P<new>\d[\d,]*(?:\.\d+)?)\s+from\s+'
+    r'(?P=currency)\s*(?P<old>\d[\d,]*(?:\.\d+)?)(?![\d.,]\d)\b', re.I)
+_NON_EQUITY_TARGET = re.compile(
+    r'\b(?:revenue|sales|production|emissions?|inflation|spending|capacity|price cap|'
+    r'headcount|recruitment|delivery|budget|funding|energy|exports?|output)\s+target\b', re.I)
 _FINANCIAL_FIRM = re.compile(
     r'\b(?:[a-z]*bank|securities|brokerage|equity research|investment research|analyst)\b', re.I)
 _NON_EQUITY_UPGRADE = re.compile(r'\b(?:software|systems?|platform|product|infrastructure|network|technology|credit)\b', re.I)
@@ -56,6 +65,15 @@ def is_analyst_update(title, excerpt=''):
             or re.search(r'\b(?:my|our) (?:trade|trading|target)|\b(?:trading plan|entry target|take profit|buy zone|stop[ -]loss)\b|תוכנית מסחר|יעד הכניסה|הסטופ',headline,re.I)
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
         return False
+    # Compare the reported values and direction. A trailing upside percentage
+    # does not turn an explicit action into a forecast.
+    if change := _MONETARY_TARGET_CHANGE.search(headline):
+        if _NON_EQUITY_TARGET.search(change[0]):
+            return False
+        new = Decimal(change['new'].replace(',', ''))
+        old = Decimal(change['old'].replace(',', ''))
+        lowered = change['action'].lower().startswith(('cut', 'lower', 'reduc', 'trim'))
+        return new < old if lowered else new > old
     # Price-target changes are explicit actions, not a static target or plan.
     adjusted=re.search(r'\b(?P<action>adjust(?:s|ed)?|trim(?:s|med)?)\b.{0,100}\b(?P<label>price[ -]target|PT)\b.{0,90}\bto\s+'
         r'(?P<new_currency>(?:US|C|A)?[$€£])?\s*(?P<new>[0-9][0-9,]*(?:\.[0-9]+)?)\s+from\s+'

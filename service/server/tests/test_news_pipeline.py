@@ -3002,6 +3002,46 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(recovered["analyzed"], 1)
         self.assertEqual(self.rows("SELECT status FROM scanner_news_jobs")[0]["status"], "done")
 
+    def test_local_completion_503_defers_only_affected_article_across_cycles(self):
+        from ai_routing import LocalUnavailable
+
+        with patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only'}):
+            news_pipeline.ingest_items([self.item()], self.clock)
+
+            rejected = LocalUnavailable('local unavailable', reason='local_transport_failed')
+            rejected.local_completion_503 = True
+            with patch('news_evidence.review', side_effect=rejected):
+                outcome = news_pipeline.analyze_news_jobs(analyzer=news_pipeline._default_analyzer, at=self.clock)
+            self.assertTrue(outcome['deferred'])
+            job = self.rows('SELECT * FROM scanner_news_jobs')[0]
+            self.assertEqual((job['status'], job['attempts']), ('pending', 0))
+            self.assertEqual(job['last_error'], 'local_completion_503_deferred')
+            self.assertEqual(job['next_attempt_at'], news_pipeline._z(self.clock + timedelta(minutes=30)))
+
+            with patch('news_evidence.review') as review:
+                news_pipeline.analyze_news_jobs(analyzer=news_pipeline._default_analyzer,
+                                                at=self.clock + timedelta(minutes=5))
+            review.assert_not_called()
+
+    def test_news_only_never_sends_expired_legacy_headlines_to_model(self):
+        from datetime import datetime, timezone
+
+        now = datetime.now(timezone.utc)
+        with database.get_db_connection() as conn:
+            for index, published in enumerate((now - timedelta(days=30), now - timedelta(minutes=5))):
+                conn.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,
+                    analysis_status,fetched_at) VALUES(?,?,?,?,?,?,?,?)""",
+                    (f'legacy-age-{index}', 'market', f'Headline {index}', 'Source',
+                     f'https://example.test/{index}', published.isoformat(), 'pending_translation', now.isoformat()))
+        with patch.dict(os.environ, {'AI_TRADER_OPERATION_MODE': 'news_only'}), patch.object(
+                scanner_engine, '_ollama_json', return_value={'1': 'כותרת'}) as model:
+            self.assertEqual(scanner_engine.translate_pending_news(), 1)
+            self.assertEqual(model.call_args.args[1], {'1': 'Headline 1'})
+            self.assertEqual(scanner_engine.translate_pending_news(), 0)
+        model.assert_called_once()
+        self.assertEqual(self.rows("SELECT analysis_status FROM scanner_news WHERE fingerprint='legacy-age-0'")[0]
+                         ['analysis_status'], 'pending_translation')
+
     def test_legacy_headline_translation_uses_small_ollama_batches(self):
         conn = database.get_db_connection()
         for index in range(7):

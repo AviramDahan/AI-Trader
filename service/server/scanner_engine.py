@@ -1649,7 +1649,19 @@ def translate_pending_news(limit: int = 5) -> int:
     from news_events.control import active
     if active():return 0 # Canonical analysis owns all news translations.
     conn = get_db_connection(); cur = conn.cursor()
-    cur.execute("SELECT id,title FROM scanner_news WHERE analysis_status='pending_translation' ORDER BY published_at DESC LIMIT ?", (limit,))
+    from operation_mode import news_only
+
+    if news_only():
+        from news_pipeline import _int_env
+
+        max_age = _int_env('STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS', 6, 1, 24)
+        cutoff = (datetime.now(UTC) - timedelta(hours=max_age)).isoformat().replace('+00:00', 'Z')
+        cur.execute("""SELECT id,title FROM scanner_news WHERE analysis_status='pending_translation'
+            AND published_at>=? AND julianday(published_at)>=julianday(?)
+            ORDER BY published_at DESC LIMIT ?""", (cutoff[:10], cutoff, limit))
+    else:
+        cur.execute("""SELECT id,title FROM scanner_news WHERE analysis_status='pending_translation'
+            ORDER BY published_at DESC LIMIT ?""", (limit,))
     rows = [dict(row) for row in cur.fetchall()]; conn.close()
     if not rows:
         return 0

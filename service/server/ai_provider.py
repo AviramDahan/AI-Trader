@@ -116,13 +116,14 @@ def json_completion(system, payload, *, predict=1000, schema=None, task="news",
             if route.provider == 'openrouter' and status == 402:
                 from ai_budget import payment_rejected
                 payment_rejected()
+            completion_503 = getattr(exc, 'local_completion_503', False)
             if attempt + 1 >= max_attempts or not (isinstance(exc, (requests.Timeout, requests.ConnectionError)) or status in {408,429,500,502,503,504}):
                 local_failed = route.provider == 'ollama_relay'
-                route.fallback(fallback_reason(exc))
+                route.fallback(fallback_reason(exc), completion_503=completion_503)
                 error = ValueError("openrouter_transport_failed:"+failure)
                 error.local_fallback_eligible = local_failed
                 raise error from None
-            route.fallback(fallback_reason(exc))
+            route.fallback(fallback_reason(exc), completion_503=completion_503)
             notify_failure=False  # Persist attempt cost/error, wait for bounded retry outcome.
         except (ValueError, KeyError, IndexError, jsonschema.ValidationError) as exc:
             from retry_policy import validation_detail
@@ -134,6 +135,7 @@ def json_completion(system, payload, *, predict=1000, schema=None, task="news",
             if usage_sink is not None:
                 usage_sink['structure_detail']=json.loads(failure).get('structure_detail')
                 usage_sink['json_diagnostic']=json.loads(failure).get('json_diagnostic')
+            completion_503 = getattr(exc, 'local_completion_503', False)
             if attempt + 1 >= max_attempts:
                 if route.provider == 'ollama_relay' and task in {'news','translation'}:
                     from ai_routing import openrouter_fallback_enabled

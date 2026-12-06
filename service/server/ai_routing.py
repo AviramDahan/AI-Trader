@@ -252,14 +252,16 @@ class Route:
         self.fallback_reason = ('canonical_local_fallback' if requested and canonical_fallback else
                                'local_not_ready' if requested and self.provider != 'ollama_relay' else None)
 
-    def fallback(self, reason):
+    def fallback(self, reason, *, completion_503=False):
         if self.provider == 'ollama_relay':
             if self.cloud_provider == 'openrouter' and not openrouter_fallback_enabled():
                 if reason == 'local_schema_failed':
                     return  # Existing bounded repair may still use Ollama.
                 if reason != 'local_context_capacity':
                     failed()
-                raise LocalUnavailable('ollama_failed_openrouter_fallback_disabled',reason=reason)
+                error = LocalUnavailable('ollama_failed_openrouter_fallback_disabled', reason=reason)
+                error.local_completion_503 = completion_503 is True
+                raise error
             if reason != 'local_context_capacity':
                 failed()
             self.provider, self.model = self.cloud_provider, self.cloud_model
@@ -309,6 +311,10 @@ def local_completion(messages, schema, predict, *, validate_response=True):
         if evidence:
             evidence['requested_output_tokens'] = predict
             exc.local_capacity = safe_local_capacity(evidence)
+        raise
+    except requests.RequestException as exc:
+        transport = safe_local_transport_failure(getattr(exc, 'local_transport_failure', None))
+        exc.local_completion_503 = transport.get('http_status') == 503
         raise
     if time.monotonic() > deadline:
         raise requests.Timeout('local_deadline_exceeded')

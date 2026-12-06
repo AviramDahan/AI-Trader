@@ -1530,6 +1530,19 @@ def _local_outage(exc: Exception) -> bool:
             and exc.local_failure_reason != 'local_context_capacity')
 
 
+def _defer_rejected_article(rows, current, stamp):
+    # Keep the existing global outage cooldown, but let a new story get the
+    # next slot instead of repeatedly selecting a rejected source version.
+    with get_db_connection() as conn:
+        for row in rows:
+            conn.execute("""UPDATE scanner_news_jobs
+                SET next_attempt_at=?,last_error='local_completion_503_deferred',updated_at=?
+                WHERE id=? AND status IN ('pending','retry') AND attempts=?
+                AND EXISTS(SELECT 1 FROM scanner_news WHERE id=? AND content_hash=?)""",
+                (_z(current + timedelta(minutes=30)), stamp, row['job_id'], row['attempts'],
+                 row['id'], row['content_hash']))
+
+
 def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     from news_quality import analyze_one
     from news_evidence import review
@@ -1539,7 +1552,8 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             output.append(review(row, analyze_one))
         except Exception as exc:
             if _local_outage(exc):
-                output.append({'id': row['id'], '_local_outage': True})
+                output.append({'id': row['id'], '_local_outage': True,
+                               '_completion_503': getattr(exc, 'local_completion_503', False) is True})
                 break
             # One malformed response must never poison every item in a batch.
             output.append({**getattr(exc, 'news_evidence_meta', {}), 'id': row['id'], '_error': type(exc).__name__ + ':' +
@@ -2169,6 +2183,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
         if _local_outage(exc):
+            if getattr(exc, 'local_completion_503', False) is True:
+                _defer_rejected_article(rows[:1], current, stamp)
             return _defer_news_for_local_outage()
         conn = get_db_connection(); cur = conn.cursor()
         for row in rows:
@@ -2185,6 +2201,10 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         return {"analyzed": 0, "alerts": 0, "errors": [type(exc).__name__]}
     outage = any(isinstance(result, dict) and result.get('_local_outage') is True for result in results)
     if outage:
+        rejected = {result['id'] for result in results if isinstance(result, dict)
+                    and result.get('_local_outage') is True and result.get('_completion_503') is True}
+        if rejected:
+            _defer_rejected_article([row for row in rows if row['id'] in rejected], current, stamp)
         # Preserve both the interrupted article and any remaining jobs in this
         # batch. Durable analysis stages already saved by the reviewer survive.
         completed = {result['id'] for result in results if isinstance(result, dict)
