@@ -135,7 +135,6 @@ def json_completion(system, payload, *, predict=1000, schema=None, task="news",
             if usage_sink is not None:
                 usage_sink['structure_detail']=json.loads(failure).get('structure_detail')
                 usage_sink['json_diagnostic']=json.loads(failure).get('json_diagnostic')
-            completion_503 = getattr(exc, 'local_completion_503', False)
             if attempt + 1 >= max_attempts:
                 if route.provider == 'ollama_relay' and task in {'news','translation'}:
                     from ai_routing import openrouter_fallback_enabled
