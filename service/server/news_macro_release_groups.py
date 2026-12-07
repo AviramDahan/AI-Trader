@@ -27,11 +27,16 @@ LABELS = {
     'michigan': 'סקר הצרכנים של אוניברסיטת מישיגן', 'sentiment': 'מדד אמון הצרכנים',
     'conditions': 'מדד התנאים הכלכליים הנוכחיים', 'expectations': 'מדד ציפיות הצרכנים',
     'inflation_1y': 'ציפיות אינפלציה לשנה', 'inflation_long': 'ציפיות אינפלציה ל־5–10 שנים',
+    'swiss_unemployment': 'אבטלה בשווייץ',
+    'swiss_sa': 'מתואם עונתית',
+    'swiss_nsa': 'ללא תיאום עונתי',
+    'sweden_budget': 'מאזן התקציב בשוודיה',
+    'sweden_balance_sek': 'מאזן (SEK)',
     'ivey': 'מדד מנהלי הרכש של Ivey בכלל המשק הקנדי', 'ivey_index': 'המדד',
 }
 _PREFIX = r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?U\.?S\.?\s+'
 _MONTH = r'Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?'
-_NUMBER = r'[+-]?\d{1,5}(?:\.\d{1,6})?\s*[%M]?'
+_NUMBER = r'[+\-\u2212]?\d{1,5}(?:\.\d{1,6})?\s*[%MBT]?'
 _NAMES = (
     ('jolts', r'JOLTS Job Openings'),
     ('construction', r'Construction Spending(?:\s+MOM|\s+\(M/M\))?'),
@@ -73,12 +78,12 @@ class Bulletin:
 
 
 def _value(text):
-    return re.sub(r'\s+', '', text or '').upper().lstrip('+')
+    return re.sub(r'\s+', '', text or '').upper().replace('−', '-').lstrip('+')
 
 
 def _values(actual, context):
-    forecast = re.search(rf'\b(?:FORECAST|EST\.?)\s+({_NUMBER})', context, re.I)
-    previous = re.search(rf'\b(?:PREVIOUS|PRIOR|PREV)\s+({_NUMBER})', context, re.I)
+    forecast = re.search(rf'\b(?:FORECAST|EST\.?)(?:\s*:\s*|\s+|(?=[+\-\u2212]))({_NUMBER})', context, re.I)
+    previous = re.search(rf'\b(?:PREVIOUS|PRIOR|PREV)(?:\s*:\s*|\s+|(?=[+\-\u2212]))({_NUMBER})', context, re.I)
     revised = re.search(rf'\bPREV R\s+({_NUMBER})', context, re.I)
     return tuple(_value(a) for a in (actual, forecast[1] if forecast else '',
                                      previous[1] if previous else '', revised[1] if revised else ''))
@@ -138,10 +143,36 @@ def _observation(title, excerpt):
     return None
 
 
+_REGIONAL_SERIES = (
+    ('swiss_unemployment', 'swiss_nsa',
+     r'(?:Swiss|Switzerland)\s+Unemployment Rate\s+(?:unadjusted|NSA|not seasonally adjusted)', '%'),
+    ('swiss_unemployment', 'swiss_sa',
+     r'(?:Swiss|Switzerland)\s+Unemployment Rate\s+(?:adjusted|SA|seasonally adjusted)', '%'),
+    ('sweden_budget', 'sweden_balance_sek', r'Sweden\s+Budget Balance\s*\(SEK\)', 'B'),
+)
+
+
+def _regional_release(title):
+    # The lead series and its labeled values are authoritative for this copy.
+    # A relay's excerpt may repeat the release with a different adjustment basis.
+    for family, key, series, unit in _REGIONAL_SERIES:
+        match = re.fullmatch(
+            rf'(?:BREAKING:\s*)?{series}(?:\s+(?P<month>{_MONTH})\.?(?:\s+(?P<year>20\d{{2}}))?)?'
+            rf'\s*:?\s*(?:ACTUAL\s+)?(?P<actual>{_NUMBER})\s*\((?P<context>[^)]{{1,120}})\){_TAIL}',
+            title, re.I)
+        if match:
+            figures = _values(match['actual'], match['context'])
+            if not figures[2] or any(v and not v.endswith(unit) for v in figures):
+                return None
+            return Bulletin(family, (match['month'] or '')[:3].lower(), {key: figures},
+                            year=match['year'] or '')
+    return None
+
+
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
-    if bulletin := _observation(title, excerpt):
+    if bulletin := (_regional_release(title) or _observation(title, excerpt)):
         return bulletin
     for metric, name in _NAMES:
         match = re.fullmatch(
@@ -203,10 +234,10 @@ def public_release(row, facts):
 
 
 def _equivalent(a, b):
-    unit_a, unit_b = (v[-1] if v[-1] in 'M%' else '' for v in (a, b))
+    unit_a, unit_b = (v[-1] if v[-1] in 'MBT%' else '' for v in (a, b))
     if unit_a != unit_b:
         return False
-    aa, bb = (Decimal(v.rstrip('M%')) for v in (a, b))
+    aa, bb = (Decimal(v.rstrip('MBT%')) for v in (a, b))
     if aa == bb:
         return True
     # Accept a rounded copy, not an arbitrary tolerance across measured values.
@@ -261,6 +292,21 @@ def _rendered_facts(message):
         if values[0] and all(not v or (v == '?' and i == 1) or re.fullmatch(_NUMBER,v) for i,v in enumerate(values)):
             facts[reverse[label]] = values
     return facts
+
+
+def regional_copy_matches(title, message):
+    """Validate each source field against its own series, slot, sign and unit."""
+    bulletin = _regional_release(' '.join(str(title or '').split()))
+    if not bulletin:
+        return True
+    rendered = _rendered_facts(message)
+    for metric, expected in bulletin.figures.items():
+        actual = rendered.get(metric, ('', '', '', ''))
+        for index, (original, shown) in enumerate(zip(expected, actual)):
+            if original and not (shown and (
+                    (index == 1 and shown == '?') or _equivalent(original, shown))):
+                return False
+    return True
 
 
 def digest_increment(conn, source, now):
@@ -327,7 +373,8 @@ def prepare(cur, row, bulletin, now):
     used_in_prior_send = False
     period = bulletin.period
     edition, year = bulletin.edition, bulletin.year
-    variable_expectations = bulletin.family in _FAMILIES
+    variable_expectations = bulletin.family in _FAMILIES or any(
+        family == bulletin.family for family, *_ in _REGIONAL_SERIES)
     label = '📰 ' + LABELS[bulletin.family]
     for entry in prior:
         if not entry['message'].startswith(label):
