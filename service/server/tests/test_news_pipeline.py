@@ -20,6 +20,12 @@ UTC = timezone.utc
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
     def test_publication_gate_dispatches_by_evidence_with_mock_telegram(self):
+        self._check_publication_gate_dispatch(single=False)
+
+    def test_publication_gate_sends_accepted_stories_individually(self):
+        self._check_publication_gate_dispatch(single=True)
+
+    def _check_publication_gate_dispatch(self, *, single):
         from news_hourly_digest import closed_hour, GATE_IDENTITY_PREFIX
         from news_publication_gate import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION
@@ -32,6 +38,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': 'true',
             'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21',
             'TELEGRAM_PERSONAL_NEWS_THREAD_ID': '41', FLAG: 'true',
+            'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true' if single else 'false',
         }
 
         def submit(index, title, title_he, *, provider='telegram_channels', ticker=None, at=None):
@@ -77,6 +84,15 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual({json.loads(r['message'])['destination'] for r in topics},
                              {'market_news','watchlist_news'})
             self.assertTrue(all(json.loads(r['message'])['identity'].startswith(GATE_IDENTITY_PREFIX) for r in topics))
+            if single:
+                self.assertEqual(len(topics), 4)
+                self.assertTrue(all(json.loads(item['message'])['single_post'] for item in topics))
+                self.assertEqual(dispatch(self.clock), {'sent': 5, 'failed': 0})
+                self.assertTrue(all('סיכום חדשות שעתי' not in c.args[0] for c in send.call_args_list))
+                self.assertEqual(sum(thread_id_for_event(c.args[2]) == 41 for c in send.call_args_list), 1)
+                self.assertEqual(sum('חקירה' in c.args[0] for c in send.call_args_list), 1)
+                self.assertEqual(dispatch(self.clock), {'sent': 0, 'failed': 0})
+                return
             self.assertEqual(dispatch(self.clock),{'sent':1,'failed':0},
                              self.rows('SELECT event_type,status,last_error,next_attempt_at FROM scanner_telegram_outbox'))
             self.assertEqual(thread_id_for_event(send.call_args.args[2]),21)
@@ -1835,6 +1851,9 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(self.rows('SELECT url FROM scanner_news')[0]['url'], item['url'])
 
     def setUp(self):
+        legacy_digest = patch.dict(os.environ, {'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'false'})
+        legacy_digest.start()
+        self.addCleanup(legacy_digest.stop)
         self.directory = tempfile.TemporaryDirectory()
         self.original_path = database._SQLITE_DB_PATH
         database._SQLITE_DB_PATH = str(Path(self.directory.name) / "news.db")

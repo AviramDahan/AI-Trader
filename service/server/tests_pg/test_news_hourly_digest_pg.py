@@ -44,6 +44,7 @@ def test_public_report_waits_in_postgres_and_resumes_with_verified_facts(pg, mon
 
 
 def test_hourly_outbox_claim_and_lease_recovery_on_postgres(pg, monkeypatch):
+    monkeypatch.setenv('TELEGRAM_NEWS_SINGLE_POSTS_ENABLED', 'false')
     env = {'AI_TRADER_OPERATION_MODE': 'news_only',
            'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
            'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
@@ -134,3 +135,60 @@ def test_confirmed_hourly_digest_receipts_are_reused_on_postgres(pg, monkeypatch
         assert [part['news_id'] for part in json.loads(first['message'])['published_articles']] == [original]
         pending = conn.execute("SELECT * FROM scanner_telegram_outbox WHERE status=?", (PENDING,)).fetchone()
         assert delivery_message(conn, pending, closed_hour(close)) is None
+
+
+def test_single_publication_is_due_immediately_and_keeps_legacy_receipts(pg, monkeypatch):
+    import json
+
+    from news_hourly_digest import deliver, queue_or_send
+    from news_publication_gate import FLAG
+
+    for key, value in {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+                       'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+                       'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+                       'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', YAHOO_ONLY_FLAG: 'true', FLAG: 'true',
+                       'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '321'}.items():
+        monkeypatch.setenv(key, value)
+    at = datetime.now(timezone.utc).replace(minute=15, second=0, microsecond=0)
+    old = 'Cedar cuts its guidance after a supplier delay'
+    other = 'Nova secures a $120 million credit facility from Example Bank'
+    copy_old = 'חברת סידר הורידה את התחזית בעקבות עיכוב אצל ספק'
+    copy_other = 'חברת נובה השיגה מסגרת אשראי של 120 מיליון דולר מבנק דוגמה'
+
+    def enqueue(name, title, translated, now):
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
+                provider,content_hash,analysis_status)
+                VALUES(?,'market',?,'Synthetic',?,?,?,'yahoo_priority','version-one','public_translated')""",
+                (name, title, f'https://example.test/{name}', _z(at), _z(now)))
+            row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?',(cur.lastrowid,)).fetchone())
+            key = f"market-news:{row['id']}:version-one"
+            assert queue_or_send(cur, row, key, 'market_news', translated, now, title=translated)
+            assert not queue_or_send(cur, row, key, 'market_news', translated, now, title=translated)
+
+    monkeypatch.setenv('TELEGRAM_NEWS_SINGLE_POSTS_ENABLED', 'false')
+    enqueue('old-hourly', old, copy_old, at)
+    close = closed_hour(at)
+    monkeypatch.setattr('scanner_engine.now_z', lambda: _z(close))
+    legacy, = _claim_telegram_outbox()
+    assert deliver(legacy, {'telegram_enabled': True}, close, lambda *_, **__: 'sent') == 'sent'
+
+    monkeypatch.delenv('TELEGRAM_NEWS_SINGLE_POSTS_ENABLED')
+    now = close + timedelta(minutes=3)
+    enqueue('old-copy', old, copy_old, now)
+    enqueue('different', other, copy_other, now)
+    monkeypatch.setattr('scanner_engine.now_z', lambda: _z(now))
+    pages = _claim_telegram_outbox()
+    assert len(pages) == 2
+    assert all(json.loads(row['message'])['single_post'] for row in pages)
+    sent = []
+
+    def send(text, _cfg, topic, **kwargs):
+        sent.append((text, topic))
+        assert kwargs['require_receipt']
+        return 'sent'
+
+    assert [deliver(row, {'telegram_enabled': True}, now, send) for row in pages] == ['cancelled','sent']
+    assert sent == [('📰 ' + copy_other, 'market_news')]
+    assert not _claim_telegram_outbox()
