@@ -277,6 +277,10 @@ def message_reason(row, text):
     from news_event_evidence import quantified_issuer_forecast
     from news_quality import public_financial_terms
 
+    from news_macro_release_groups import regional_copy_matches
+
+    if not regional_copy_matches(title, text):
+        return UNGROUNDED
     if not public_financial_terms(text, title):
         return UNGROUNDED
     from news_confirmed_market_event import confirmed_market_event

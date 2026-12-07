@@ -84,3 +84,31 @@ def test_admin_reports_editorial_reason_instead_of_generic_analysis_status():
     row=dict(job_error='publication_gate_hold:scheduled_results_without_actuals',reason=None,stage='analyzed')
     assert editorial_stage_reason(row)=='scheduled_results_without_actuals'
     assert editorial_stage_reason(dict(row,job_error='stale_content',stage='stale_skipped'))=='stale_content'
+
+
+def test_regional_macro_dedup_separates_adjustment_bases_and_preserves_signed_values():
+    from news_macro_release_groups import combine, parse, regional_copy_matches, render
+    from news_public_facts import message_reason
+
+    adjusted = 'Switzerland Unemployment Rate SA Nov: 3.1% (est 3.1%; prev 3.1%)'
+    alias = 'SWISS UNEMPLOYMENT RATE ADJUSTED ACTUAL 3.1% (FORECAST 3.1%, PREVIOUS 3.1%) $MACRO|FJ'
+    raw = 'SWISS UNEMPLOYMENT RATE UNADJUSTED ACTUAL 3.1% (FORECAST 3.1%, PREVIOUS 3.0%) $MACRO|FJ'
+    lead = parse(adjusted, raw)
+    same = parse(alias, '')
+    distinct = parse(raw, '')
+    assert lead.family == same.family == distinct.family
+    assert combine(lead.figures, same.figures)[1] == {}
+    merged, addition = combine(lead.figures, distinct.figures)
+    assert set(addition) == {'swiss_nsa'}
+    combined = render(lead.family, lead.period, merged)
+    assert all(regional_copy_matches(title, combined) for title in (adjusted, alias, raw))
+    assert not regional_copy_matches(adjusted, combined.replace('3.1%', '3.0%'))
+
+    budget = 'Sweden Budget Balance (SEK) Oct: 29.6B (prev-14.5B)'
+    parsed = parse(budget, '')
+    assert parsed.figures == {'sweden_balance_sek': ('29.6B', '', '-14.5B', '')}
+    copy = render(parsed.family, parsed.period, parsed.figures)
+    assert message_reason({'title': budget}, copy) is None
+    assert message_reason({'title': budget}, copy.replace('-14.5B', '14.5B'))
+    assert message_reason({'title': budget}, copy.replace('29.6B', '29.6M'))
+    assert parse('Switzerland Unemployment Rate preview (est 3.1%)', '') is None
