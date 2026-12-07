@@ -16,6 +16,7 @@ PENDING = 'news_digest_pending'
 SENDING = 'news_digest_sending'
 FLAG = 'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED'
 YAHOO_ONLY_FLAG = 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED'
+SINGLE_POSTS_FLAG = 'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED'
 YAHOO_PROVIDERS = frozenset({'yahoo_priority', 'scanner_yahoo'})
 NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
              'watchlist_news': 'watchlist-news', 'position_news': 'news'}
@@ -62,6 +63,12 @@ def yahoo_only():
     return os.getenv(YAHOO_ONLY_FLAG, 'false').strip().lower() == 'true' and news_only()
 
 
+def single_posts_enabled():
+    from operation_mode import news_only
+
+    return news_only() and os.getenv(SINGLE_POSTS_FLAG, 'true').strip().lower() == 'true'
+
+
 def _required(row):
     return yahoo_only() and row.get('provider') in YAHOO_PROVIDERS
 
@@ -99,7 +106,11 @@ def closed_hour(at):
     return utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
 
-def render(group, close, articles, *, compact=False):
+def render(group, close, articles, *, compact=False, single=False):
+    if single:
+        article, = articles
+        symbols = ', '.join(article['tickers'])
+        return '📰 ' + (symbols + ' · ' if symbols else '') + article['title']
     if group == 'hourly':
         start = close - timedelta(hours=1)
         window = f'{start.astimezone(ISRAEL):%H:%M}–{close.astimezone(ISRAEL):%H:%M}'
@@ -240,12 +251,14 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     if not binding:
         return immediate()
     group, identity = grouping
+    single = group == 'hourly' and single_posts_enabled()
     close = closed_hour(published if briefing else now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
     if briefing:
         article['briefing_bank'] = bank
-    if not public_headline_complete(row.get('title'),title) or not fits(render(group,close,[article],compact=gated_digest)):
+    if (not public_headline_complete(row.get('title'), title)
+            or not fits(render(group, close, [article], compact=gated_digest, single=single))):
         return immediate()
     if required or gated_digest or briefing or conference:
         article['original_kind'] = kind
@@ -267,9 +280,17 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
                     (key,kind,parent,_stamp(now),_stamp(now)))
         return True
 
-    family = hashlib.sha256(f'{binding}|{mode["epoch"]}|{destination}|{group}|{identity}|{event_hour}|{_stamp(close)}'.encode()).hexdigest()
+    family_parts = [binding, str(mode['epoch']), destination, group, identity, event_hour, _stamp(close)]
+    if single:
+        # Use the same durable envelope as old pages so rollback can still
+        # deliver the record. A stable article key forbids sharing its row.
+        family_parts.extend(('single', key))
+    family = hashlib.sha256('|'.join(family_parts).encode()).hexdigest()
     prefix = f'news-digest:v1:{family}:'
-    first_due = close if group == 'hourly' else now + (BRIEFING_WAIT if briefing or conference else timedelta(seconds=90))
+    first_due = close if group == 'hourly' else now + (
+        BRIEFING_WAIT if briefing or conference else timedelta(seconds=90))
+    if single:
+        first_due = now
     for _ in range(3):
         last = cur.execute("""SELECT id,dedupe_key,status,message,next_attempt_at,attempts
             FROM scanner_telegram_outbox WHERE dedupe_key LIKE ? ORDER BY id DESC LIMIT 1""",
@@ -280,7 +301,7 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
                    for item in payload['articles']):
                 return record_member(last['dedupe_key']) if claimed_id is not None else False
             combined = payload['articles']+[article]
-            if (last['status']==PENDING and not last['attempts']
+            if (not single and last['status']==PENDING and not last['attempts']
                     and _parse_time(last['next_attempt_at']) > now
                     and fits(render(group,close,combined,compact=gated_digest))):
                 payload['articles'] = combined
@@ -294,6 +315,8 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
         payload = dict(version=1, epoch=mode['epoch'], group=group, identity=identity, close=_stamp(close),
                        event_hour=event_hour, due=_stamp(first_due), destination=destination,
                        binding=binding, articles=[article])
+        if single:
+            payload['single_post'] = True
         cur.execute("""INSERT INTO scanner_telegram_outbox
             (dedupe_key,event_type,message,status,attempts,next_attempt_at,created_at)
             VALUES(?,?,?,?,0,?,?) ON CONFLICT(dedupe_key) DO NOTHING""",
@@ -588,6 +611,9 @@ def _delivery_content(conn, row, now):
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
         return None
     articles = payload['articles']
+    single = payload.get('single_post') is True
+    if single and (group != 'hourly' or len(articles) != 1):
+        return None
     retained_ids = tuple(item['news_id'] for item in articles)
     if not retained_ids:
         return None
@@ -738,7 +764,7 @@ def _delivery_content(conn, row, now):
                 page_receipts.append(proof)
     if not current:
         return None
-    text = render(payload['group'],close,current,compact=gated)
+    text = render(payload['group'], close, current, compact=gated, single=single)
     return (destination, text, included, page_receipts) if fits(text) else None
 
 
