@@ -6,16 +6,18 @@ from news_quality import source_facts
 
 _COUNTRY = (
     r'(?:U\.?S\.?|United States|U\.?K\.?|United Kingdom|Britain|British|Euro\s*(?:Area|Zone)|'
-    r'Japan(?:ese)?|China|Chinese|German(?:y)?|Franc(?:e|h)|Ital(?:y|ian)|Spain|Spanish|'
+    r'Japan(?:ese)?|China|Chinese|German(?:y)?|France|French|Ital(?:y|ian)|Spain|Spanish|'
     r'Canada|Canadian|Australia(?:n)?|New Zealand|Switzerland|Swiss|Sweden|Swedish|Norway|Norwegian|'
     r'India(?:n)?|Brazil(?:ian)?|Mexico|Mexican|South Korea(?:n)?|Israel(?:i)?|Turkey|Turkish|'
-    r'Argentina|Venezuela|South Africa|Taiwan|Singapore|Hong Kong|Poland|Denmark|Netherlands)'
+    r'Argentina|Venezuela|South Africa|Taiwan|Singapore|Hong Kong|Poland|Denmark|Netherlands|'
+    r'Russia(?:n)?|Chile(?:an)?|Indonesia(?:n)?|Portugal|Portuguese|Ireland|Irish|Finland|Finnish|'
+    r'Greece|Greek|Belgium|Belgian|Austria(?:n)?|Saudi Arabia|Saudi)'
 )
 _INDICATOR = (
     r'(?:CPI|PPI|PCE|GDP|PMI|ISM|consumer\s+price(?:s|\s+index)|producer\s+price(?:s|\s+index)|'
     r'inflation|unemployment|payrolls?|jobless claims|retail sales|industrial production|'
     r'factory orders|(?:house|housing) prices|consumer confidence|trade balance|budget balance|'
-    r'current account|economic growth|manufacturing index)'
+    r'current account|economic growth|manufacturing index|federal budget|Treasury yields?|government bond yields?)'
 )
 _SERIES = re.compile(rf'^(?:{_COUNTRY}\s+)?(?:(?:core|headline|flash|final|preliminary)\s+)?{_INDICATOR}\b', re.I)
 _BANK = re.compile(

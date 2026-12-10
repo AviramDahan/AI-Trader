@@ -10,6 +10,9 @@ from telegram_topics import thread_id_for_event
 @pytest.mark.parametrize('title', [
     'US core CPI rose 0.3% in November',
     'Euro Area Producer Price Index November: 1.2%',
+    'French CPI rose 1.1% in November',
+    'US Treasury yields rise following payrolls report',
+    'Russian central bank forecasts inflation of 7%',
     'BoJ likely cautious of back-to-back rate hikes - sources',
     'USD/JPY rises above 150',
     'Japanese yen weakens against the US dollar',
