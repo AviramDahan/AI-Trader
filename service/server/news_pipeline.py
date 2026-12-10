@@ -37,6 +37,8 @@ TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "source"}
 OFFICIAL_USER_AGENT = "AI-Trader/1.0 AviramDahan/AI-Trader"
 SEC_REQUEST_LOCK = threading.Lock()
 NEWS_ANALYSIS_LOCK = threading.Lock()
+_PUBLIC_QUEUE_SCAN_LIMIT = 96
+_public_queue_after_job = 0  # Only advanced under NEWS_ANALYSIS_LOCK.
 NEWS_WRITE_BATCH_SIZE = 8
 SEC_LAST_REQUEST_AT = 0.0
 
@@ -2130,7 +2132,24 @@ def _screen_public_queue(cur, rows, stamp):
     return remaining
 
 
+def _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start):
+    """Sweep a rotating page independent of inference priority."""
+    from news_catchup import CATCHUP_VERSION
+
+    rows = [dict(row) for row in cur.execute("""SELECT n.*,j.id job_id
+        FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id
+        WHERE j.id>? AND j.status IN ('pending','retry') AND j.next_attempt_at<=?
+          AND n.scope IN ('market','universe','watchlist') AND n.signal_id IS NULL
+          AND (n.published_at>=? OR (n.quality_version=? AND n.published_at>=?))
+        ORDER BY j.id LIMIT ?""", (_public_queue_after_job, stamp, public_cutoff,
+                                 CATCHUP_VERSION, catchup_start, _PUBLIC_QUEUE_SCAN_LIMIT))]
+    kept = _screen_public_queue(cur, rows, stamp) if rows else []
+    next_job = rows[-1]['job_id'] if len(rows) == _PUBLIC_QUEUE_SCAN_LIMIT else 0
+    return len(rows) - len(kept), next_job
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
+    global _public_queue_after_job
     current, stamp = _now(at), _z(at)
     limit = limit or feed_settings()["analysis_batch"]
     if analyzer is None:
@@ -2154,6 +2173,9 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     else:
         catchup_start = stamp
     screen = bool(public_cutoff and analyzer is None and publication_gate_enabled())
+    screened = 0
+    if screen:
+        screened, next_job = _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start)
     if not screen:
         conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
@@ -2173,12 +2195,12 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
           j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
                             fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
     rows = [dict(row) for row in cur.fetchall()]
-    screened = 0
     if screen:
         kept = _screen_public_queue(cur, rows, stamp)
-        screened = len(rows) - len(kept)
+        screened += len(rows) - len(kept)
         rows = kept[:limit]
         conn.commit()
+        _public_queue_after_job = next_job
     conn.close()
     if not rows:
         if screened:
