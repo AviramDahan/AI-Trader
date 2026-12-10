@@ -1,0 +1,73 @@
+"""Route macro releases by retained source, independent of editorial admission."""
+import re
+
+from news_quality import source_facts
+
+
+_COUNTRY = (
+    r'(?:U\.?S\.?|United States|U\.?K\.?|United Kingdom|Britain|British|Euro\s*(?:Area|Zone)|'
+    r'Japan(?:ese)?|China|Chinese|German(?:y)?|France|French|Ital(?:y|ian)|Spain|Spanish|'
+    r'Canada|Canadian|Australia(?:n)?|New Zealand|Switzerland|Swiss|Sweden|Swedish|Norway|Norwegian|'
+    r'India(?:n)?|Brazil(?:ian)?|Mexico|Mexican|South Korea(?:n)?|Israel(?:i)?|Turkey|Turkish|'
+    r'Argentina|Venezuela|South Africa|Taiwan|Singapore|Hong Kong|Poland|Denmark|Netherlands|'
+    r'Russia(?:n)?|Chile(?:an)?|Indonesia(?:n)?|Portugal|Portuguese|Ireland|Irish|Finland|Finnish|'
+    r'Greece|Greek|Belgium|Belgian|Austria(?:n)?|Saudi Arabia|Saudi)'
+)
+_INDICATOR = (
+    r'(?:CPI|PPI|PCE|GDP|PMI|ISM|consumer\s+price(?:s|\s+index)|producer\s+price(?:s|\s+index)|'
+    r'inflation|unemployment|payrolls?|jobless claims|retail sales|industrial production|'
+    r'factory orders|(?:house|housing) prices|consumer confidence|trade balance|budget balance|'
+    r'current account|economic growth|manufacturing index|federal budget|Treasury yields?|government bond yields?)'
+)
+_SERIES = re.compile(rf'^(?:{_COUNTRY}\s+)?(?:(?:core|headline|flash|final|preliminary)\s+)?{_INDICATOR}\b', re.I)
+_BANK = re.compile(
+    r'^(?:the\s+)?(?:Fed(?:eral Reserve)?|FOMC|ECB|BoE|BoJ|BoC|RBA|RBNZ|SNB|PBOC|RBI|'
+    r'Bank of (?:England|Japan|Canada|Korea|Israel)|European Central Bank|'
+    rf'{_COUNTRY}(?:[\x27’]s)?\s+central bank|central bank of\s+{_COUNTRY})\b', re.I)
+_CURRENCY = (
+    r'(?:USD|EUR|GBP|JPY|CHF|AUD|NZD|CAD|CNY|CNH|SEK|NOK|ILS|INR|BRL|MXN|ZAR|KRW|TRY|'
+    r'U\.?S\.? dollar|euro|sterling|pound|yen|franc|yuan|renminbi|rupee|shekel|peso|lira|krona|krone)'
+)
+_FX = re.compile(
+    rf'^(?:(?:the\s+)?(?:{_COUNTRY}\s+)?{_CURRENCY}\s*[/–-]\s*{_CURRENCY}\b|'
+    rf'(?:the\s+)?(?:{_COUNTRY}\s+)?{_CURRENCY}\s+(?:rises?|falls?|strengthens?|weakens?|'
+    r'climbs?|drops?|slides?|gains?|trades?|extends?|outlook|forecast|exchange rate|fixing)\b|'
+    r'(?:FX|forex|foreign exchange)\s*(?:market|outlook|forecast|rates?|:))', re.I)
+_FORECAST = re.compile(
+    rf'^(?:(?:{_COUNTRY}(?:[\x27’]s)?\s+(?:finance minister|ministry of finance|treasury|'
+    r'government|statistics office)|IMF|International Monetary Fund|OECD|World Bank)\b)'
+    rf'.{{0,125}}\b(?:{_INDICATOR}|currency|exchange rate|interest rates?|economic outlook)\b', re.I)
+_ISSUER_DEAL = re.compile(r'\b(?:acquisition|merger|takeover|ipo|stock listing)\b', re.I)
+_PREFIX = re.compile(r'^\s*(?:(?:breaking|just in|update)\s*[:–—-]\s*)?', re.I)
+
+
+def is_macro_story(row):
+    facts = source_facts(row)
+    title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    if (_SERIES.search(title) or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
+            or _FX.search(title) or _FORECAST.search(title)):
+        return True
+    from news_macro_release_groups import parse
+    from news_macro_bulletins import releases
+
+    return bool(parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
+
+
+def enabled():
+    from operation_mode import news_only
+    from telegram_topics import thread_id_for_event
+
+    return news_only() and thread_id_for_event('macro_news') is not None
+
+
+def notice_is_macro(conn, notice):
+    """Use the exact retained source version of standalone general news."""
+    kind = notice['event_type']
+    prefixes = {'market_news': 'market-news', 'stock_news': 'stock-news'}
+    parts = notice['dedupe_key'].split(':')
+    if (kind not in prefixes or len(parts) not in (3, 4) or parts[0] != prefixes[kind]
+            or not parts[1].isdigit() or len(parts[1]) > 18):
+        return False
+    row = conn.execute('SELECT title,source_facts_json,content_hash FROM scanner_news WHERE id=?',
+                       (int(parts[1]),)).fetchone()
+    return bool(row and (row['content_hash'] or 'v1') == parts[2] and is_macro_story(dict(row)))

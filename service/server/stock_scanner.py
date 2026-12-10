@@ -1235,6 +1235,8 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
         from telegram_presentation import telegram_text
         from news_report_routing import delivery_type
         event_type = delivery_type(event_type, message, analyst_update=analyst_update,company_report=company_report)
+        if event_type == 'macro_news' and thread_id_for_event(event_type) is None:
+            return json.dumps({'terminal': True, 'reason': 'macro_topic_not_configured'})
         if event_type == 'analyst_update' and thread_id_for_event(event_type) is None:
             return json.dumps({'terminal': True, 'reason': 'analyst_topic_not_configured'})
         if event_type in SEC_ACTIVITY_EVENT_TYPES and thread_id_for_event(event_type) is None:
@@ -1253,13 +1255,13 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
                                 data={**destination_fields(chat_id, event_type, stock_direction=stock_direction), "text": telegram_text(with_news_community_link(message, event_type)),
                                       "disable_web_page_preview": True}, timeout=15)
         response.raise_for_status()
-        if require_receipt or event_type in SEC_ACTIVITY_EVENT_TYPES:
+        if require_receipt or event_type == 'macro_news' or event_type in SEC_ACTIVITY_EVENT_TYPES:
             receipt = response.json()
             result = receipt.get('result', {}) if isinstance(receipt, dict) and receipt.get('ok') is True else {}
             if (not isinstance(result, dict) or type(result.get('message_id')) is not int
                     or result['message_id'] <= 0 or (result.get('chat') or {}).get('id') != int(chat_id)
                     or result.get('message_thread_id') != thread_id_for_event(event_type, stock_direction=stock_direction)):
-                return json.dumps({'terminal': True, 'reason': 'delivery_unknown_manual_review' if require_receipt else 'sec_activity_delivery_unverified'})
+                return json.dumps({'terminal': True, 'reason': 'delivery_unknown_manual_review' if require_receipt or event_type == 'macro_news' else 'sec_activity_delivery_unverified'})
         if event_type == 'trump_truth_post':
             receipt = response.json()
             if (not isinstance(receipt, dict) or receipt.get('ok') is not True
