@@ -1931,7 +1931,14 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
         elif row['event_type'] == 'stock_news' and directional_enabled():
             send_options = dict(stock_direction=stock_direction)
         from news_publication_gate import enabled as gate_enabled
+        send_kind = row['event_type']
+        if not canonical and not (report_hint or analyst_hint or stock_direction):
+            from news_macro_routing import enabled as macro_enabled, notice_is_macro
 
+            if send_kind in {'market_news', 'stock_news'} and macro_enabled():
+                with get_db_connection() as macro_conn:
+                    if notice_is_macro(macro_conn, row):
+                        send_kind = 'macro_news'
         receipt = None
         if not canonical and row['event_type'] in NEWS_TYPES and gate_enabled():
             from news_events.control import state
@@ -1939,7 +1946,7 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
             from news_publication_receipts import direct_evidence, duplicate, history
 
             at = datetime.now(UTC)
-            topic = delivery_type(row['event_type'],row['message'],
+            topic = delivery_type(send_kind,row['message'],
                                   analyst_update=send_options.get('analyst_update'),
                                   company_report=send_options.get('company_report'))
             with get_db_connection() as publication_conn:
@@ -1975,7 +1982,7 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
             from community_discussions import dispatch
             result = dispatch(row)
         else:
-            result = send_telegram(row['message'],cfg,row['event_type'],**send_options)
+            result = send_telegram(row['message'],cfg,send_kind,**send_options)
         conn = get_db_connection(); cur = conn.cursor()
         if result == "sent":
             cur.execute("UPDATE scanner_telegram_outbox SET status='sent',attempts=attempts+1,sent_at=?,last_error=NULL WHERE id=? AND status IN ('sending','community_sending','trump_sending','trump_hebrew_sending','trump_media_sending','trump_bilingual_sending','trump_album_sending')",

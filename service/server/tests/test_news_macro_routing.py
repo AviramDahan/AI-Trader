@@ -1,0 +1,52 @@
+from unittest.mock import Mock
+
+import pytest
+
+from news_hourly_digest import _route
+from news_macro_routing import is_macro_story, notice_is_macro
+from telegram_topics import thread_id_for_event
+
+
+@pytest.mark.parametrize('title', [
+    'US core CPI rose 0.3% in November',
+    'Euro Area Producer Price Index November: 1.2%',
+    'BoJ likely cautious of back-to-back rate hikes - sources',
+    'USD/JPY rises above 150',
+    'Japanese yen weakens against the US dollar',
+    'IMF lowers its forecast for Chinese GDP growth',
+    'Venezuela finance minister expects inflation to reach 80%',
+    'Switzerland Unemployment Rate SA Nov: 3.1% (est 3.1%; prev 3.1%)',
+    'Sweden Budget Balance (SEK) Oct: 29.6B (prev-14.5B)',
+    'US Univ. Of Michigan Sentiment Dec 2026 P: 62.4 (est 60.2; prev 59.1)',
+])
+def test_macro_topic_recognizes_primary_source_subject(title):
+    assert is_macro_story({'title': title})
+
+
+@pytest.mark.parametrize('title', [
+    'Adobe forecasts higher sales in Japan after acquiring Nova',
+    'Microsoft shares rally after US CPI report',
+    'Tesla raises prices in China',
+    'FedEx raises its annual outlook',
+    'ECB approves Example Bank acquisition',
+])
+def test_stock_or_issuer_news_keeps_its_destination(title):
+    assert not is_macro_story({'title': title})
+
+
+def test_durable_single_story_and_direct_route_bind_exact_source(monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE','news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID','212')
+    monkeypatch.setenv('TELEGRAM_MARKET_NEWS_THREAD_ID','21')
+    row = dict(title='Germany Factory Orders (Y/Y) Oct: -0.8% (est 3.1%; prev 3.3%)',
+               content_hash='c'*20, provider='yahoo_priority')
+    assert _route(row,'market_news','כותרת') == 'macro_news'
+    assert _route(row,'watchlist_news','כותרת') == 'watchlist_news'
+    conn=Mock()
+    conn.execute.return_value.fetchone.return_value=row
+    notice=dict(event_type='market_news',dedupe_key='market-news:13:'+'c'*20)
+    assert notice_is_macro(conn,notice)
+    assert not notice_is_macro(conn,{**notice, 'dedupe_key':'market-news:13:'+'d'*20})
+    assert thread_id_for_event('macro_news') == 212
+    monkeypatch.delenv('TELEGRAM_MACRO_NEWS_THREAD_ID')
+    assert thread_id_for_event('macro_news') is None

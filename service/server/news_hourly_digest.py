@@ -22,7 +22,7 @@ NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
              'watchlist_news': 'watchlist-news', 'position_news': 'news'}
 GATE_IDENTITY_PREFIX = 'publication-gate:'
 BRIEFING_WAIT = timedelta(minutes=18)
-DESTINATIONS = frozenset({'market_news', 'watchlist_news', 'analyst_update', 'company_report'})
+DESTINATIONS = frozenset({'market_news', 'macro_news', 'watchlist_news', 'analyst_update', 'company_report'})
 ISRAEL = ZoneInfo('Asia/Jerusalem')
 COMMENTARY_PUBLISHERS = frozenset({
     '24/7 wall st.', 'gurufocus.com', 'motley fool', 'simply wall st.', 'tikr', 'trefis', 'zacks',
@@ -166,6 +166,9 @@ def _route(row, kind, title):
             return 'company_report'
         if kind in BROAD_TYPES and analyst_enabled() and is_analyst_update(facts['title'], facts['source_excerpt']):
             return 'analyst_update'
+    from news_macro_routing import enabled as macro_enabled, is_macro_story
+    if kind in {'market_news', 'stock_news'} and macro_enabled() and is_macro_story(row):
+        return 'macro_news'
     return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
 
 
@@ -571,7 +574,7 @@ def duplicate_direct_notice(conn, notice, now):
     source = dict(row)
     destination = _route(source,kind,source.get('title_he') or '')
     binding = _destination(destination)
-    if not binding or _destination(kind) != binding:
+    if not binding or (destination != 'macro_news' and _destination(kind) != binding):
         return False
     payload = dict(group='hourly',epoch=state(conn)['epoch'],destination=destination,binding=binding)
     tickers = set(parts[3].split(',')) if len(parts)==4 else set()
@@ -605,7 +608,7 @@ def _delivery_content(conn, row, now):
     if ((not grouped and not enabled()) or row['event_type']!=EVENT or payload['version']!=1
             or destination not in DESTINATIONS or _destination(destination)!=payload['binding']
             or mode['mode']!='phase1' or mode['epoch']!=payload['epoch']
-            or (briefing and (not grouped or not event_key or destination != 'market_news'))
+            or (briefing and (not grouped or not event_key or destination not in {'market_news','macro_news'}))
             or (gated and (gate_version not in COMPATIBLE_DIGEST_VERSIONS or group not in ('hourly','briefing','conference')
                            or bool(event_key) != grouped))
             or not timedelta(0) <= now-due <= timedelta(hours=2)):
@@ -691,7 +694,7 @@ def _delivery_content(conn, row, now):
 
             article = {**article, 'title': clear_target_comparison(article['title'])}
         increment = None
-        if track_receipts and destination == 'market_news':
+        if track_receipts and destination in {'market_news','macro_news'}:
             from news_macro_release_groups import digest_increment
 
             increment = digest_increment(conn, n, now)

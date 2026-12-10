@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 
 
 MARKET_NEWS_EVENT_TYPES = {"market_news"}
+MACRO_NEWS_EVENT_TYPES = {"macro_news"}
 SEC_INTELLIGENCE_EVENT_TYPES = {"sec_intelligence"}
 COMPANY_REPORT_EVENT_TYPES = {"company_report"}
 ANALYST_EVENT_TYPES = {"analyst_update"}
@@ -23,7 +24,7 @@ STOCK_NEWS_EVENT_TYPES = {
 SIGNAL_EVENT_TYPES = {"new_signal", "signals_status"}
 TRADE_EVENT_TYPES = {"entry", "entry_chart", "tp", "stop", "sell", "stop_change"}
 PORTFOLIO_EVENT_TYPES = {"portfolio_status"}
-NEWS_DISPLAY_EVENT_TYPES = (MARKET_NEWS_EVENT_TYPES | STOCK_NEWS_EVENT_TYPES | SEC_INTELLIGENCE_EVENT_TYPES
+NEWS_DISPLAY_EVENT_TYPES = (MARKET_NEWS_EVENT_TYPES | MACRO_NEWS_EVENT_TYPES | STOCK_NEWS_EVENT_TYPES | SEC_INTELLIGENCE_EVENT_TYPES
                             | COMPANY_REPORT_EVENT_TYPES | ANALYST_EVENT_TYPES | SEC_ACTIVITY_EVENT_TYPES)
 
 _EDITORIAL_NOTE = re.compile(r'^\s*(?:חשיבות (?:גבוהה|בינונית|נמוכה|לא נקבעה)|מידע למעקב)\s*·')
@@ -109,6 +110,8 @@ def thread_id_for_event(event_type: str | None, *, stock_direction: str | None =
                  ("TELEGRAM_MARKET_NEWS_THREAD_ID", "TELEGRAM_NEWS_THREAD_ID"))
     elif event_type in MARKET_NEWS_EVENT_TYPES or event_type == 'trump_truth_post':
         names = ("TELEGRAM_MARKET_NEWS_THREAD_ID", "TELEGRAM_NEWS_THREAD_ID")
+    elif event_type in MACRO_NEWS_EVENT_TYPES:
+        names = ("TELEGRAM_MACRO_NEWS_THREAD_ID",)
     elif event_type in ANALYST_EVENT_TYPES:
         names = ("TELEGRAM_ANALYST_UPDATES_THREAD_ID",)
     elif event_type in SEC_ACTIVITY_THREADS:
@@ -135,7 +138,7 @@ def thread_id_for_event(event_type: str | None, *, stock_direction: str | None =
         value = os.getenv(name, "").strip()
         try:
             thread_id = int(value)
-            if thread_id > (1 if event_type in SEC_ACTIVITY_EVENT_TYPES else 0):
+            if thread_id > (1 if event_type in SEC_ACTIVITY_EVENT_TYPES | MACRO_NEWS_EVENT_TYPES else 0):
                 return thread_id
         except (TypeError, ValueError):
             continue

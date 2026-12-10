@@ -18,7 +18,7 @@ _LIMIT = 512
 _WINDOW = timedelta(hours=36)
 _KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
          'watchlist_news': 'watchlist-news', 'position_news': 'news'}
-_PUBLIC = {'market_news', 'stock_news', 'analyst_update', 'company_report'}
+_PUBLIC = {'market_news', 'macro_news', 'stock_news', 'analyst_update', 'company_report'}
 _PERSONAL = {'watchlist_news', 'position_news'}
 _RELAY_PREFIX = re.compile(r'^(?:breaking|just in)\s*[:—-]\s*', re.I)
 _RELAY_SUFFIX = re.compile(r'\s*\|FJ\s*$', re.I)
