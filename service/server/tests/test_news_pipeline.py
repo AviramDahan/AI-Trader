@@ -1087,6 +1087,70 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(public_noise_reason({'title': 'Synthetic to present at Nasdaq Investor Conference'}),
                          'public_news_conference_notice')
 
+    def test_live_queue_skips_only_source_proven_holds_and_keeps_useful_news(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'true',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID': '21', 'TELEGRAM_STOCK_NEWS_THREAD_ID': '21'}
+        headlines = [
+            ('SYN', 'Synthetic to present at the Nasdaq Investor Conference'),
+            ('SYN', 'Top 3 stocks to buy right now according to Wall Street'),
+            ('SYN', 'Synthetic agrees to acquire Example Networks for $20 million'),
+        ]
+        articles = [dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/source-screen-{i}.html', ticker),
+                         title=title, source_excerpt='') for i, (ticker, title) in enumerate(headlines)]
+
+        def translate(rows):
+            return [dict(id=row['id'], related=True, quality_version=PUBLIC_EDITORIAL_VERSION,
+                         title_he='חברת סינתטיק הודיעה על רכישה תמורת 20 מיליון דולר', summary_he='') for row in rows]
+
+        with patch.dict(os.environ, env), patch.object(news_pipeline, '_default_analyzer', side_effect=translate) as model:
+            news_pipeline.ingest_items(articles, self.clock)
+            self.assertEqual(news_pipeline.analyze_news_jobs(at=self.clock)['analyzed'], 1)
+            self.assertEqual([row['title'] for row in model.call_args.args[0]], [headlines[2][1]])
+            rows = self.rows('''SELECT n.title,n.analysis_status,j.attempts,j.last_error FROM scanner_news n
+                JOIN scanner_news_jobs j ON j.news_id=n.id ORDER BY n.id''')
+            self.assertEqual([(row['analysis_status'], row['attempts'], row['last_error']) for row in rows[:2]], [
+                ('rejected', 0, 'public_news_conference_notice'),
+                ('rejected', 0, 'publication_gate_hold:public_quality_opinion_or_promotion'),
+            ])
+            correction = dict(articles[0], title='Synthetic reports Q3 results: revenue was $20 million')
+            news_pipeline.ingest_items([correction], self.clock + timedelta(minutes=1))
+            self.assertEqual(news_pipeline.analyze_news_jobs(at=self.clock + timedelta(minutes=1))['analyzed'], 1)
+            self.assertEqual([row['title'] for row in model.call_args.args[0]], [correction['title']])
+
+    def test_live_queue_keeps_watchlist_alias_and_review_candidates(self):
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'true',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID': '21', 'TELEGRAM_STOCK_NEWS_THREAD_ID': '21'}
+        scanner_engine.set_news_watchlist('GOOGL', 'Alphabet Inc.')
+        articles = [
+            dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/alias.html', 'GOOG'),
+                 title='Top 3 stocks to buy right now according to Wall Street', source_excerpt=''),
+            dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/review.html', 'SYN'),
+                 title='Synthetic Capital Considers Closing a Fund', source_excerpt=''),
+        ]
+        reviewed = []
+
+        def review(rows):
+            reviewed.extend(row['title'] for row in rows)
+            return [dict(id=row['id'], _error='news_quality_rejected') for row in rows]
+
+        with patch.dict(os.environ, env), patch.object(news_pipeline, '_default_analyzer', side_effect=review):
+            news_pipeline.ingest_items(articles, self.clock)
+            # Force the alias case through the universe branch: the user may
+            # add an issuer to the watchlist after the source was collected.
+            with database.get_db_connection() as conn:
+                conn.execute("UPDATE scanner_news SET scope='universe'")
+            for _ in articles:
+                news_pipeline.analyze_news_jobs(at=self.clock)
+        self.assertCountEqual(reviewed, [article['title'] for article in articles])
+
     def test_news_only_combines_verified_watchlist_symbols_and_avoids_broad_duplicate(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from news_subscriptions import personal_delivery_message
