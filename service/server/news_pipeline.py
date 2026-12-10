@@ -2093,6 +2093,43 @@ def _skip_confirmed_market_copies(rows, current, stamp):
     return retained
 
 
+def _screen_public_queue(cur, rows, stamp):
+    """Avoid inference only when the existing source policy proves no public route."""
+    from news_evidence import audit
+    from news_public_facts import source_reason
+    from news_public_noise import public_noise_reason
+    from news_publication_gate import publication_decision
+    from news_quality import PUBLIC_EDITORIAL_VERSION, public_editorial_flow
+
+    watched = {row['ticker'] for row in cur.execute(
+        'SELECT ticker FROM scanner_news_watchlist WHERE enabled=1')}
+    terminal_reasons = {'public_quality_opinion_or_promotion', 'public_quality_preview_or_recap'}
+    remaining = []
+    for row in rows:
+        reason = None
+        if (public_editorial_flow(row) and row.get('quality_version') != -2 and not source_reason(row)
+                and not cur.execute('SELECT 1 FROM scanner_trade_news WHERE news_id=? LIMIT 1', (row['id'],)).fetchone()):
+            reason = public_noise_reason(row)
+            if not reason and row['scope'] == 'universe':
+                tickers = _loads(row['verified_tickers_json'], [])
+                if (isinstance(tickers, list) and tickers and all(isinstance(ticker, str) for ticker in tickers)
+                        and not any(watched.intersection(watchlist_issuer_tickers(ticker, title=row['title']))
+                                    for ticker in tickers)):
+                    verdict = publication_decision(cur, {**row, 'quality_version': PUBLIC_EDITORIAL_VERSION},
+                                                   'stock_news', tickers)
+                    if verdict and verdict.disposition == 'hold' and verdict.reason in terminal_reasons:
+                        reason = f'publication_gate_hold:{verdict.reason}'
+        if not reason:
+            remaining.append(row)
+            continue
+        cur.execute("UPDATE scanner_news_jobs SET status='done',last_error=?,updated_at=? WHERE id=?",
+                    (reason, stamp, row['job_id']))
+        cur.execute("UPDATE scanner_news SET analysis_status='rejected',analysis_error=NULL,updated_at=? WHERE id=?",
+                    (stamp, row['id']))
+        audit(cur, row, {}, reason=reason, at=stamp)
+    return remaining
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     current, stamp = _now(at), _z(at)
     limit = limit or feed_settings()["analysis_batch"]
@@ -2102,6 +2139,7 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         limit = 1
     conn = get_db_connection(); cur = conn.cursor()
     from news_catchup import CATCHUP_VERSION, day_start
+    from news_publication_gate import enabled as publication_gate_enabled
     from operation_mode import news_only
 
     public_cutoff = _z(current - timedelta(
@@ -2115,7 +2153,9 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _retire_market_jobs_without_publishing_evidence(cur, stamp, public_cutoff)
     else:
         catchup_start = stamp
-    conn.commit()
+    screen = bool(public_cutoff and analyzer is None and publication_gate_enabled())
+    if not screen:
+        conn.commit()
     cur.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='done'")
     catchup_slot = int(cur.fetchone()['n']) % 5 == 4
     fresh_cutoff = (current - timedelta(minutes=10)).isoformat().replace('+00:00','Z')
@@ -2131,9 +2171,18 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
           + CASE WHEN n.scope='market' AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
           j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
-                            fresh_cutoff, catchup_slot, fresh_cutoff, limit))
-    rows = [dict(row) for row in cur.fetchall()]; conn.close()
+                            fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
+    rows = [dict(row) for row in cur.fetchall()]
+    screened = 0
+    if screen:
+        kept = _screen_public_queue(cur, rows, stamp)
+        screened = len(rows) - len(kept)
+        rows = kept[:limit]
+        conn.commit()
+    conn.close()
     if not rows:
+        if screened:
+            return {'analyzed': 0, 'alerts': 0, 'errors': [], 'source_screened': screened}
         from scanner_engine import set_service_status
         conn = get_db_connection()
         outstanding = conn.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='retry'").fetchone()['n']
