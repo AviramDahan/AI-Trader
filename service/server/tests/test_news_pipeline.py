@@ -1151,6 +1151,42 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                 news_pipeline.analyze_news_jobs(at=self.clock)
         self.assertCountEqual(reviewed, [article['title'] for article in articles])
 
+    def test_live_queue_sweeps_past_urgent_jobs_without_changing_model_selection(self):
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'true',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID': '21', 'TELEGRAM_STOCK_NEWS_THREAD_ID': '21'}
+        urgent = [dict(self.item('telegram_channels', f'https://t.me/financialjuice/{900+i}'),
+                       title=f'US industrial production for region {i} rose 1%', source_excerpt='')
+                  for i in range(30)]
+        held = dict(self.item('yahoo_priority', 'https://finance.yahoo.com/news/low-priority.html', 'SYN'),
+                    title='Top 3 stocks to buy right now according to Wall Street', source_excerpt='')
+        later = dict(held, url='https://finance.yahoo.com/news/later.html',
+                     title='Synthetic to present at the Nasdaq Investor Conference')
+
+        def reviewer(rows):
+            return [dict(id=row['id'], _error='news_quality_rejected') for row in rows]
+
+        with (patch.dict(os.environ, env),
+              patch.object(news_pipeline, '_PUBLIC_QUEUE_SCAN_LIMIT', 18),
+              patch.object(news_pipeline, '_public_queue_after_job', 0),
+              patch.object(news_pipeline, '_default_analyzer', side_effect=reviewer) as model):
+            news_pipeline.ingest_items([*urgent, held, later], self.clock)
+            with database.get_db_connection() as conn:
+                conn.execute("UPDATE scanner_news_jobs SET next_attempt_at=? WHERE news_id="
+                             "(SELECT id FROM scanner_news WHERE title=?)",
+                             (news_pipeline._z(self.clock + timedelta(minutes=5)), later['title']))
+            news_pipeline.analyze_news_jobs(at=self.clock)
+            self.assertEqual(self.rows("SELECT status FROM scanner_news_jobs ORDER BY id DESC LIMIT 2")[1]['status'],
+                             'pending')
+            news_pipeline.analyze_news_jobs(at=self.clock)
+            self.assertEqual([call.args[0][0]['title'] for call in model.call_args_list],
+                             [article['title'] for article in urgent[:2]])
+            jobs = self.rows("SELECT status,attempts,last_error FROM scanner_news_jobs ORDER BY id DESC LIMIT 2")
+            self.assertEqual([(row['status'],row['attempts'],row['last_error']) for row in jobs], [
+                ('pending', 0, None), ('done', 0, 'publication_gate_hold:public_quality_opinion_or_promotion')])
+
     def test_news_only_combines_verified_watchlist_symbols_and_avoids_broad_duplicate(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from news_subscriptions import personal_delivery_message
