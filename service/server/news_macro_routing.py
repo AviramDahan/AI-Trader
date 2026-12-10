@@ -19,7 +19,10 @@ _INDICATOR = (
     r'factory orders|(?:house|housing) prices|consumer confidence|trade balance|budget balance|'
     r'current account|economic growth|manufacturing index|federal budget|Treasury yields?|government bond yields?)'
 )
-_SERIES = re.compile(rf'^(?:{_COUNTRY}\s+)?(?:(?:core|headline|flash|final|preliminary)\s+)?{_INDICATOR}\b', re.I)
+_PERIOD = r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+_SERIES = re.compile(
+    rf'^(?:{_COUNTRY}\s+)?(?:{_PERIOD}\.?\s+)?'
+    rf'(?:(?:core|headline|flash|final|preliminary|initial|continued|continuing)\s+)?{_INDICATOR}\b', re.I)
 _BANK = re.compile(
     r'^(?:the\s+)?(?:Fed(?:eral Reserve)?|FOMC|ECB|BoE|BoJ|BoC|RBA|RBNZ|SNB|PBOC|RBI|'
     r'Bank of (?:England|Japan|Canada|Korea|Israel)|European Central Bank|'
@@ -38,7 +41,21 @@ _FORECAST = re.compile(
     r'government|statistics office)|IMF|International Monetary Fund|OECD|World Bank)\b)'
     rf'.{{0,125}}\b(?:{_INDICATOR}|currency|exchange rate|interest rates?|economic outlook)\b', re.I)
 _ISSUER_DEAL = re.compile(r'\b(?:acquisition|merger|takeover|ipo|stock listing)\b', re.I)
-_PREFIX = re.compile(r'^\s*(?:(?:breaking|just in|update)\s*[:–—-]\s*)?', re.I)
+_PREFIX = re.compile(r'^\s*(?:[❗‼*\ufe0f]+\s*)?(?:(?:breaking|just in|update)\s*[:–—-]\s*)?', re.I)
+_FORECAST_VALUE = re.compile(
+    r'\b(?:sees?|forecasts?|expects?|projects?)\b[^;()]{0,135}?([+-]?\d+(?:\.\d+)?)\s*%', re.I)
+_SHOWN_PERCENT = re.compile(r'(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%([\-−]?)')
+
+
+def forecast_number_preserved(original, translated):
+    from decimal import Decimal
+
+    if (match := _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
+        expected = Decimal(match[1])
+        shown = _SHOWN_PERCENT.findall(translated.replace('−', '-'))
+        return any((-abs(Decimal(value)) if trailing else Decimal(value)) == expected
+                   for value, trailing in shown)
+    return True
 
 
 def is_macro_story(row):

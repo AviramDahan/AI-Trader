@@ -112,3 +112,23 @@ def test_regional_macro_dedup_separates_adjustment_bases_and_preserves_signed_va
     assert message_reason({'title': budget}, copy.replace('-14.5B', '14.5B'))
     assert message_reason({'title': budget}, copy.replace('29.6B', '29.6M'))
     assert parse('Switzerland Unemployment Rate preview (est 3.1%)', '') is None
+
+
+def test_norway_cpi_followup_keeps_new_core_figures_only():
+    from news_macro_release_groups import combine, parse, render
+
+    month = parse('NORWEGIAN CPI MOM ACTUAL -0.1% (FORECAST -0.1%, PREVIOUS 0.3%) $MACRO|FJ','')
+    year = parse('NORWEGIAN CPI YOY ACTUAL 3.3% (FORECAST 3.3%, PREVIOUS 3.6%) $MACRO|FJ','')
+    title = 'Norway CPI (Y/Y) Nov: 3.3% (est 3.3%; prev 3.6%)'
+    excerpt = title + '\n- CPI (M/M): -0.1% (est -0.1%; prev 0.3%)\n' + (
+        '- CPI Underlying (Y/Y): 3.0% (est 2.9%; prev 2.7%)\n'
+        '- CPI Underlying (M/M): 0.0% (est -0.1%; prev 0.3%) ()')
+    full = parse(title, excerpt)
+    known, _ = combine(month.figures, year.figures)
+    _, new = combine(known, full.figures)
+    assert full.period == 'nov'
+    assert set(new) == {'norway_core_mom','norway_core_yoy'}
+    assert new['norway_core_mom'] == ('0.0%', '-0.1%', '0.3%', '')
+    update = render(full.family, full.period, new, addition=True)
+    assert '3.3%' not in update
+    assert 'נתונים נוספים' in update

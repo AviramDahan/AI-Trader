@@ -30,6 +30,11 @@ LABELS = {
     'swiss_unemployment': 'אבטלה בשווייץ',
     'swiss_sa': 'מתואם עונתית',
     'swiss_nsa': 'ללא תיאום עונתי',
+    'norway_cpi': 'מדד המחירים לצרכן בנורווגיה',
+    'norway_cpi_yoy': 'מדד כללי (שנתי)',
+    'norway_cpi_mom': 'מדד כללי (חודשי)',
+    'norway_core_yoy': 'מדד ליבה (שנתי)',
+    'norway_core_mom': 'מדד ליבה (חודשי)',
     'sweden_budget': 'מאזן התקציב בשוודיה',
     'sweden_balance_sek': 'מאזן (SEK)',
     'ivey': 'מדד מנהלי הרכש של Ivey בכלל המשק הקנדי', 'ivey_index': 'המדד',
@@ -169,10 +174,37 @@ def _regional_release(title):
     return None
 
 
+_NORWAY_CPI = r'(?:Norway|Norwegian)\s+'
+_CPI_METRIC = (
+    r'CPI(?P<core>\s+(?:Underlying|Core))?\s+'
+    r'\(?(?:(?P<yearly>Y\s*/?\s*O?Y)|M\s*/?\s*O?M)\)?'
+)
+_CPI_PERIOD = rf'(?:\s+(?P<month>{_MONTH})\.?(?:\s+(?P<year>20\d{{2}}))?)?'
+_CPI_VALUES = rf'\s*:?\s*(?:ACTUAL\s+)?(?P<value>{_NUMBER})\s*\((?P<context>[^)]{{1,120}})\)'
+
+
+def _norway_cpi(title, excerpt):
+    lead = re.fullmatch(rf'{_NORWAY_CPI}{_CPI_METRIC}{_CPI_PERIOD}{_CPI_VALUES}{_TAIL}', title, re.I)
+    if not lead:
+        return None
+    fields = {}
+    extra = re.finditer(rf'^\s*-\s*{_CPI_METRIC}{_CPI_VALUES}\s*(?:\(\))?\s*$', excerpt, re.I | re.M)
+    for match in (lead, *extra):
+        figures = _values(match['value'], match['context'])
+        if not figures[2] or any(v and not v.endswith('%') for v in figures):
+            continue
+        basis = 'core' if match['core'] else 'cpi'
+        period = 'yoy' if match['yearly'] else 'mom'
+        fields.setdefault(f'norway_{basis}_{period}', figures)
+    if fields:
+        return Bulletin('norway_cpi', (lead['month'] or '')[:3].lower(), fields, year=lead['year'] or '')
+    return None
+
+
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
-    if bulletin := (_regional_release(title) or _observation(title, excerpt)):
+    if bulletin := (_regional_release(title) or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
         return bulletin
     for metric, name in _NAMES:
         match = re.fullmatch(
@@ -357,6 +389,7 @@ def prepare(cur, row, bulletin, now):
     from news_pipeline import _loads, _parse_time, _z
 
     published = _parse_time(row['published_at'])
+    window = timedelta(minutes=15) if bulletin.family == 'norway_cpi' else WINDOW
     prior = cur.execute("""
         SELECT seen.id,seen.title,seen.source_facts_json,o.id outbox_id,o.message,o.status,o.attempts
         FROM scanner_news_broadcast_alerts a
@@ -367,13 +400,13 @@ def prepare(cur, row, bulletin, now):
           AND seen.published_at BETWEEN ? AND ?
           AND o.status IN ('pending','retry','sending','sent')
         ORDER BY o.id DESC LIMIT 80
-    """,(_z(published-WINDOW),_z(published+WINDOW))).fetchall()
+    """,(_z(published-window),_z(published+window))).fetchall()
     seen = {}
     pending = None
     used_in_prior_send = False
     period = bulletin.period
     edition, year = bulletin.edition, bulletin.year
-    variable_expectations = bulletin.family in _FAMILIES or any(
+    variable_expectations = bulletin.family in _FAMILIES | {'norway_cpi'} or any(
         family == bulletin.family for family, *_ in _REGIONAL_SERIES)
     label = '📰 ' + LABELS[bulletin.family]
     for entry in prior:

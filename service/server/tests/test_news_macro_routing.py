@@ -9,6 +9,9 @@ from telegram_topics import thread_id_for_event
 
 @pytest.mark.parametrize('title', [
     'US core CPI rose 0.3% in November',
+    'U.S. NOV CPI YEAR-OVER-YEAR +3.7% (CONSENSUS +3.7%)',
+    '❗ US INITIAL JOBLESS CLAIMS ACTUAL 193K (FORECAST 193.5K, PREVIOUS 181K) $MACRO|FJ',
+    'US CONTINUED JOBLESS CLAIMS ACTUAL 1.661M (FORECAST 1.71M, PREVIOUS 1.730M) $MACRO|FJ',
     'Euro Area Producer Price Index November: 1.2%',
     'French CPI rose 1.1% in November',
     'US Treasury yields rise following payrolls report',
@@ -53,3 +56,16 @@ def test_durable_single_story_and_direct_route_bind_exact_source(monkeypatch):
     assert thread_id_for_event('macro_news') == 212
     monkeypatch.delenv('TELEGRAM_MACRO_NEWS_THREAD_ID')
     assert thread_id_for_event('macro_news') is None
+
+
+def test_macro_forecast_headline_requires_its_actual_forecast():
+    from news_quality import public_headline_complete
+
+    headline = 'SNB sees 2026 Swiss GDP growth at 1.7% (previously 1.5-2.0%)|FJ'
+    assert not public_headline_complete(headline, 'בנק שוויץ צופה צמיחתה של התמ')
+    assert not public_headline_complete(headline, 'בנק שווייץ צופה צמיחה של 2.0%')
+    assert public_headline_complete(headline, 'בנק שווייץ צופה צמיחה של 1.7% ב-2026')
+    assert public_headline_complete('SNB sees inflation at -0.5%',
+                                    'בנק שווייץ צופה אינפלציה של 0.5%-')
+    assert not public_headline_complete('SNB sees inflation at -0.5%',
+                                        'בנק שווייץ צופה אינפלציה של 0.5%')

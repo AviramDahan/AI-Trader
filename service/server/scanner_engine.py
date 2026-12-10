@@ -1939,6 +1939,9 @@ def process_telegram_outbox(limit: int = 20) -> dict[str, int]:
                 with get_db_connection() as macro_conn:
                     if notice_is_macro(macro_conn, row):
                         send_kind = 'macro_news'
+                        from news_presentation import without_ai_explanation
+
+                        row = {**row, 'message': without_ai_explanation(row['message'])}
         receipt = None
         if not canonical and row['event_type'] in NEWS_TYPES and gate_enabled():
             from news_events.control import state
