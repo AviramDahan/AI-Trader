@@ -1283,7 +1283,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                          'quality_version':PUBLIC_EDITORIAL_VERSION}]
             news_pipeline.analyze_news_jobs(analyzer=analyze, at=self.clock)
             notice, = self.rows("SELECT message FROM scanner_telegram_outbox WHERE event_type='market_news'")
-            self.assertIn('משמעות אפשרית (AI)', notice['message'])
+            self.assertNotIn('משמעות אפשרית (AI)', notice['message'])
 
     def test_verified_watchlist_fact_can_publish_without_model_materiality_veto(self):
         from news_quality import PUBLIC_EDITORIAL_VERSION

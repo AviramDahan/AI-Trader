@@ -35,3 +35,9 @@ def hide_relay_branding(value):
     # Observed relay artifact, only at the start of an assertion. Never globally
     # rewrite repeated words in quotes, subjects or the stored source evidence.
     return re.sub(r'(?m)^דיווח\s+דיווח\s+כי\s+', 'לפי דיווח, ', result)
+
+
+
+def without_ai_explanation(message):
+    return re.sub(r'(?im)^[ \t]*(?:משמעות אפשרית(?: לסוחר)? \(AI\)|פרשנות AI(?: זהירה)?)[ \t]*:[^\n]*',
+                  '', message).rstrip()

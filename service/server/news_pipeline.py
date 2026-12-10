@@ -1673,7 +1673,7 @@ def _market_broadcast_alert_message(row: dict[str, Any]) -> str:
 
 def _telegram_bulletin_text(text: str) -> str:
     """Remove relay branding, not journalistic attribution or factual clauses."""
-    text = re.sub(r'\s*\|\s*FJ\b', '', text, flags=re.I)
+    text = re.sub(r'(?:\s+\$MACRO)?\s*\|\s*FJ\b|\s+\$MACRO\s*$', '', text, flags=re.I)
     text = re.sub(r'(?:המידע|הדיווח|הידיעה)\s+(?:פורסם|פורסמה)\s+בערוץ\s+(?:Telegram|טלגרם)\s+@[A-Za-z0-9_]+\s*[.]?', '', text, flags=re.I)
     text = re.sub(r'(?<!\w)@[A-Za-z0-9_]+', '', text)
     text = re.sub(r'(?m)^\s*\(\s*\)\s*$', '', text)
@@ -1845,7 +1845,9 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     interpretation = complementary_text(title, interpretation, summary)
     if interpretation and not compact_analyst and len(interpretation) <= 220:
         parts.append("משמעות אפשרית לסוחר (AI): " + interpretation)
-    if not (report or compact_analyst) and (explanation := _public_news_explanation(result)):
+    from news_macro_routing import is_macro_story
+
+    if not (report or compact_analyst or is_macro_story(row)) and (explanation := _public_news_explanation(result)):
         parts.append(explanation)
     # General translation/source limitations live in the pinned topic notice.
     # Never remove attribution or uncertainty from the actual reported facts.
