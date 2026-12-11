@@ -144,7 +144,9 @@ def already_sent_exact_market_source(conn, row, now):
     title, excerpt = facts['title'], facts['source_excerpt']
     if is_analyst_update(title, excerpt) or is_company_report(title, excerpt):
         return False
-    candidate = evidence(row, title, 'market_news', (), state(conn)['epoch'])
+    from news_macro_routing import enabled as macro_enabled, is_macro_story
+    topic = 'macro_news' if macro_enabled() and is_macro_story(row) else 'market_news'
+    candidate = evidence(row, title, topic, (), state(conn)['epoch'])
     if not candidate or (excerpt.strip() and not candidate['detail']):
         return False
     identity = ('binding', 'epoch', 'day', 'audience', 'title', 'detail')

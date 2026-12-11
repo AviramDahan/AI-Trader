@@ -2148,6 +2148,29 @@ def _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start):
     return len(rows) - len(kept), next_job
 
 
+def _prefer_fresh_public(cur, rows, fresh_cutoff, catchup_slot):
+    """Rerank only the bounded public shortlist. Preserve the reserved older slot."""
+    from news_publication_gate import decide
+
+    if catchup_slot or len(rows) < 2 or rows[0]['scope'] not in {'market', 'watchlist', 'universe'}:
+        return rows
+
+    watched = [(r['ticker'], r['company']) for r in cur.execute(
+        'SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1')] if any(
+            r['scope'] == 'watchlist' for r in rows) else []
+
+    def rank(row):
+        if row['published_at'] < fresh_cutoff or row.get('signal_id') or row.get('thesis'):
+            return 0
+        topic = {'market': 'market_news', 'watchlist': 'watchlist_news', 'universe': 'stock_news'}.get(row['scope'])
+        if not topic:
+            return 0
+        verdict = decide(row, topic, watched=watched)
+        return {'direct': 3, 'specialist': 3, 'digest': 2}.get(verdict.disposition, 1)
+
+    return sorted(rows, key=rank, reverse=True)
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     global _public_queue_after_job
     current, stamp = _now(at), _z(at)
@@ -2190,15 +2213,15 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
           AND (n.published_at>=? OR (n.quality_version=? AND n.published_at>=?))
         ORDER BY (CASE WHEN n.scope='market' THEN 90 ELSE j.priority END
           + MIN(30, MAX(0, (julianday(?) - julianday(j.created_at))*1440))
-          + CASE WHEN n.scope='market' AND n.published_at>=? THEN 100 ELSE 0 END
+          + CASE WHEN (n.scope='market' OR (? AND n.scope IN ('watchlist','universe'))) AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
           j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
-                            fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
+                            screen, fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
     rows = [dict(row) for row in cur.fetchall()]
     if screen:
         kept = _screen_public_queue(cur, rows, stamp)
         screened += len(rows) - len(kept)
-        rows = kept[:limit]
+        rows = _prefer_fresh_public(cur, kept, fresh_cutoff, catchup_slot)[:limit]
         conn.commit()
         _public_queue_after_job = next_job
     conn.close()
