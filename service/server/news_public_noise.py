@@ -4,6 +4,10 @@ import re
 _OWNERSHIP_FORM = r'(?:[345]|144|(?:SC |SCHEDULE )?13[DG]|13F-(?:HR|NT))(?:/A)?'
 _FORM_PREFIX = re.compile(rf'^{_OWNERSHIP_FORM}\s+[-–—]\s+', re.I)
 _FORM_SUFFIX = re.compile(rf'(?:\s+[—–]\s+SEC\s+|\s+SEC\s+FORM\s+){_OWNERSHIP_FORM}\s*$', re.I)
+_PERIODIC_INDEX_TITLE = re.compile(
+    r'(?:10-[KQ]|ARS|DEF 14A|DEFA14A)\s+-\s+[^\n]{1,200}\s+\(\d{10}\)\s+\(Filer\)', re.I)
+_PERIODIC_INDEX_SUMMARY = re.compile(
+    r'Filed:\s*\d{4}-\d{2}-\d{2}\s+AccNo:\s*\d{10}-\d{2}-\d{6}\s+Size:\s*\d+(?:\.\d+)?\s+[KMG]B', re.I)
 _CONFERENCE_NOTICE = re.compile(
     r'\b(?:to (?:participate|present|speak) (?:at|in)|announces? (?:its )?(?:participation|attendance))\b'
     r'.{0,140}\b(?:conference|summit|investor day)\b', re.I)
@@ -92,6 +96,14 @@ def public_noise_reason(row):
     if ownership_filing_stub(row):
         return 'public_news_sec_ownership_metadata'
     title = str(row.get('title') or '').strip()
+    if (row.get('provider') == 'sec_edgar' and row.get('source_kind') == 'filing_metadata'
+            and _PERIODIC_INDEX_TITLE.fullmatch(title)):
+        from news_quality import source_facts
+
+        excerpt = source_facts(row)['source_excerpt'].strip()
+        direct = str(row.get('source_excerpt') or '').strip()
+        if _PERIODIC_INDEX_SUMMARY.fullmatch(excerpt) and (not direct or direct == excerpt):
+            return 'public_news_sec_index_only'
     if (teaser := _INCOME_TEASER.search(title)) and not _CURRENT_PAYOUT.search(title[:teaser.start()]):
         return 'public_news_investment_hypothetical'
     if _DIVIDEND_STREAK.search(title):
