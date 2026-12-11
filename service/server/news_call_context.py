@@ -60,6 +60,13 @@ def _checkpointed(stage, function, context, args, kwargs):
         args=args, kwargs=kwargs, model=MODEL, digest=DIGEST,
         configured_model=os.getenv('OLLAMA_NEWS_MODEL'),
         cloud_model=os.getenv('OPENROUTER_NEWS_MODEL'))
+    # Share only the source-only translation of identical, fully dated inputs.
+    # The actual model sees no routing or article ID. Keep peer review per article.
+    if (stage == 'public_translation' and not CHECKPOINT.get() and len(args) == 3
+            and isinstance(args[1], dict) and 'interpretation_he' in schema.get('properties', {})):
+        source = args[1].get('source')
+        if isinstance(source, dict) and source.get('published_at') and source.get('title'):
+            identity['article'] = {'exact_public_input': 1}
     raw=json.dumps(identity,sort_keys=True,ensure_ascii=True,allow_nan=False)
     key='news-stage-v1:'+sha256(raw.encode()).hexdigest()
     from database import get_db_connection
