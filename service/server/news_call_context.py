@@ -50,7 +50,8 @@ def _checkpointed(stage, function, context, args, kwargs):
     from ai_routing import MODEL, DIGEST, enabled, openrouter_fallback_enabled
     schema = kwargs.get('schema')
     stages = {'source_analysis','quality_review','editorial_repair','repair_review','event_deduplication',
-              'public_translation','public_translation_review','public_explanation'}
+              'public_translation','public_translation_review','public_explanation',
+              'public_translation_draft','public_translation_correction'}
     if not (context and stage in stages and isinstance(schema,dict) and enabled()
             and not openrouter_fallback_enabled()):
         return function(*args, **kwargs)
@@ -62,7 +63,7 @@ def _checkpointed(stage, function, context, args, kwargs):
         cloud_model=os.getenv('OPENROUTER_NEWS_MODEL'))
     # Share only the source-only translation of identical, fully dated inputs.
     # The actual model sees no routing or article ID. Keep peer review per article.
-    if (stage == 'public_translation' and not CHECKPOINT.get() and len(args) == 3
+    if (stage in {'public_translation','public_translation_draft'} and not CHECKPOINT.get() and len(args) == 3
             and isinstance(args[1], dict) and 'interpretation_he' in schema.get('properties', {})):
         source = args[1].get('source')
         if isinstance(source, dict) and source.get('published_at') and source.get('title'):

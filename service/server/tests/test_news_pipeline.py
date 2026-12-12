@@ -1538,6 +1538,27 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             news_pipeline.analyze_news_jobs(analyzer=analyzer, at=self.clock + timedelta(minutes=6))
             analyzer.assert_not_called()
 
+    def test_invalid_public_repair_stops_until_source_revision(self):
+        item = dict(self.item(ticker='NVDA'), title='Cedar Industries signs a new supply agreement')
+        environment = {'AI_TRADER_OPERATION_MODE':'news_only',
+                       'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+                       'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED':'true',
+                       'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false'}
+        bad = dict(title_he='English only', summary_he='', interpretation_he='')
+        with patch.dict(os.environ, environment), patch.object(scanner_engine, '_ollama_json', return_value=bad) as model:
+            news_pipeline.ingest_items([item], self.clock)
+            for _ in range(2):
+                news_pipeline.analyze_news_jobs(analyzer=news_pipeline._default_analyzer, at=self.clock)
+            self.assertEqual(model.call_count, 2)
+            job = self.rows('SELECT status,last_error FROM scanner_news_jobs')[0]
+            self.assertEqual(job['status'], 'quality_rejected')
+            self.assertIn('public_translation_repair_exhausted:news_public_translation_incomplete', job['last_error'])
+            self.assertFalse(self.rows('SELECT id FROM scanner_telegram_outbox'))
+            news_pipeline.ingest_items([dict(item, source_excerpt='The revised agreement includes a second plant.')],
+                                       self.clock)
+            self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs')[0],
+                             {'status':'pending','attempts':0})
+
     def test_missing_excerpt_does_not_requeue_terminal_quality_rejection(self):
         item = self.item(ticker='NVDA')
         news_pipeline.ingest_items([item], self.clock)
