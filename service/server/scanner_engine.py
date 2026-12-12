@@ -729,6 +729,13 @@ def record_scan_news(candidates: list[dict[str, Any]], signals: list[dict[str, A
     conn.close()
 
 
+def _validate_ohlc(bar: dict[str, Any]) -> None:
+    values = [float(bar[key]) for key in ("open", "high", "low", "close")]
+    if not all(math.isfinite(value) and value > 0 for value in values) or not (
+            bar["low"] <= min(bar["open"], bar["close"]) <= max(bar["open"], bar["close"]) <= bar["high"]):
+        raise ValueError("Invalid OHLC bar")
+
+
 def _bar_dicts(ticker: str, since: datetime) -> list[dict[str, Any]]:
     age_days = (datetime.now(UTC) - since).total_seconds() / 86400
     if age_days > 59:
@@ -736,16 +743,19 @@ def _bar_dicts(ticker: str, since: datetime) -> list[dict[str, Any]]:
     period = "60d" if age_days > 4 else "5d"
     extended_since = os.getenv('STOCK_SCANNER_EXTENDED_EXITS_FROM', '').strip()
     frame = yf.Ticker(ticker).history(period=period, interval="5m", prepost=bool(extended_since), auto_adjust=True, timeout=20)
-    if frame is None or frame.empty:
+    if frame is None or frame.index.empty:
         return []
     rows = []
-    observed_at = datetime.now(UTC)
+    latest_start = datetime.now(UTC) - timedelta(minutes=5)
     for index, row in frame.sort_index().iterrows():
         stamp = pd.Timestamp(index)
+        if pd.isna(stamp):
+            raise ValueError("Missing 5-minute bar timestamp")
         if stamp.tzinfo is None:
             stamp = stamp.tz_localize("America/New_York")
-        at = stamp.to_pydatetime().astimezone(UTC)
-        if at <= since or at + timedelta(minutes=5) > observed_at:
+        # Preserve nanoseconds for both the eligibility and grid checks.
+        at = stamp.tz_convert(UTC)
+        if at <= since or at > latest_start:
             continue
         session = 'regular'
         if extended_since:
@@ -755,9 +765,15 @@ def _bar_dicts(ticker: str, since: datetime) -> list[dict[str, Any]]:
                 if not state['is_trading_day'] or not 240 <= local.hour * 60 + local.minute < 1200 or at < parse_time(extended_since):
                     continue
                 session = 'extended'
-        values = [float(row[name]) for name in ("Open", "High", "Low", "Close")]
-        if all(math.isfinite(value) and value > 0 for value in values):
-            rows.append(dict(zip(("open", "high", "low", "close"), values), at=at.isoformat().replace("+00:00", "Z"), execution_session=session))
+        # Reject the ticker batch before recovery can act on a partial history.
+        if at.minute % 5 or at.second or at.microsecond or at.nanosecond:
+            raise ValueError("Off-grid 5-minute bar timestamp")
+        try:
+            bar = {name.lower(): float(row[name]) for name in ("Open", "High", "Low", "Close")}
+        except (KeyError, TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Invalid OHLC bar") from exc
+        _validate_ohlc(bar)
+        rows.append(dict(bar, at=at.isoformat().replace("+00:00", "Z"), execution_session=session))
     return rows
 
 
@@ -1186,10 +1202,7 @@ def _invalidate_close_order(cur, order):
 
 def process_bar(ticker: str, bar: dict[str, Any]) -> None:
     """Atomically process one complete OHLC bar and its cursor."""
-    values = [float(bar[key]) for key in ("open", "high", "low", "close")]
-    if not all(math.isfinite(value) and value > 0 for value in values) or not (
-            bar["low"] <= min(bar["open"], bar["close"]) <= max(bar["open"], bar["close"]) <= bar["high"]):
-        raise ValueError("Invalid OHLC bar")
+    _validate_ohlc(bar)
     bar_at = parse_time(bar["at"])
     extended = bar.get('execution_session') == 'extended'
     if extended:
