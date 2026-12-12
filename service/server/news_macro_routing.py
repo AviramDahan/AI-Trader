@@ -47,15 +47,20 @@ _FORECAST_VALUE = re.compile(
 _SHOWN_PERCENT = re.compile(r'(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%([\-−]?)')
 
 
-def forecast_number_preserved(original, translated):
+def missing_forecast_percent(original, translated):
     from decimal import Decimal
 
     if (match := _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
         expected = Decimal(match[1])
         shown = _SHOWN_PERCENT.findall(translated.replace('−', '-'))
-        return any((-abs(Decimal(value)) if trailing else Decimal(value)) == expected
-                   for value, trailing in shown)
-    return True
+        if not any((-abs(Decimal(value)) if trailing else Decimal(value)) == expected
+                   for value, trailing in shown):
+            return match[1]
+    return None
+
+
+def forecast_number_preserved(original, translated):
+    return missing_forecast_percent(original, translated) is None
 
 
 def is_macro_story(row):
