@@ -59,3 +59,68 @@ def test_invalid_newer_quote_does_not_poison_the_watermark(quotes, bad):
     assert datetime.fromisoformat(row["as_of"].replace("Z", "+00:00")) == datetime(
         2026, 1, 2, 15, 1, tzinfo=timezone.utc
     )
+
+
+@pytest.mark.parametrize("seed", [False, True])
+def test_second_connection_commits_newer_before_lagging_write(quotes, tmp_path, monkeypatch, seed):
+    import database
+    import scanner_engine as engine
+
+    monkeypatch.setattr(database, "_SQLITE_DB_PATH", str(tmp_path / "race.db"))
+    with database.get_db_connection() as setup:
+        setup.execute("""CREATE TABLE scanner_quotes (
+            ticker TEXT PRIMARY KEY, price REAL NOT NULL,
+            as_of TEXT NOT NULL, source TEXT NOT NULL)""")
+        if seed:
+            engine.store_quote(setup.cursor(), "TEST", 100, "2026-01-02T15:00:00Z", "seed")
+
+    with database.get_db_connection() as lagging:
+        cur = lagging.cursor()
+        execute = cur.execute
+        injected = False
+
+        def interleave(sql, params=None):
+            nonlocal injected
+            if not injected and sql.lstrip().upper().startswith(("INSERT", "UPDATE")):
+                injected = True
+                with database.get_db_connection() as winner:
+                    engine.store_quote(winner.cursor(), "TEST", 102, "2026-01-02T15:02:00Z", "newer")
+            return execute(sql, params)
+
+        monkeypatch.setattr(cur, "execute", interleave)
+        changed = engine.store_quote(cur, "TEST", 101, "2026-01-02T15:01:00Z", "older")
+    assert injected
+    with database.get_db_connection() as check:
+        row = check.execute("SELECT * FROM scanner_quotes WHERE ticker=?", ("TEST",)).fetchone()
+        assert (row["price"], row["source"]) == (102, "newer")
+    assert changed is False
+
+
+def test_unchanged_batch_is_not_a_write_or_provider_error(quotes, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    import pandas as pd
+    import database
+    import scanner_engine as engine
+
+    monkeypatch.setattr(database, "_SQLITE_DB_PATH", str(tmp_path / "batch.db"))
+    with database.get_db_connection() as conn:
+        conn.execute("""CREATE TABLE scanner_quotes (
+            ticker TEXT PRIMARY KEY, price REAL NOT NULL,
+            as_of TEXT NOT NULL, source TEXT NOT NULL)""")
+    monkeypatch.setattr(engine, "_tracked_quote_tickers", lambda cur: ["TEST"])
+    monkeypatch.setattr(engine, "market_session_state", lambda: {"is_trading_day": True})
+    health = Mock()
+    monkeypatch.setattr(engine, "_service", health)
+    frame = pd.DataFrame({"Close": [101.]}, index=pd.DatetimeIndex(["2024-01-02T15:01:00Z"]))
+    download = Mock(return_value=frame)
+    monkeypatch.setattr(engine.yf, "download", download)
+    for updates, repeats in [(1, 0), (0, 1)]:
+        batch = engine.refresh_current_quotes()
+        assert (batch["updated"], batch["unchanged"], batch["missing"]) == (updates, repeats, [])
+        assert batch["requested"] == batch["updated"] + batch["unchanged"] + len(batch["missing"])
+        assert health.call_args.args[:2] == ("quotes", "ok")
+        assert health.call_args.kwargs["success"] is True
+    download.side_effect = RuntimeError("offline fixture")
+    failed = engine.refresh_current_quotes()
+    assert (failed["updated"], failed["unchanged"], failed["missing"]) == (0, 0, ["TEST"])
+    assert health.call_args.args[:2] == ("quotes", "error")
