@@ -2175,6 +2175,14 @@ def _prefer_fresh_public(cur, rows, fresh_cutoff, catchup_slot):
     return sorted(rows, key=rank, reverse=True)
 
 
+def _reviewed_job_current(cur, row):
+    current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
+        FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
+        WHERE n.id=? AND j.id=?""", (row['id'], row['job_id'])).fetchone()
+    return (current_job is not None and current_job['status'] in {'pending', 'retry'}
+            and all(current_job[key] == row[key] for key in ('content_hash', 'published_at', 'attempts')))
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     global _public_queue_after_job
     current, stamp = _now(at), _z(at)
@@ -2286,16 +2294,23 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
             if getattr(exc, 'local_completion_503', False) is True:
                 _defer_rejected_article(rows[:1], current, stamp)
             return _defer_news_for_local_outage()
-        conn = get_db_connection(); cur = conn.cursor()
-        for row in rows:
-            attempts = int(row["attempts"]) + 1
-            due = _z(current + timedelta(seconds=min(3600, 30 * (2 ** min(attempts, 7)))))
-            state = 'failed' if attempts >= _int_env('STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS', 6, 1, 20) else 'retry'
-            cur.execute("UPDATE scanner_news_jobs SET status=?,attempts=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?",
-                        (state, attempts, due, type(exc).__name__, stamp, row["job_id"]))
-            cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error=?,updated_at=? WHERE id=?",
-                        (type(exc).__name__, stamp, row["id"]))
-        conn.commit(); conn.close()
+        affected = 0
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _begin_news_ingestion(cur)
+            for row in rows:
+                if not _reviewed_job_current(cur, row):
+                    continue
+                attempts = int(row["attempts"]) + 1
+                due = _z(current + timedelta(seconds=min(3600, 30 * (2 ** min(attempts, 7)))))
+                state = 'failed' if attempts >= _int_env('STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS', 6, 1, 20) else 'retry'
+                cur.execute("UPDATE scanner_news_jobs SET status=?,attempts=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?",
+                            (state, attempts, due, type(exc).__name__, stamp, row["job_id"]))
+                cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error=?,updated_at=? WHERE id=?",
+                            (type(exc).__name__, stamp, row["id"]))
+                affected += 1
+        if not affected:
+            return {"analyzed": 0, "alerts": 0, "errors": []}
         from scanner_engine import set_service_status
         set_service_status("news_ai", "error", type(exc).__name__)
         return {"analyzed": 0, "alerts": 0, "errors": [type(exc).__name__]}
@@ -2387,11 +2402,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     news_editorial = unvetoed_public_flow()
     publication_gate = publication_gate_enabled()
     for row in rows:
-        current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
-            FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
-            WHERE n.id=? AND j.id=?""", (row['id'], row['job_id'])).fetchone()
-        if (not current_job or current_job['status'] not in {'pending', 'retry'}
-                or any(current_job[key] != row[key] for key in ('content_hash', 'published_at', 'attempts'))):
+        if not _reviewed_job_current(cur, row):
             continue
         alerts_before = alerts
         source_version = row.get("content_hash")

@@ -3121,6 +3121,35 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(len(self.rows("SELECT * FROM scanner_telegram_outbox WHERE event_type='market_news'")), 1)
         self.assertEqual(self.rows("SELECT news_category FROM scanner_news")[0]["news_category"], "industry")
 
+    @patch.dict(os.environ, {"NEWS_EVENTS_RUNTIME": "false", "AI_TRADER_OPERATION_MODE": "paper",
+                             "STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS": "2"})
+    def test_stale_analysis_exception_does_not_overwrite_correction(self):
+        from unittest.mock import Mock
+
+        item = self.item()
+        corrected_at = self.clock + timedelta(seconds=1)
+        news_pipeline.ingest_items([item], self.clock)
+        original = self.rows("SELECT content_hash FROM scanner_news")[0]["content_hash"]
+
+        def revise_then_fail(_rows):
+            news_pipeline.ingest_items([dict(item, source_excerpt="Corrected source metadata.")], corrected_at)
+            raise RuntimeError("obsolete inference")
+
+        model = Mock(side_effect=revise_then_fail)
+        with patch.object(scanner_engine, "set_service_status") as health:
+            result = news_pipeline.analyze_news_jobs(at=self.clock, analyzer=model)
+        model.assert_called_once()
+        row = self.rows("""SELECT n.content_hash,n.analysis_status,n.analysis_error,j.status,
+            j.attempts,j.last_error,j.next_attempt_at FROM scanner_news n
+            JOIN scanner_news_jobs j ON j.news_id=n.id""")[0]
+        self.assertNotEqual(row.pop("content_hash"), original)
+        self.assertEqual(row, dict(analysis_status="pending_analysis", analysis_error=None,
+                                   status="pending", attempts=0, last_error=None,
+                                   next_attempt_at=news_pipeline._z(corrected_at)))
+        self.assertEqual(result, dict(analyzed=0, alerts=0, errors=[]))
+        health.assert_not_called()
+        self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox"))
+
     def test_malformed_ai_batch_retries_without_publishing_or_losing_news(self):
         news_pipeline.ingest_items([self.item()], self.clock)
 
