@@ -297,23 +297,26 @@ class Pipeline:
     def queue(self,event_id,now):
         positions,watchlist=self.membership()
         with self.store.transaction(True) as c:
-            r=c.execute('SELECT * FROM ne_events WHERE event_id=?',(event_id,)).fetchone()
-            if r['status']!='analyzed':return []
-            if r['reason']=='duplicate_publication':return []
-            event=json.loads(r['body_json']);version=r['evidence_version']
-            analyzed=c.execute("SELECT result_json FROM ne_analysis WHERE event_id=? AND version=? AND status='done'",(event_id,version)).fetchone()
-            if not analyzed:return []
-            age=(now-datetime.fromisoformat(event['published_at'])).total_seconds()
-            personal=bool(set(event['tickers'])&(set(positions)|set(watchlist)))
-            max_age=self.policy.max_age_hours if personal else self.policy.market_age_hours if not event['tickers'] else self.policy.universe_age_hours
-            reason='backlog_blocked' if event['published_at']<self.not_before else 'stale_or_future' if not 0<=age<=max_age*3600 else 'source_conflict' if event['conflicts'] else 'license_required' if any(s['rights']!='approved' for s in event['sources']) else None
-            routes=[]
-            if not reason:routes,reason=route(event,json.loads(analyzed['result_json']),positions,watchlist,self.universe,self.policy)
-            for topic,tickers in routes:
-                c.execute('INSERT INTO ne_delivery VALUES(?,?,?,?,?,?) ON CONFLICT(event_id,version,topic) DO NOTHING',
-                          (event_id,version,topic,json.dumps(tickers),'sandbox_pending',timestamp(now)))
-            c.execute('UPDATE ne_events SET reason=? WHERE event_id=?',(reason,event_id))
-            return routes
+            return self._queue_in_transaction(c,event_id,now,positions,watchlist)
+
+    def _queue_in_transaction(self,c,event_id,now,positions,watchlist):
+        r=c.execute('SELECT * FROM ne_events WHERE event_id=?',(event_id,)).fetchone()
+        if r['status']!='analyzed':return []
+        if r['reason']=='duplicate_publication':return []
+        event=json.loads(r['body_json']);version=r['evidence_version']
+        analyzed=c.execute("SELECT result_json FROM ne_analysis WHERE event_id=? AND version=? AND status='done'",(event_id,version)).fetchone()
+        if not analyzed:return []
+        age=(now-datetime.fromisoformat(event['published_at'])).total_seconds()
+        personal=bool(set(event['tickers'])&(set(positions)|set(watchlist)))
+        max_age=self.policy.max_age_hours if personal else self.policy.market_age_hours if not event['tickers'] else self.policy.universe_age_hours
+        reason='backlog_blocked' if event['published_at']<self.not_before else 'stale_or_future' if not 0<=age<=max_age*3600 else 'source_conflict' if event['conflicts'] else 'license_required' if any(s['rights']!='approved' for s in event['sources']) else None
+        routes=[]
+        if not reason:routes,reason=route(event,json.loads(analyzed['result_json']),positions,watchlist,self.universe,self.policy)
+        for topic,tickers in routes:
+            c.execute('INSERT INTO ne_delivery VALUES(?,?,?,?,?,?) ON CONFLICT(event_id,version,topic) DO NOTHING',
+                      (event_id,version,topic,json.dumps(tickers),'sandbox_pending',timestamp(now)))
+        c.execute('UPDATE ne_events SET reason=? WHERE event_id=?',(reason,event_id))
+        return routes
 
     def deliver_preview(self,event_id,now):
         """Revalidates current membership/version. Never calls Telegram."""
