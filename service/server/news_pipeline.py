@@ -1923,7 +1923,11 @@ def _queue_legacy_priority_news(cur, current: datetime, stamp: str) -> int:
         FROM scanner_news n LEFT JOIN scanner_news_watchlist w ON w.ticker=n.ticker
         WHERE n.analysis_status IN ('pending_translation','translated','public_translated')
           AND n.scope IN ('open_position','active_signal','watchlist','market','universe')
-          AND (n.scope!='market' OR n.provider IS NOT NULL)""")
+          AND (n.scope!='market' OR n.provider IS NOT NULL)
+          AND (n.scope!='universe' OR COALESCE(n.verified_tickers_json,'') NOT IN ('','[]'))
+          AND (n.scope!='market' OR n.analysis_status!='public_translated'
+               OR COALESCE(n.verified_tickers_json,'') NOT IN ('','[]'))
+          AND (n.scope!='watchlist' OR (w.enabled=1 AND w.created_at IS NOT NULL AND w.created_at!=''))""")
     queued = 0
     for row in cur.fetchall():
         published = _parse_time(row["published_at"])
