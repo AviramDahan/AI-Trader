@@ -1,6 +1,7 @@
 """Route macro releases by retained source, independent of editorial admission."""
 import re
 
+from news_events.macro_rules import _GDP_JURISDICTION
 from news_quality import source_facts
 
 
@@ -15,14 +16,22 @@ _COUNTRY = (
 )
 _INDICATOR = (
     r'(?:CPI|PPI|PCE|GDP|PMI|ISM|consumer\s+price(?:s|\s+index)|producer\s+price(?:s|\s+index)|'
-    r'inflation|unemployment|payrolls?|jobless claims|retail sales|industrial production|'
+    r'inflation|unemployment|payrolls?|jobless claims|industrial production|'
     r'factory orders|(?:house|housing) prices|consumer confidence|trade balance|budget balance|'
     r'current account|economic growth|manufacturing index|federal budget|Treasury yields?|government bond yields?)'
 )
 _PERIOD = r'(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)'
+_EDITION = r'(?:core|headline|flash|final|preliminary|initial|continued|continuing)'
 _SERIES = re.compile(
-    rf'^(?:{_COUNTRY}\s+)?(?:{_PERIOD}\.?\s+)?'
-    rf'(?:(?:core|headline|flash|final|preliminary|initial|continued|continuing)\s+)?{_INDICATOR}\b', re.I)
+    rf'^(?:{_COUNTRY}\s+)?(?:{_PERIOD}\.?\s+)?(?:{_EDITION}\s+)?{_INDICATOR}\b', re.I)
+# Keep calendar decorations and quarter labels local to retail releases.
+# A company name or a mention later in a headline is not a release subject.
+_RETAIL_SERIES = re.compile(
+    r'^(?:[\U0001F1E6-\U0001F1FF]{2}\s*)?'
+    rf"(?:(?:{_COUNTRY}|{_GDP_JURISDICTION})(?:['’]s)?(?:\s*[:–—-]\s*|\s+))?"
+    rf'(?:(?:{_PERIOD}\.?|Q[1-4])(?:\s+20\d{{2}})?\s+)?'
+    rf'(?:(?:{_EDITION}|advance(?: monthly)?|monthly)\s+)?retail sales\b'
+    r'(?!,?\s+(?:Inc|Corp|Corporation|Ltd|Limited|LLC|PLC|Holdings|shares|stock)\b)', re.I)
 _BANK = re.compile(
     r'^(?:the\s+)?(?:Fed(?:eral Reserve)?|FOMC|ECB|BoE|BoJ|BoC|RBA|RBNZ|SNB|PBOC|RBI|'
     r'Bank of (?:England|Japan|Canada|Korea|Israel)|European Central Bank|'
@@ -39,7 +48,7 @@ _FX = re.compile(
 _FORECAST = re.compile(
     rf'^(?:(?:{_COUNTRY}(?:[\x27’]s)?\s+(?:finance minister|ministry of finance|treasury|'
     r'government|statistics office)|IMF|International Monetary Fund|OECD|World Bank)\b)'
-    rf'.{{0,125}}\b(?:{_INDICATOR}|currency|exchange rate|interest rates?|economic outlook)\b', re.I)
+    rf'.{{0,125}}\b(?:{_INDICATOR}|retail sales|currency|exchange rate|interest rates?|economic outlook)\b', re.I)
 _ISSUER_DEAL = re.compile(r'\b(?:acquisition|merger|takeover|ipo|stock listing)\b', re.I)
 _PREFIX = re.compile(r'^\s*(?:[❗‼*\ufe0f]+\s*)?(?:(?:breaking|just in|update)\s*[:–—-]\s*)?', re.I)
 _FORECAST_VALUE = re.compile(
@@ -66,7 +75,8 @@ def forecast_number_preserved(original, translated):
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
-    if (_SERIES.search(title) or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
+    if (_SERIES.search(title) or _RETAIL_SERIES.search(title)
+            or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
             or _FX.search(title) or _FORECAST.search(title)):
         return True
     from news_macro_release_groups import parse
