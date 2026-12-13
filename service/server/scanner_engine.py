@@ -745,7 +745,7 @@ def _bar_dicts(ticker: str, since: datetime) -> list[dict[str, Any]]:
     frame = yf.Ticker(ticker).history(period=period, interval="5m", prepost=bool(extended_since), auto_adjust=True, timeout=20)
     if frame is None or frame.index.empty:
         return []
-    rows = []
+    bars_by_start: dict[str, dict[str, Any]] = {}
     latest_start = datetime.now(UTC) - timedelta(minutes=5)
     for index, row in frame.sort_index().iterrows():
         stamp = pd.Timestamp(index)
@@ -773,8 +773,12 @@ def _bar_dicts(ticker: str, since: datetime) -> list[dict[str, Any]]:
         except (KeyError, TypeError, ValueError, OverflowError) as exc:
             raise ValueError("Invalid OHLC bar") from exc
         _validate_ohlc(bar)
-        rows.append(dict(bar, at=at.isoformat().replace("+00:00", "Z"), execution_session=session))
-    return rows
+        start = at.isoformat().replace("+00:00", "Z")
+        candidate = dict(bar, at=start, execution_session=session)
+        # Recovery and execution must see the same candle, not last vs first.
+        if bars_by_start.setdefault(start, candidate) != candidate:
+            raise ValueError("Conflicting OHLC bars for the same 5-minute timestamp")
+    return list(bars_by_start.values())
 
 
 def _outcome(net: float, threshold: float) -> str:

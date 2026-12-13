@@ -87,7 +87,39 @@ def test_only_eligible_rows_are_validated_and_times_stay_in_utc(provider, monkey
     ]
 
 
-@pytest.mark.parametrize("defect", ["off_grid", "nonfinite", "inconsistent", "after_expiry"])
+@pytest.mark.parametrize("field,value", [
+    ("Open", 101.5), ("High", 103.), ("Low", 100.), ("Close", 101.0000000001),
+])
+def test_conflicting_completed_prices_are_not_interchangeable(provider, field, value):
+    engine, history = provider
+    frame = candles([START, START])
+    frame.iloc[1, frame.columns.get_loc(field)] = value
+    history.return_value = frame
+    with pytest.raises(ValueError, match="Conflicting OHLC"):
+        engine._bar_dicts("TEST", START - timedelta(minutes=5))
+
+
+def test_repeated_observations_match_clean_history_after_eligibility_filters(provider, monkeypatch):
+    engine, history = provider
+    monkeypatch.setenv("STOCK_SCANNER_EXTENDED_EXITS_FROM", "2026-09-28T13:00:00Z")
+    since = START - timedelta(hours=1)
+    clean = candles([START - timedelta(minutes=25), START])
+    history.return_value = clean
+    expected = engine._bar_dicts("TEST", since)
+    assert [bar["execution_session"] for bar in expected] == ["extended", "regular"]
+
+    # Contradictions at the lower bound, before activation and in an incomplete
+    # candle are not part of this batch. Volume is not execution evidence.
+    ignored = candles([since, START - timedelta(minutes=35), START + timedelta(minutes=65)])
+    frame = pd.concat([clean, ignored, clean, ignored.assign(Low=99.)]).iloc[::-1].copy()
+    frame["Volume"] = range(len(frame))
+    history.return_value = frame
+    assert engine._bar_dicts("TEST", since) == expected
+
+
+@pytest.mark.parametrize("defect", [
+    "off_grid", "nonfinite", "inconsistent", "after_expiry", "touch_first", "miss_first",
+])
 def test_monitor_rejects_whole_batch_then_recovers_once(provider, monkeypatch, defect):
     import database
     import stock_scanner
@@ -126,6 +158,10 @@ def test_monitor_rejects_whole_batch_then_recovers_once(provider, monkeypatch, d
         bad.loc[bad.index[1], "Low"] = float("nan")
     elif defect == "inconsistent":
         bad.loc[bad.index[1], "High"] = 100
+    elif defect in ("touch_first", "miss_first"):
+        # Both rows are valid, but only one would trigger the pending entry.
+        miss = clean.tail(1).assign(Low=101.)
+        bad = pd.concat([clean, miss] if defect == "touch_first" else [clean.iloc[:-1], miss, clean.tail(1)])
     else:
         bad.loc[bad.index[-1], "Low"] = 0
 
@@ -136,7 +172,10 @@ def test_monitor_rejects_whole_batch_then_recovers_once(provider, monkeypatch, d
     assert result["errors"] == ["TEST:ValueError"]
     assert snapshot() == before
 
-    history.return_value = clean.iloc[::-1]
+    replay = clean.iloc[::-1]
+    if defect in ("touch_first", "miss_first"):
+        replay = pd.concat([replay, clean.tail(1)])  # Same touch twice counts once.
+    history.return_value = replay
     result = stock_scanner.monitor_tracked_signals()
     assert result["bars"] == len(clean) and not result["errors"]
     recovered = snapshot()
