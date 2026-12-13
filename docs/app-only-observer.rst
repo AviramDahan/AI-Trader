@@ -2,7 +2,7 @@ Application-only observation: inactive integration contract
 ============================================================
 
 This change does not deploy the application or commission a producer. The
-tracked full controller has no app-only phase, and the tracked health route
+tracked full controller has no app-only phase, and the default health route
 only returns status, timestamp, build_sha and deployed_sha. Those fields
 cannot distinguish a completed app-only update from a rollout in progress,
 a failed release or an unrelated old marker. Never synthesize this receipt
@@ -132,3 +132,53 @@ The offline tests use a disposable directory, native Linux flock and atomic
 writes, a substitute for root-only metadata reads, and synthetic GitHub
 responses. Real installed adapters, invalidation hooks, protected publication
 and network behavior remain unverified. No activation is part of this change.
+
+Dormant API receiver
+--------------------
+
+The API-only setting ``AI_TRADER_APP_ONLY_HEALTH_MODE`` is absent by default.
+Absent or empty retains the four-field response with no publication I/O.
+An unknown nonempty mode returns a null app_only_release. The only supported
+mode, ``v1``, is **not commissioned**. It is independent of GitHub's observer
+opt-in. No setting, mount, permission or rollout is supplied here.
+
+For a future reviewed integration the Linux API needs a dedicated local
+directory mounted read-only at ``/run/ai-trader-health``. Mount the directory,
+not an individual file: a file bind can pin a superseded inode. Never use
+the worker-writable runtime volume or expose the controller's private state.
+Only a trusted publisher can write here. The directory and its single
+publication ``release.json`` must be root-owned, not writable by group or
+other, and readable by the API. Verify the effective mount and API identity;
+a read-only filesystem flag alone does not establish publisher provenance.
+Use an atomic same-directory rename with durable file and directory sync.
+
+The receiver reopens and checks the current file on each request, with a
+4096-byte bound. It sends Cache-Control: no-store when commissioned. There
+are three publication states; the file format is a **proposed handoff**,
+not a description of an existing operator:
+
+* Before every replacement, retry, failure, rollback, pause transition or
+  full takeover under the shared deployment lock, withdraw any previous
+  publication, including conventional mode, using
+  ``{"version":1,"state":"WITHHELD"}``. This returns app_only_release=null,
+  as do missing, untrusted, changed, malformed or expired files. The observer
+  cannot accept either a degraded or a full release on this response.
+* Only the exact fresh redacted receipt from the admission helper is valid
+  for a paused release. Its SHA must match the API build and differ from
+  a valid previous full marker. No restamping. The GitHub observer checks
+  its own triggering run and attempt. Its degraded outcome remains nonzero.
+* **Only after** the full controller's durable COMPLETE and independent
+  full verification, the publisher may hand back conventional mode with
+  exactly ``{"version":1,"state":"CONVENTIONAL","build_sha":"<full SHA>"}``.
+  The API omits the optional field only if the record, build and full marker
+  all match. It cannot write a marker or approve a release. Handback remains
+  in effect until the next mandatory withdrawal. An absent file is never
+  handback. Do not disable the receiver to bypass a pending handback.
+
+Keep this off until both a trusted, non-caching endpoint and protected
+publisher are proven. Verify every deployment path, including backup resume,
+participates in shared-lock withdrawal. Do not assume an earlier one-off
+operator is the next release path. Test rollback and full handback separately
+before activation. Native file tests use a temporary directory, synthetic
+owner and read-only flags, FastAPI's test client and the exact observer;
+they cannot establish any of these host properties.

@@ -1,7 +1,10 @@
+import os
+from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, Header
+from fastapi import FastAPI, Header, Response
 
+import app_only_health
 from market_intel import (
     get_etf_flows_payload,
     get_featured_stock_analysis_payload,
@@ -22,6 +25,9 @@ from routes_shared import (
 )
 from services import _get_agent_by_token
 from utils import _extract_token
+
+
+RELEASE_MARKER = Path('/app/.runtime/deployed-release')
 
 
 def register_market_routes(app: FastAPI, ctx: RouteContext) -> None:
@@ -47,13 +53,17 @@ def register_market_routes(app: FastAPI, ctx: RouteContext) -> None:
         )
 
     @app.get('/health')
-    async def health_check():
-        import os
-        from pathlib import Path
-        marker=Path('/app/.runtime/deployed-release')
-        return {'status': 'ok', 'timestamp': utc_now_iso_z(),
-                'build_sha':os.getenv('BUILD_SHA','unknown'),
-                'deployed_sha':marker.read_text().strip() if marker.exists() else None}
+    async def health_check(response: Response):
+        data = {
+            'status': 'ok', 'timestamp': utc_now_iso_z(),
+            'build_sha': os.getenv('BUILD_SHA', 'unknown'),
+            'deployed_sha': RELEASE_MARKER.read_text().strip() if RELEASE_MARKER.exists() else None,
+        }
+        mode = os.getenv('AI_TRADER_APP_ONLY_HEALTH_MODE')
+        if mode:
+            response.headers['Cache-Control'] = 'no-store'
+            data.update(app_only_health.fields(mode, data['build_sha'], data['deployed_sha']))
+        return data
 
     @app.get('/api/market-intel/overview')
     async def market_intel_overview(authorization: str = Header(None)):
