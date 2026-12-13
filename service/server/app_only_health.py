@@ -77,18 +77,14 @@ def _hex(value, size):
 
 
 def fields(mode, build, deployed):
-    """Only an explicit conventional handback can omit the field while enabled."""
+    """Commissioned v1 always returns the optional field, never a full handback."""
     try:
         _require(mode == "v1" and sys.platform == "linux")
         _require(_hex(build, 40) and _hex(deployed, 40))
         row = _record()
         _require(type(row) is dict and type(row.get("version")) is int and row["version"] == 1)
         _require(row.get("build_sha") == build)
-        if set(row) == {"version", "state", "build_sha"}:
-            # Never set or override either SHA. The full controller publishes
-            # this mode only after independent verification of full completion.
-            _require(row["state"] == "CONVENTIONAL" and build == deployed)
-            return {}
+        # A SHA-only record cannot distinguish retries of the same build.
         _require(set(row) == RECEIPT_FIELDS and build != deployed)
         _require(row["phase"] == "APP_COMPLETE_BACKUP_PAUSED" and row["backups_paused"] is True)
         for key in ("readiness_run_id", "readiness_run_attempt", "observed_at"):

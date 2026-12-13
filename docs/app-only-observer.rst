@@ -27,8 +27,8 @@ An observer failure is not a request to retry the deployment.
 
 Any app_only_release field blocks a full success from that response,
 even when malformed or contradictory. Missing, invalid, expired or
-cross-attempt evidence cannot trigger the early exit. A later conventional
-response without the field can still pass. No raw body or journal data is
+cross-attempt evidence cannot trigger the early exit. A default-off conventional
+response without the field can still pass. Commissioned v1 never omits it. No raw body or journal data is
 printed.
 
 Producer prerequisite, subject to separate review and approval
@@ -153,13 +153,12 @@ a read-only filesystem flag alone does not establish publisher provenance.
 Use an atomic same-directory rename with durable file and directory sync.
 
 The receiver reopens and checks the current file on each request, with a
-4096-byte bound. It sends Cache-Control: no-store when commissioned. There
-are three publication states; the file format is a **proposed handoff**,
-not a description of an existing operator:
+4096-byte bound. It sends Cache-Control: no-store when commissioned. The
+file format is a **proposed handoff**, not the installed operator's format:
 
 * Before every replacement, retry, failure, rollback, pause transition or
   full takeover under the shared deployment lock, withdraw any previous
-  publication, including conventional mode, using
+  publication using
   ``{"version":1,"state":"WITHHELD"}``. This returns app_only_release=null,
   as do missing, untrusted, changed, malformed or expired files. The observer
   cannot accept either a degraded or a full release on this response.
@@ -167,13 +166,13 @@ not a description of an existing operator:
   for a paused release. Its SHA must match the API build and differ from
   a valid previous full marker. No restamping. The GitHub observer checks
   its own triggering run and attempt. Its degraded outcome remains nonzero.
-* **Only after** the full controller's durable COMPLETE and independent
-  full verification, the publisher may hand back conventional mode with
-  exactly ``{"version":1,"state":"CONVENTIONAL","build_sha":"<full SHA>"}``.
-  The API omits the optional field only if the record, build and full marker
-  all match. It cannot write a marker or approve a release. Handback remains
-  in effect until the next mandatory withdrawal. An absent file is never
-  handback. Do not disable the receiver to bypass a pending handback.
+* **No full handback in v1.** A legacy CONVENTIONAL record can outlive its
+  attempt, even when its SHA, the API build and the full marker all match.
+  It always yields app_only_release=null. A commissioned receiver never
+  omits this field, so the observer cannot issue a full success in v1.
+  Before commissioning, a separately reviewed and authenticated full
+  completion contract must prove the independently current attempt, not
+  just its SHA. Never disable the receiver to bypass this requirement.
 
 Keep this off until both a trusted, non-caching endpoint and protected
 publisher are proven. Verify every deployment path, including backup resume,

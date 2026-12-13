@@ -21,7 +21,7 @@ NATIVE_READONLY = handoff._readonly
 MODE = "AI_TRADER_APP_ONLY_HEALTH_MODE"
 NOW = 1800000000
 SHA = observer.SHA
-FULL = {"version": 1, "state": "CONVENTIONAL", "build_sha": SHA}
+LEGACY_FULL = {"version": 1, "state": "CONVENTIONAL", "build_sha": SHA}
 REVOKED = {"version": 1, "state": "WITHHELD"}
 
 
@@ -68,11 +68,17 @@ def test_default_legacy_response_never_opens_publication(site, monkeypatch):
     assert set(data) == {"status", "timestamp", "build_sha", "deployed_sha"}
     assert data["status"] == "ok" and data["build_sha"] == SHA
     assert data["deployed_sha"] == observer.OLD_SHA
+    site.replace(LEGACY_FULL)
+    site.marker.write_text(SHA)
+    normal = site.get()
+    assert set(normal) == set(data)
+    assert normal["build_sha"] == normal["deployed_sha"] == SHA
+    assert observer.observe(normal).namespace["verified"]
     monkeypatch.setenv(MODE, "unknown")
     assert site.get()["app_only_release"] is None
 
 
-def test_first_poll_then_atomic_withdrawal_and_full_handback(site):
+def test_first_poll_then_atomic_withdrawal(site):
     assert site.get()["app_only_release"] is None
     site.replace(site.receipt)
     data = site.get()
@@ -82,22 +88,29 @@ def test_first_poll_then_atomic_withdrawal_and_full_handback(site):
     assert len(result.calls) == 1 and not result.namespace["verified"]
     site.replace(REVOKED)
     assert site.get()["app_only_release"] is None
-    site.replace(FULL)
+    site.replace(LEGACY_FULL)
     assert site.get()["app_only_release"] is None  # No matching full marker.
     site.replace(REVOKED)
     site.marker.write_text(SHA)
-    for record in (REVOKED, dict(FULL, build_sha=observer.OLD_SHA), dict(FULL, extra=True), site.receipt):
+    for record in (REVOKED, dict(LEGACY_FULL, build_sha=observer.OLD_SHA), dict(LEGACY_FULL, extra=True), site.receipt):
         site.replace(record)
         blocked = site.get()
         assert blocked["app_only_release"] is None
         observer.assert_failed_closed(observer.observe(blocked))
-    site.replace(FULL)
-    normal = site.get()
-    assert "app_only_release" not in normal
-    assert normal["build_sha"] == normal["deployed_sha"] == SHA
-    assert observer.observe(normal).namespace["verified"]
     site.entry.unlink()
-    assert site.get()["app_only_release"] is None  # No cached conventional mode.
+    assert site.get()["app_only_release"] is None
+
+
+def test_prior_conventional_record_cannot_verify_same_sha_retry(site):
+    # Both the old marker and publication can outlive the original attempt.
+    site.replace(LEGACY_FULL)
+    site.marker.write_text(SHA)
+    data = site.get()
+    assert data["build_sha"] == data["deployed_sha"] == SHA
+    assert data["app_only_release"] is None
+    result = observer.observe(data)
+    observer.assert_failed_closed(result)
+    assert not result.namespace["verified"] and result.clock.now == observer.WINDOW
 
 
 @pytest.mark.parametrize(("field", "value"), [
