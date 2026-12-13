@@ -24,7 +24,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1]
+        shard: [0, 1, 2, 3, 4, 5, 6]
+    outputs:
+      shard_0: ${{ steps.tests.outputs.shard_0 }}
+      shard_1: ${{ steps.tests.outputs.shard_1 }}
+      shard_2: ${{ steps.tests.outputs.shard_2 }}
+      shard_3: ${{ steps.tests.outputs.shard_3 }}
+      shard_4: ${{ steps.tests.outputs.shard_4 }}
+      shard_5: ${{ steps.tests.outputs.shard_5 }}
+      shard_6: ${{ steps.tests.outputs.shard_6 }}
     services:
       postgres:
         image: postgres:17-bookworm
@@ -57,12 +65,22 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-17 age
       - name: Real PostgreSQL lifecycle, snapshot, concurrency, encrypted restore
-        run: python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 2
+        id: tests
+        run: python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 7
   # Independent runner/database: retain the PG-backed regression environment,
   # but do not serialize it behind the full lifecycle/restore suite. The release
   # controller still requires SUCCESS for this whole workflow, including both.
-  backend:
+  regression:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    outputs:
+      shard_0: ${{ steps.tests.outputs.shard_0 }}
+      shard_1: ${{ steps.tests.outputs.shard_1 }}
+      shard_2: ${{ steps.tests.outputs.shard_2 }}
+      shard_3: ${{ steps.tests.outputs.shard_3 }}
     services:
       postgres:
         image: postgres:17-bookworm
@@ -94,7 +112,26 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y postgresql-client-17 age
       - name: Backend and scanner regression
-        run: python -m pytest service/server/tests -q
+        id: tests
+        run: python -m scripts.readiness_pg_shards --suite backend --index ${{ matrix.shard }} --count 4
+  # Retain the original backend check name. A skipped or failed matrix,
+  # absent index, SHA mismatch or different collection fails this check.
+  backend:
+    runs-on: ubuntu-latest
+    needs: [regression, postgres]
+    if: ${{ !cancelled() }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require all backend shards for the same checkout
+        env:
+          SHARD_RESULT: ${{ needs.regression.result }}
+          SHARD_OUTPUTS: ${{ toJSON(needs.regression.outputs) }}
+        run: python3 scripts/verify_readiness_shards.py backend 4
+      - name: Require all pg shards for the same checkout
+        env:
+          SHARD_RESULT: ${{ needs.postgres.result }}
+          SHARD_OUTPUTS: ${{ toJSON(needs.postgres.outputs) }}
+        run: python3 scripts/verify_readiness_shards.py pg 7
   container:
     runs-on: ubuntu-latest
     steps:
