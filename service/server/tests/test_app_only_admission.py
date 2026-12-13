@@ -236,3 +236,50 @@ def test_newer_attempt_is_not_invalidated_by_old_terminal_rollback(case):
         reader.invalidate()
         with pytest.raises(ValueError):
             reader.receipt(*fresh)
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["complete", "interrupted"])
+def test_durable_app_only_journal_to_exact_workflow_observer(case, interrupted):
+    """Normalized synthetic evidence, not an installed operator or publisher."""
+    from service.server.tests import test_deployment_observer as observer
+
+    path = case.pull.ROOT / "synthetic-app-only-journal.json"
+
+    def readback():
+        return case.pull.strict_json(path.read_bytes())
+
+    with admission.locked(case.pull) as writer:
+        ticket = writer.begin(case.pins)
+        current, terminal = evidence(case.pins, ticket)
+        replacing = dict(phase="REPLACING", **{k: case.pins[k] for k in admission.SOURCE}, **ticket)
+        case.pull.atomic_json(path, replacing)
+        staged = readback()
+        assert staged == replacing
+        completed = dict(staged, phase="APP_COMPLETE_BACKUP_PAUSED", completed_at=NOW)
+        assert completed == terminal
+        if not interrupted:
+            case.pull.atomic_json(path, completed)
+
+    # Open a fresh session. Even a healthy current snapshot cannot complete
+    # an interrupted journal. A late write after invalidation cannot revive it.
+    with admission.locked(case.pull) as reader:
+        if interrupted:
+            with pytest.raises(ValueError, match="inactive_app_only_attempt"):
+                reader.receipt(current, readback())
+            case.pull.atomic_json(path, completed)
+        else:
+            receipt = reader.receipt(current, readback())
+            result = observer.observe(dict(status="ok", build_sha=SHA, deployed_sha=observer.OLD_SHA,
+                                           app_only_release=receipt))
+            assert result.failure == observer.PAUSED and result.printed == [observer.ERROR]
+            assert not result.namespace["verified"] and len(result.calls) == 1
+            assert result.clock.now == 0 and result.responses[0].closed
+            # A later admission supersedes this per-version completion even
+            # before it can replace the journal, on the very same SHA and run.
+            reader.begin(case.pins)
+
+    with admission.locked(case.pull) as reopened:
+        assert readback() == terminal
+        with pytest.raises(ValueError):
+            reopened.receipt(current, readback())
+    assert len(case.calls) == (1 if interrupted else 3)
