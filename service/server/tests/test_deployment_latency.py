@@ -37,6 +37,10 @@ def test_readiness_regression_parallel_with_unchanged_real_pg_environment():
     commands = [step.get('run', '') for step in regression['steps']]
     assert commands[-1] == 'python -m scripts.readiness_pg_shards --suite backend --index ${{ matrix.shard }} --count 4'
     assert any('postgresql-client-17 age' in command for command in commands)
+    for worker in (regression, pg):
+        install = next(step for step in worker['steps'] if 'postgresql-client-17 age' in step.get('run', ''))
+        assert install['shell'] == 'bash' and 'requirements-telegram-reader.txt &' in install['run']
+        assert 'python_deps=$!' in install['run'] and install['run'].strip().endswith('wait "$python_deps"')
     assert pg['strategy'] == {'fail-fast': False, 'matrix': {'shard': list(range(8))}}
     assert regression['strategy'] == {'fail-fast': False, 'matrix': {'shard': list(range(4))}}
     assert jobs['backend']['needs'] == ['regression', 'postgres']
@@ -234,15 +238,17 @@ def test_manifest_gate_fails_closed_on_runner_disagreement(change):
         verify(outputs, 'pg', 2, proof['sha'])
 
 
-def test_large_pg_modules_are_disjoint_evenly_distributed_and_order_preserving():
-    parts = [[path] for path in sorted(shards.ISOLATED_PG_CASES)]
-    ids = [path + '::case' + str(i) for [path] in parts for i in range(8)]
+@pytest.mark.parametrize('suite,files', [('pg', shards.ISOLATED_PG_CASES),
+                                         ('backend', shards.ISOLATED_UNIT_CASES)])
+def test_large_modules_are_disjoint_evenly_distributed_and_order_preserving(suite, files):
+    parts = [sorted(files)[::2], sorted(files)[1::2]]
+    ids = [path + '::case' + str(i) for path in sorted(files) for i in range(8)]
     config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda **kw: None))
     taken = []
     for i in range(2):
         items = [SimpleNamespace(nodeid=node) for node in ids]
-        shards.ShardCollection(parts, i).pytest_collection_modifyitems(config, items)
+        shards.ShardCollection(parts, i, suite).pytest_collection_modifyitems(config, items)
         taken.append({item.nodeid for item in items})
-        assert all(sum(item.nodeid.startswith(path + '::') for item in items) == 4 for [path] in parts)
+        assert all(sum(item.nodeid.startswith(path + '::') for item in items) == 4 for path in files)
         assert [item.nodeid for item in items] == [node for node in ids if node in taken[-1]]
     assert taken[0].isdisjoint(taken[1]) and taken[0] | taken[1] == set(ids)

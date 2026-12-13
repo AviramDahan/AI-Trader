@@ -55,16 +55,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
-      - run: pip install -r service/requirements.txt -r service/requirements-telegram-reader.txt
-      - name: PostgreSQL client and encryption tools
+      - name: Python dependencies, PostgreSQL client and encryption tools
         # https://www.postgresql.org/download/linux/ubuntu/ (official PGDG key)
+        shell: bash
         run: |
+          # setup-python's interpreter is independent of the apt client tools.
+          # No tests start unless both installers exit successfully.
+          python -m pip install -r service/requirements.txt -r service/requirements-telegram-reader.txt &
+          python_deps=$!
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl --fail --silent --show-error -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           . /etc/os-release
           printf 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update
           sudo apt-get install -y postgresql-client-17 age
+          wait "$python_deps"
       - name: Real PostgreSQL lifecycle, snapshot, concurrency, encrypted restore
         id: tests
         run: python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 8
@@ -103,18 +108,22 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
-      - run: pip install -r service/requirements.txt -r service/requirements-telegram-reader.txt
-      - name: PostgreSQL client and encryption tools
+      - name: Python dependencies, PostgreSQL client and encryption tools
+        shell: bash
         run: |
+          # setup-python's interpreter is independent of the apt client tools.
+          # No tests start unless both installers exit successfully.
+          python -m pip install -r service/requirements.txt -r service/requirements-telegram-reader.txt &
+          python_deps=$!
           sudo install -d /usr/share/postgresql-common/pgdg
           sudo curl --fail --silent --show-error -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
           . /etc/os-release
           printf 'deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt %s-pgdg main\n' "$VERSION_CODENAME" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
           sudo apt-get update
           sudo apt-get install -y postgresql-client-17 age
+          wait "$python_deps"
       - name: Backend and scanner regression
         id: tests
-        env: {PYTHONHASHSEED: "${{ github.run_number }}"}
         run: python -m scripts.readiness_pg_shards --suite backend --index ${{ matrix.shard }} --count 4
   # Retain the original backend check name. A skipped or failed matrix,
   # absent index, SHA mismatch or different collection fails this check.

@@ -21,6 +21,17 @@ ISOLATED_PG_CASES = {
     'service/server/tests_pg/test_entry_strategies_pg.py',
 }
 
+# Each of these slow unit modules resets state with per-case fixtures or
+# unittest setUp/tearDown. Everything else remains an intact module.
+ISOLATED_UNIT_CASES = {
+    'service/server/tests/test_automatic_short.py',
+    'service/server/tests/test_backup_release_readiness.py',
+    'service/server/tests/test_entry_strategies_integration.py',
+    'service/server/tests/test_intraday_lifecycle_independent.py',
+    'service/server/tests/test_news_pipeline.py',
+    'service/server/tests/test_scanner_engine.py',
+}
+
 
 def partition(root, count, suite_name='pg'):
     suite = root / 'service/server' / SUITES[suite_name]
@@ -54,21 +65,19 @@ class ShardCollection:
             raise pytest.UsageError('unassigned_pg_collected_node')
         if len(files) < len(self.parts):
             raise pytest.UsageError('empty_pg_collected_shard')
-        # Keep whole files together except for the two independent hot spots.
+        # Keep whole files together except for measured independent hot spots.
         # Share those cases evenly first, then assign other files largest-first.
         # Preserve original execution order within each runner.
+        independent = ISOLATED_PG_CASES if self.suite == 'pg' else ISOLATED_UNIT_CASES
         weights = [0] * len(self.parts)
         target = {}
-        for file in sorted(files, key=lambda path: (path not in ISOLATED_PG_CASES, -len(files[path]), path)):
+        for file in sorted(files, key=lambda path: (path not in independent, -len(files[path]), path)):
             nodes = sorted(files[file])
-            batches = ([node] for node in nodes) if file in ISOLATED_PG_CASES else [nodes]
+            batches = ([node] for node in nodes) if file in independent else [nodes]
             for batch in batches:
                 owner = min(range(len(weights)), key=weights.__getitem__)
                 target.update(dict.fromkeys(batch, owner))
                 weights[owner] += len(batch)
-            if self.suite != 'pg' and os.getenv('GITHUB_ACTIONS'):
-                # Only hashed identities, never parameter values, for diagnosis.
-                print('COLLECTION_FILE', file, hashlib.sha256(json.dumps(nodes).encode()).hexdigest())
         groups = [[] for _ in self.parts]
         for item in items:
             groups[target[item.nodeid]].append(item)
