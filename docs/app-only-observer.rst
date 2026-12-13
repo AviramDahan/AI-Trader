@@ -94,7 +94,10 @@ pause verification or application readiness logic.
   Pass ``begin`` only the trusted plan's build_sha, tree, immutable
   candidate_image and previous_image, ci_and_readiness name-to-run-ID map,
   and a separately pinned positive readiness_run_id and readiness_run_attempt.
-  The run ID must occur exactly once in that map. No fields come from clients.
+  The run ID must occur exactly once, under the exact workflow name
+  ``Cloud readiness (no deployment)``. Before integration verify the installed
+  operator's map keys and any explicit trusted translation. Never infer a
+  workflow from an ID, position or alias. No fields come from clients.
   A legacy record containing only IDs is insufficient. Do not upgrade it.
 * The helper refuses redirects and independently checks the current GitHub
   run over verified HTTPS, including repository, workflow ID and path, branch,

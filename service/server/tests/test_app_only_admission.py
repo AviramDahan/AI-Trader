@@ -115,6 +115,21 @@ def test_fresh_ticket_persists_across_locked_readback_and_only_projection_leaves
     assert len(case.calls) == len(case.closed) == 2
 
 
+@pytest.mark.parametrize("runs", [
+    pytest.param({"CI": RUN_ID, "Cloud readiness (no deployment)": RUN_ID - 1}, id="swapped"),
+    pytest.param({"CI": RUN_ID - 1, "readiness": RUN_ID}, id="unrecognized-key"),
+    pytest.param({"CI": RUN_ID, "Cloud readiness (no deployment)": RUN_ID}, id="duplicate"),
+])
+def test_misbound_readiness_pin_revokes_old_receipt_before_lookup(case, runs):
+    with admission.locked(case.pull) as session:
+        old = evidence(case.pins, session.begin(case.pins))
+        with pytest.raises(ValueError):
+            session.begin(dict(case.pins, ci_and_readiness=runs))
+        with pytest.raises(ValueError):
+            session.receipt(*old)
+    assert len(case.calls) == 1  # Only the valid admission reached the mock.
+
+
 def test_same_run_rerun_between_admission_and_completion_rejected(case):
     with admission.locked(case.pull) as session:
         ticket = session.begin(case.pins)

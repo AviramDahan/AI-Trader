@@ -14,6 +14,7 @@ from .app_only_receipt import PHASE, project
 
 REPO = "AviramDahan/AI-Trader"
 WORKFLOW = 367604446
+READINESS_NAME = "Cloud readiness (no deployment)"
 MAX_BYTES = 128 * 1024
 SOURCE = ("build_sha", "tree", "candidate_image", "previous_image", "ci_and_readiness")
 
@@ -43,7 +44,7 @@ def _verify_run(controller, binding):
         connection.close()
     row = controller.strict_json(raw)
     expected = dict(id=run_id, run_attempt=attempt, workflow_id=WORKFLOW,
-                    name="Cloud readiness (no deployment)", path=".github/workflows/cloud-readiness.yml",
+                    name=READINESS_NAME, path=".github/workflows/cloud-readiness.yml",
                     head_sha=binding["build_sha"], head_branch="main", event="push",
                     status="completed", conclusion="success")
     require(type(row) is dict and all(type(row.get(k)) is type(v) and row[k] == v
@@ -61,6 +62,7 @@ def _validate(controller, binding):
     runs = binding["ci_and_readiness"]
     require(type(runs) is dict and len(runs) >= 2
             and all(type(k) is str and k and positive(v) for k, v in runs.items())
+            and runs.get(READINESS_NAME) == binding["readiness_run_id"]
             and list(runs.values()).count(binding["readiness_run_id"]) == 1)
     require(positive(binding["readiness_run_id"]) and positive(binding["readiness_run_attempt"]))
 
