@@ -1,10 +1,12 @@
 """Paired journal and synthetic outbox transitions, without a live sender."""
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
+from news_events.telegram_attempt import expire_attempt, run_attempt
 from news_events.telegram_journal import FenceLost
 
 
@@ -49,11 +51,16 @@ def test_only_confirmed_commit_exposes_success(rehearsal):
 
 
 def test_interrupted_arm_rolls_back_both_records_before_effect(rehearsal):
-    fixture, rig = rehearsal
+    _, rig = rehearsal
     original = rig.snapshot()
-    with pytest.raises(fixture.Interrupted):
-        rig.attempt(interrupt="between_arm_writes")
+    with rig.store.transaction(True) as c:
+        c.execute("""CREATE TRIGGER reject_arm BEFORE UPDATE OF status ON scanner_telegram_outbox
+            WHEN NEW.status='cn1_armed' BEGIN SELECT RAISE(ABORT,'arm refused'); END""")
+    with pytest.raises(sqlite3.IntegrityError, match="arm refused"):
+        rig.attempt()
     assert not rig.calls and rig.snapshot() == original
+    with rig.store.transaction(True) as c:
+        c.execute("DROP TRIGGER reject_arm")
     assert rig.attempt().kind == "ack"
 
 
@@ -89,7 +96,7 @@ def test_lost_completion_confirmation_is_reconciled_by_read_only_snapshot(rehear
 
 
 @pytest.mark.parametrize("response", [
-    (None, None), (503, {"ok": False, "error_code": 503}),
+    None, "sent", (200,), (None, None), (503, {"ok": False, "error_code": 503}),
     (200, {"ok": True, "result": {"chat": {"id": -100123}, "message_thread_id": 52}}),
 ])
 def test_unknown_result_is_held_in_both_records(rehearsal, response):
@@ -139,3 +146,102 @@ def test_wrong_owner_and_sql_failure_cannot_commit_half_a_receipt(rehearsal):
     with pytest.raises(FenceLost):
         rig.attempt()
     assert len(rig.calls) == 1
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404, 429])
+def test_known_rejections_never_enter_generic_retry(rehearsal, code):
+    _, rig = rehearsal
+    body = {"ok": False, "error_code": code, "description": "raw provider error"}
+    if code == 429:
+        body["parameters"] = {"retry_after": 13}
+    result = rig.attempt((code, body))
+    row, receipt = rig.snapshot()
+    kind = "rate_limited" if code == 429 else "rejected"
+    assert (result.kind, receipt["state"], row["status"]) == (kind, kind, "failed")
+    assert receipt["retry_after"] == (13 if code == 429 else None)
+    assert row["sent_at"] is None and row["last_error"] == "canonical_" + kind
+    assert "raw provider error" not in str(receipt)
+    with pytest.raises(FenceLost):
+        rig.attempt()
+    assert len(rig.calls) == 1
+
+
+@pytest.mark.parametrize("answers,status", [
+    ([None], "cn1_claimed"), ([1], "cn1_claimed"), ([True, False], "cn1_armed"),
+])
+def test_policy_must_explicitly_admit_before_and_after_arm(rehearsal, answers, status):
+    _, rig = rehearsal
+    decisions = iter(answers)
+    with pytest.raises(FenceLost, match="canonical_admission_denied"):
+        rig.attempt(admit=lambda *args: next(decisions))
+    assert not rig.calls and rig.snapshot()[0]["status"] == status
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE ne_control SET epoch=4",
+    "UPDATE ne_delivery SET status='cancelled'",
+    "UPDATE scanner_telegram_outbox SET message='changed'",
+    "UPDATE scanner_telegram_outbox SET last_error=NULL",
+    "UPDATE scanner_settings SET value_json='{}'",
+])
+def test_recheck_durable_pair_on_fresh_connection_before_send(rehearsal, sql):
+    fixture, rig = rehearsal
+
+    @contextmanager
+    def transaction(write):
+        with rig.store.transaction(write) as c:
+            yield c
+        with rig.store.transaction(True) as c:
+            c.execute(sql)
+
+    with pytest.raises(FenceLost):
+        run_attempt(rig.claim, transaction=transaction, clock=lambda: fixture.NOW,
+                    admit=lambda *args: True, send=lambda **kw: pytest.fail("stale send"))
+
+
+@pytest.mark.parametrize("elapsed,calls", [(0, 0), (1, 0), (2, 0), (3, 1)])
+def test_exact_deadline_fences_arm_verification_handoff_and_receipt(rehearsal, elapsed, calls):
+    fixture, rig = rehearsal
+    times = iter([fixture.NOW] * elapsed + [fixture.DUE])
+    with pytest.raises(FenceLost):
+        rig.attempt(clock=lambda: next(times))
+    row, receipt = rig.snapshot()
+    assert len(rig.calls) == calls
+    if elapsed == 0:
+        assert (row["status"], receipt["state"]) == ("cn1_claimed", "claimed")
+    else:
+        assert (row["status"], receipt["state"]) == ("cn1_armed", "armed")
+        with pytest.raises(FenceLost):
+            expire_attempt(rig.claim, transaction=rig.store.transaction, clock=lambda: fixture.NOW)
+        expire_attempt(rig.claim, transaction=rig.store.transaction, clock=lambda: fixture.DUE)
+        assert rig.snapshot()[0]["status"] == "cn1_unknown"
+
+
+@pytest.mark.parametrize("field,value", [("chat_id", -100124), ("thread_id", 51), ("thread_id", None)])
+def test_changed_destination_cannot_inherit_claim(rehearsal, field, value):
+    _, rig = rehearsal
+    with pytest.raises(FenceLost, match="journal_missing_or_changed"):
+        rig.attempt(claim=replace(rig.claim, **{field: value}))
+    assert not rig.calls
+
+
+@pytest.mark.parametrize("sql", [
+    "UPDATE scanner_settings SET value_json='{}'",
+    "UPDATE scanner_telegram_outbox SET attempts=2",
+    "UPDATE ne_control SET mode='phase1'",
+])
+def test_late_ack_cannot_overwrite_replacement_state(rehearsal, sql):
+    fixture, rig = rehearsal
+    changed = []
+
+    def late_response(**kwargs):
+        with rig.store.transaction(True) as c:
+            c.execute(sql)
+        changed.append(rig.snapshot())
+        return fixture.ACK
+
+    with pytest.raises(FenceLost):
+        run_attempt(rig.claim, transaction=rig.store.transaction, clock=lambda: fixture.NOW,
+                    admit=lambda *args: True, send=late_response)
+    assert changed == [rig.snapshot()]
+    assert changed[0][0]["sent_at"] is None

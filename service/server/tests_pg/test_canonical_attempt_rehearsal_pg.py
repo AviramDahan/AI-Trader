@@ -39,3 +39,26 @@ def test_two_workers_one_synthetic_effect_then_receipt_rollback(pg, monkeypatch)
     row, receipt = rig.snapshot()
     assert (row["status"], receipt["state"]) == ("cn1_unknown", "unknown")
     assert len(rig.calls) == 1
+
+
+@pytest.mark.parametrize("response,state,status", [
+    ((200, {"ok": True, "result": {"chat": {"id": -100123}, "message_thread_id": 52,
+                                    "message_id": 71}}), "ack", "sent"),
+    ((503, None), "unknown", "cn1_unknown"),
+    ((429, {"ok": False, "error_code": 429, "parameters": {"retry_after": 7}}),
+     "rate_limited", "failed"),
+])
+def test_paired_commit_in_disposable_schema(pg, monkeypatch, response, state, status):
+    from database import get_db_connection
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tests" / "fixtures"))
+    from canonical_attempt_rehearsal import NOW, Rehearsal
+
+    rig = Rehearsal(get_db_connection)
+    assert rig.attempt(response).kind == state
+    row, receipt = rig.snapshot()
+    assert (row["status"], receipt["state"], row["attempts"]) == (status, state, 1)
+    assert row["sent_at"] == (NOW.isoformat() if state == "ack" else None)
+    with pytest.raises(FenceLost):
+        rig.attempt()
+    assert len(rig.calls) == 1

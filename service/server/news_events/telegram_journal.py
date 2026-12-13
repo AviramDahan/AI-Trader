@@ -66,7 +66,7 @@ class Claim:
         return self._value("claimed")
 
 
-def _change(c, claim, before, after, clock, *, expired=False):
+def _require(c, claim, before, clock, *, expired=False):
     # Lock first: a worker waiting on another transaction may cross its deadline.
     # PostgreSQL uses the repository's connection adapter. SQLite's no-op UPDATE
     # also acquires a writer lock for a deferred transaction.
@@ -84,8 +84,13 @@ def _change(c, claim, before, after, clock, *, expired=False):
     now = _utc(clock())
     if (now >= _utc(claim.deadline)) != expired:
         raise FenceLost("outside_transition_window")
+    return now
+
+
+def _change(c, claim, before, after, clock, *, expired=False):
+    now = _require(c, claim, before, clock, expired=expired)
     changed = c.execute("""UPDATE scanner_settings SET value_json=?,updated_at=?
-        WHERE key=? AND value_json=?""", (after, now.isoformat(), *params))
+        WHERE key=? AND value_json=?""", (after, now.isoformat(), claim.key, before))
     if changed.rowcount != 1:
         raise FenceLost("journal_compare_and_swap_failed")
 
@@ -93,6 +98,11 @@ def _change(c, claim, before, after, clock, *, expired=False):
 def arm(c, claim: Claim, *, clock) -> None:
     """Only an unexpired, exact claimed record can advance once."""
     _change(c, claim, claim.claimed_value(), claim._value("armed"), clock)
+
+
+def require_armed(c, claim: Claim, *, clock) -> None:
+    """Check the full committed intent, never grant a new attempt from it."""
+    _require(c, claim, claim._value("armed"), clock)
 
 
 def record_response(c, claim: Claim, status, body, *, clock) -> Outcome:
