@@ -38,6 +38,7 @@ jobs:
         run: python -m pip install -r service/requirements.txt
       - name: Backend tests
         id: tests
+        env: {PYTHONHASHSEED: "${{ github.run_number }}"}
         run: python -m scripts.readiness_pg_shards --suite ci --index ${{ matrix.shard }} --count 4
       - name: Stock scanner tests (providers mocked)
         if: matrix.shard == 0

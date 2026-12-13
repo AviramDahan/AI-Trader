@@ -1,6 +1,6 @@
 """Partition full pytest collections across isolated CI runners, never a shared DB."""
 import argparse
-from collections import Counter
+from collections import defaultdict
 import hashlib
 import json
 import os
@@ -12,6 +12,14 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 SUITES = {'pg': 'tests_pg', 'backend': 'tests', 'ci': 'tests'}
+
+# These two suites use a fresh 'pg' schema per case and no shared class/module
+# state. On the first matrix pass they alone drove 150s and 183s workers.
+# This is a balancing hint only: discovery never depends on this set.
+ISOLATED_PG_CASES = {
+    'service/server/tests_pg/test_postgres_news.py',
+    'service/server/tests_pg/test_entry_strategies_pg.py',
+}
 
 
 def partition(root, count, suite_name='pg'):
@@ -39,21 +47,31 @@ class ShardCollection:
         ids = [item.nodeid for item in items]
         if len(set(ids)) != len(ids):
             raise pytest.UsageError('duplicate_pg_collected_node_ids')
-        # Greedy whole-file balancing by actual parametrized node count. Do
-        # not reorder tests within a shard or split module-scoped fixtures.
-        counts = Counter(node.split('::', 1)[0] for node in ids)
-        if not counts.keys() <= owners.keys():
+        files = defaultdict(list)
+        for node in ids:
+            files[node.split('::', 1)[0]].append(node)
+        if not files.keys() <= owners.keys():
             raise pytest.UsageError('unassigned_pg_collected_node')
-        if len(counts) < len(self.parts):
+        if len(files) < len(self.parts):
             raise pytest.UsageError('empty_pg_collected_shard')
+        # Keep whole files together except for the two independent hot spots.
+        # Share those cases evenly first, then assign other files largest-first.
+        # Preserve original execution order within each runner.
         weights = [0] * len(self.parts)
-        for file in sorted(counts, key=lambda name: (-counts[name], name)):
-            owner = min(range(len(weights)), key=weights.__getitem__)
-            owners[file] = owner
-            weights[owner] += counts[file]
+        target = {}
+        for file in sorted(files, key=lambda path: (path not in ISOLATED_PG_CASES, -len(files[path]), path)):
+            nodes = sorted(files[file])
+            batches = ([node] for node in nodes) if file in ISOLATED_PG_CASES else [nodes]
+            for batch in batches:
+                owner = min(range(len(weights)), key=weights.__getitem__)
+                target.update(dict.fromkeys(batch, owner))
+                weights[owner] += len(batch)
+            if self.suite != 'pg' and os.getenv('GITHUB_ACTIONS'):
+                # Only hashed identities, never parameter values, for diagnosis.
+                print('COLLECTION_FILE', file, hashlib.sha256(json.dumps(nodes).encode()).hexdigest())
         groups = [[] for _ in self.parts]
         for item in items:
-            groups[owners[item.nodeid.split('::', 1)[0]]].append(item)
+            groups[target[item.nodeid]].append(item)
         selected = groups[self.index]
         excluded = [item for index, group in enumerate(groups) if index != self.index for item in group]
         manifest = dict(index=self.index, count=len(groups), full_count=len(ids),

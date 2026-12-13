@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6]
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
     outputs:
       shard_0: ${{ steps.tests.outputs.shard_0 }}
       shard_1: ${{ steps.tests.outputs.shard_1 }}
@@ -33,6 +33,7 @@ jobs:
       shard_4: ${{ steps.tests.outputs.shard_4 }}
       shard_5: ${{ steps.tests.outputs.shard_5 }}
       shard_6: ${{ steps.tests.outputs.shard_6 }}
+      shard_7: ${{ steps.tests.outputs.shard_7 }}
     services:
       postgres:
         image: postgres:17-bookworm
@@ -66,7 +67,7 @@ jobs:
           sudo apt-get install -y postgresql-client-17 age
       - name: Real PostgreSQL lifecycle, snapshot, concurrency, encrypted restore
         id: tests
-        run: python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 7
+        run: python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 8
   # Independent runner/database: retain the PG-backed regression environment,
   # but do not serialize it behind the full lifecycle/restore suite. The release
   # controller still requires SUCCESS for this whole workflow, including both.
@@ -113,6 +114,7 @@ jobs:
           sudo apt-get install -y postgresql-client-17 age
       - name: Backend and scanner regression
         id: tests
+        env: {PYTHONHASHSEED: "${{ github.run_number }}"}
         run: python -m scripts.readiness_pg_shards --suite backend --index ${{ matrix.shard }} --count 4
   # Retain the original backend check name. A skipped or failed matrix,
   # absent index, SHA mismatch or different collection fails this check.
@@ -131,7 +133,7 @@ jobs:
         env:
           SHARD_RESULT: ${{ needs.postgres.result }}
           SHARD_OUTPUTS: ${{ toJSON(needs.postgres.outputs) }}
-        run: python3 scripts/verify_readiness_shards.py pg 7
+        run: python3 scripts/verify_readiness_shards.py pg 8
   container:
     runs-on: ubuntu-latest
     steps:

@@ -37,10 +37,10 @@ def test_readiness_regression_parallel_with_unchanged_real_pg_environment():
     commands = [step.get('run', '') for step in regression['steps']]
     assert commands[-1] == 'python -m scripts.readiness_pg_shards --suite backend --index ${{ matrix.shard }} --count 4'
     assert any('postgresql-client-17 age' in command for command in commands)
-    assert pg['strategy'] == {'fail-fast': False, 'matrix': {'shard': list(range(7))}}
+    assert pg['strategy'] == {'fail-fast': False, 'matrix': {'shard': list(range(8))}}
     assert regression['strategy'] == {'fail-fast': False, 'matrix': {'shard': list(range(4))}}
     assert jobs['backend']['needs'] == ['regression', 'postgres']
-    assert any(step.get('run') == 'python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 7'
+    assert any(step.get('run') == 'python scripts/readiness_pg_shards.py --index ${{ matrix.shard }} --count 8'
                for step in pg['steps'])
     assert all('service/server/tests -q' not in step.get('run', '') for step in pg['steps'])
     assert 'cancel-in-progress: false' in (ROOT / '.github/workflows/hetzner-deploy.yml').read_text()
@@ -180,7 +180,7 @@ def test_ci_keeps_independent_scanner_and_research_invocations():
 @pytest.mark.parametrize('workflow,job,suite,count', [
     ('ci', 'regression', 'ci', 4),
     ('cloud-readiness', 'regression', 'backend', 4),
-    ('cloud-readiness', 'postgres', 'pg', 7),
+    ('cloud-readiness', 'postgres', 'pg', 8),
 ])
 def test_every_worker_is_required_by_the_named_backend_gate(workflow, job, suite, count):
     jobs = yaml.safe_load((ROOT / f'.github/workflows/{workflow}.yml').read_text())['jobs']
@@ -232,3 +232,17 @@ def test_manifest_gate_fails_closed_on_runner_disagreement(change):
                'shard_1': json.dumps({**proof, 'index': 1, **change})}
     with pytest.raises(ValueError):
         verify(outputs, 'pg', 2, proof['sha'])
+
+
+def test_large_pg_modules_are_disjoint_evenly_distributed_and_order_preserving():
+    parts = [[path] for path in sorted(shards.ISOLATED_PG_CASES)]
+    ids = [path + '::case' + str(i) for [path] in parts for i in range(8)]
+    config = SimpleNamespace(hook=SimpleNamespace(pytest_deselected=lambda **kw: None))
+    taken = []
+    for i in range(2):
+        items = [SimpleNamespace(nodeid=node) for node in ids]
+        shards.ShardCollection(parts, i).pytest_collection_modifyitems(config, items)
+        taken.append({item.nodeid for item in items})
+        assert all(sum(item.nodeid.startswith(path + '::') for item in items) == 4 for [path] in parts)
+        assert [item.nodeid for item in items] == [node for node in ids if node in taken[-1]]
+    assert taken[0].isdisjoint(taken[1]) and taken[0] | taken[1] == set(ids)
