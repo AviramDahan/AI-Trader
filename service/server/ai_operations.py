@@ -22,21 +22,46 @@ def number(v):
     return v if isinstance(v,(int,float)) and not isinstance(v,bool) and math.isfinite(v) and v>=0 else None
 
 
+def usage_fields(body):
+    """Project optional provider telemetry; malformed values stay unknown."""
+    body = body if isinstance(body, dict) else {}
+    usage = body.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    details = usage.get("completion_tokens_details")
+    details = details if isinstance(details, dict) else {}
+
+    def counter(value):
+        if type(value) is float and value.is_integer():
+            value = int(value)
+        return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
+
+    request_id = body.get("id")
+    if not (isinstance(request_id, str) and request_id.strip() and request_id.isprintable()):
+        request_id = None
+    try:
+        cost = number(usage.get("cost"))
+    except OverflowError:
+        cost = None
+    return dict(input_tokens=counter(usage.get("prompt_tokens")),
+                output_tokens=counter(usage.get("completion_tokens")),
+                reasoning_tokens=counter(details.get("reasoning_tokens")),
+                cost=float(cost) if cost is not None else None, request_id=request_id)
+
+
 def record(task, model, body, started, success, failure=None, retry=False, notify_failure=True):
     if os.getenv('AI_TRADER_CLOUD')!='true': return
     from database import get_db_connection
-    usage=(body or {}).get('usage') or {}
-    details=usage.get('completion_tokens_details') or {}
+    fields = usage_fields(body)
     call_id = uuid.uuid4().hex
     with get_db_connection() as conn:
         conn.execute('''INSERT INTO ai_call_usage(call_id,task,parent_task,model,input_tokens,output_tokens,
             reasoning_tokens,actual_cost,latency,timestamp,success,failure,generation_id)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)''',
             (call_id,'retry_repair' if retry else task,task,model,
-             number(usage.get('prompt_tokens')),number(usage.get('completion_tokens')),
-             number(details.get('reasoning_tokens')),number(usage.get('cost')),
+             fields['input_tokens'],fields['output_tokens'],
+             fields['reasoning_tokens'],fields['cost'],
              time.monotonic()-started,datetime.now(timezone.utc).isoformat(),int(success),failure,
-             (body or {}).get('id')))
+             fields['request_id']))
         from news_call_context import CURRENT
         context = CURRENT.get()
         if context:

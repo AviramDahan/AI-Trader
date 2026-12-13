@@ -312,3 +312,65 @@ def test_actual_dispatch_factory_rereads_environment_for_pending_item(canonical,
     assert "עדכון שוק קצר" in canonical.runtime.delivery_message(row)
     monkeypatch.setenv("NEWS_EVENTS_MARKET_BRIEFS_ENABLED", "false")
     assert canonical.runtime.delivery_message(row) is None
+
+
+def test_canonical_link_failure_rolls_back_and_recovers_once(canonical, monkeypatch):
+    p, runtime = canonical.p, canonical.runtime
+    eid = p.ingest(Source(**event()["sources"][0]), AT)
+    model = Mock(return_value=Analysis(result()))
+    assert p.analyze(eid, model, AT) == "done"
+    engine = sys.modules["scanner_engine"]
+    enqueue = engine.enqueue_telegram
+
+    def interrupt(*args, **kwargs):
+        assert enqueue(*args, **kwargs)
+        raise RuntimeError("interrupted before durable link")
+
+    with monkeypatch.context() as failed:
+        failed.setattr(engine, "enqueue_telegram", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted before durable link"):
+            runtime.queue_outbox(p, eid, AT)
+    with canonical.s.transaction() as c:
+        for table in ("ne_delivery", "scanner_telegram_outbox", "ne_outbox"):
+            assert c.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
+    monkeypatch.setattr(runtime, "project", Mock())
+    check = Mock(side_effect=AssertionError("No second inference"))
+    monkeypatch.setitem(sys.modules, "ai_routing", SimpleNamespace(check_available=check))
+    assert runtime.analyze_jobs(AT)["alerts"] == 1
+    assert runtime.analyze_jobs(AT)["alerts"] == 0
+    check.assert_not_called()
+    model.assert_called_once()
+    with canonical.s.transaction() as c:
+        assert c.execute("""SELECT count(*) FROM ne_delivery d
+            JOIN ne_outbox l USING(event_id,version,topic)
+            JOIN scanner_telegram_outbox o USING(dedupe_key)
+            WHERE d.status='outbox' AND d.event_id=? AND l.epoch=?""",
+            (eid, canonical.current["epoch"])).fetchone()[0] == 1
+
+
+def test_canonical_rejected_enqueue_never_claims_outbox(canonical, monkeypatch):
+    p = canonical.p
+    eid = p.ingest(Source(**event()["sources"][0]), AT)
+    assert p.analyze(eid, lambda _: Analysis(result()), AT) == "done"
+    enqueue = Mock(return_value=False)
+    monkeypatch.setattr(sys.modules["scanner_engine"], "enqueue_telegram", enqueue)
+    for _ in range(2):
+        assert canonical.runtime.queue_outbox(p, eid, AT) == 0
+    enqueue.assert_called_once()
+    with canonical.s.transaction() as c:
+        assert c.execute("SELECT status FROM ne_delivery").fetchone()[0] == "cancelled"
+        assert c.execute("SELECT count(*) FROM ne_outbox").fetchone()[0] == 0
+        assert c.execute("SELECT count(*) FROM scanner_telegram_outbox").fetchone()[0] == 0
+
+
+def test_canonical_does_not_replay_pre_upgrade_pending_delivery(canonical, monkeypatch):
+    p = canonical.p
+    eid = p.ingest(Source(**event()["sources"][0]), AT)
+    assert p.analyze(eid, lambda _: Analysis(result()), AT) == "done"
+    assert p.queue(eid, AT)  # Synthetic older pending row, present before runtime starts.
+    enqueue = Mock(side_effect=AssertionError("Cannot replay old pending delivery automatically"))
+    monkeypatch.setattr(sys.modules["scanner_engine"], "enqueue_telegram", enqueue)
+    assert canonical.runtime.queue_outbox(p, eid, AT) == 0
+    enqueue.assert_not_called()
+    with canonical.s.transaction() as c:
+        assert c.execute("SELECT status FROM ne_delivery").fetchone()[0] == "sandbox_pending"
