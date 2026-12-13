@@ -77,3 +77,55 @@ Run python -m pytest service/server/tests/test_deployment_observer.py -q.
 The harness executes the exact inline workflow with a virtual clock and
 synthetic responses only. The projector runs on synthetic evidence. There
 is no live controller, credential, provider, or real deployment test.
+
+Offline admission boundary
+--------------------------
+
+The inactive helper in ``deploy/app_only_admission.py`` uses the existing
+trusted pull controller's deployment lock, protected read, strict JSON and
+atomic write primitives. It has no CLI, registered caller or HTTP handler.
+The installed app-only operator is separate and is not distributed here.
+This module must not replace the operator's exact-main and tree checks,
+protected check-file validation, image and rollback checks, migration,
+pause verification or application readiness logic.
+
+* For a future **new** release, under ``locked(controller)`` instead of a
+  second deployment lock, first perform the existing protected admission.
+  Pass ``begin`` only the trusted plan's build_sha, tree, immutable
+  candidate_image and previous_image, ci_and_readiness name-to-run-ID map,
+  and a separately pinned positive readiness_run_id and readiness_run_attempt.
+  The run ID must occur exactly once in that map. No fields come from clients.
+  A legacy record containing only IDs is insufficient. Do not upgrade it.
+* The helper refuses redirects and independently checks the current GitHub
+  run over verified HTTPS, including repository, workflow ID and path, branch,
+  push event, exact SHA, successful conclusion and exact attempt. It binds
+  these pins and a fresh 128-bit attempt to ONE private, cross-version fence.
+  Write the returned attempt_id, started_at and readiness_run_attempt into
+  the new protected journal before REPLACING, and verify the durable readback.
+  Use the same lock throughout. The fence is not the journal. A crash between
+  writes cannot promote the old journal: it lacks that exact new attempt.
+* Before any replacement, failure, rollback, pause change or full takeover,
+  all operator paths must withdraw publication and invalidate the fence
+  under the same lock. A new begin tombstones the old binding before lookup.
+  A failed precondition must never trigger an unbound replacement. A failure
+  in observation is not a reason to bypass or obstruct emergency rollback.
+* For each proposed projection, re-read trusted current state and the
+  durable terminal record under lock. Pass ``receipt`` the current input
+  described above plus operator_checks_verified=true only after independent
+  verification of all original source, roles, backup/pause, rollback and
+  migration checks. The terminal projection must carry its own original
+  build_sha, tree, candidate_image, previous_image, ci_and_readiness, phase,
+  completed_at and the three persisted ticket fields. Normalize timestamps
+  to integer UTC seconds from timezone-aware records, never from file mtimes.
+  Do not splice fields from the fence into old evidence. The helper checks
+  the current run again and calls the existing redacting projector.
+* Missing or ambiguous data, a busy lock, changed workflow, rerun, network
+  error, quota exhaustion, storage fault or any exception means NO receipt.
+  Never retain the previous response as a fallback. This is not an API
+  poller: a future trusted publisher must bound issuance and GitHub usage
+  outside the public request path. Do not issue GitHub calls per /health hit.
+
+The offline tests use a disposable directory, native Linux flock and atomic
+writes, a substitute for root-only metadata reads, and synthetic GitHub
+responses. Real installed adapters, invalidation hooks, protected publication
+and network behavior remain unverified. No activation is part of this change.
