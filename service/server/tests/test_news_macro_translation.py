@@ -106,3 +106,58 @@ class TestMacroTranslation(TestCase):
                 model.assert_called_once()
                 self.assertEqual(result['title_he'], title)
                 self.assertIsNone(message_reason(row, telegram_text(title)))
+
+    def test_inventory_spelling_and_stacked_units_repaired_only_from_source(self, model, peers):
+        cushing = market('EIA CRUDE CUSHING INVENTORIES ACTUAL -0.321M (FORECAST -, PREVIOUS -0.512M)')
+        recap = market('#OOTT | US crude oil inventories -2.111M', 'Distillates +731K; Gasoline +1.123M')
+        title = 'מלאי הנפט הגולמי ירד ב־2.111 מיליון חביות'
+        for row, bad, good in (
+            (cushing, draft('מלאי הנפט בקושינג ירד ב־0.321 מיליוןות חביות'),
+             draft('מלאי הנפט בקושינג ירד ב־0.321 מיליון חביות')),
+            (recap, draft(title, f'תזקיקים: {LRI}731K+{PDI} מיליון, בנזין: 1.123M+ מיליון'),
+             draft(title, 'תזקיקים: עלייה של 731 אלף חביות, בנזין: עלייה של 1.123 מיליון חביות')),
+        ):
+            with self.subTest(source=row['title']):
+                model.reset_mock()
+                replies = iter((bad, good))
+
+                def respond(*args, schema, **kwargs):
+                    # Macro and General request different optional commentary fields.
+                    answer = next(replies)
+                    return {key: answer.get(key, '') for key in schema['properties']}
+
+                model.side_effect = respond
+                result = quality.analyze_one(row)
+                self.assertEqual(model.call_count, 2)
+                payload = model.call_args.args[1]
+                self.assertEqual(payload['source'], quality.source_facts(row))
+                self.assertIn('Do not convert', payload['editor_feedback'])
+                self.assertEqual((result['title_he'], result['summary_he']), (good['title_he'], good['summary_he']))
+
+    def test_inventory_retry_cannot_drop_k_and_keep_million(self, model, peers):
+        row = market('#OOTT | US inventory report', 'Distillates +731K')
+        for facts in ('true', 'false'):
+            with self.subTest(require_facts=facts):
+                os.environ['TELEGRAM_PUBLIC_NEWS_REQUIRE_FACTS_ENABLED'] = facts
+                model.reset_mock()
+                model.side_effect = [dict(draft('מלאי התזקיקים עלה ב־731K+ מיליון'), interpretation_he=''),
+                                     dict(draft('מלאי התזקיקים עלה ב־731 מיליון חביות'), interpretation_he='')]
+                with self.assertRaisesRegex(ValueError, 'news_quality_rejected:public_translation_repair_exhausted'):
+                    quality.analyze_one(row)
+                self.assertEqual(model.call_count, 2)
+                peers.assert_not_called()
+
+    def test_inventory_controls_on_wire_and_literal_scale_comparison(self, model, peers):
+        row = market('#OOTT | Gasoline +1.123M, Cushing -258K')
+        title = 'פורסמו נתוני מלאי הנפט השבועיים'
+        for bad in ('0.321 מיליוןות', '258K- מיליון', '1.123M+ מיליון', '258K מיליון'):
+            wire = telegram_text(title + ': ' + bad)
+            self.assertFalse(quality.public_headline_complete(row['title'], wire))
+            self.assertEqual(message_reason(row, wire), UNGROUNDED)
+        for bad in ('בנזין: 1.123 אלף', 'קושינג: 258 מיליון', 'קושינג: 258M-'):
+            self.assertFalse(quality.terminology_grounded(draft(title, bad), quality.source_facts(row)))
+        for good in ('בנזין: 1.123 מיליון, קושינג: 258 אלף', 'בנזין: 1.123M+, קושינג: 258K-'):
+            self.assertTrue(quality.terminology_grounded(draft(title, good), quality.source_facts(row)))
+        self.assertTrue(quality.terminology_grounded(draft(title, 'מלאי הנפט גדל ב־2 מיליון'),
+                                                    dict(title='EIA Crude stocks +2M (prior +2K)')))
+        model.assert_not_called()
