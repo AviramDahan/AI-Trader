@@ -1,4 +1,5 @@
 """Synthetic wire headlines and a mocked Telegram transport, never live news."""
+import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
@@ -135,6 +136,29 @@ def test_issuer_or_translation_only_mention_keeps_general_destination(monkeypatc
     monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
     monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
     assert _route(dict(title=title), 'market_news', 'UK Services CPI YoY 4%') == 'market_news'
+
+
+@pytest.mark.parametrize('tail,expected', [
+    ('', 'macro_news'),
+    ('\n(@synthetic_wire)', 'macro_news'),
+    ('\n(FORECAST -, PREVIOUS 2.361M) $MACRO|FJ', 'macro_news'),
+    ('\n#OOTT | Distillates: +637K; Cushing: -257K', 'market_news'),
+    ('\nAPI estimates a 2M draw', 'market_news'),
+    ('\nWTI rallied as investors reacted', 'market_news'),
+    ('\nOutput is forecast to rise next week', 'market_news'),
+    ('\nAcme announces a new refinery deal', 'market_news'),
+    ('\nEIA GASOLINE INVENTORIES ACTUAL 3.109M', 'market_news'),
+])
+def test_eia_requires_a_standalone_retained_wire(monkeypatch, tail, expected):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    title = '❗ EIA CRUDE OIL INVENTORIES ACTUAL -2.074M'
+    row = dict(title=title, content_hash='a' * 20, source_facts_json=json.dumps({'source_excerpt': title + tail}))
+    assert _route(row, 'market_news', 'עדכון') == expected
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = row
+    notice = dict(event_type='market_news', dedupe_key='market-news:9:' + row['content_hash'])
+    assert notice_is_macro(conn, notice) == (expected == 'macro_news')
 
 
 @pytest.mark.parametrize('digest', [False, True], ids=['direct', 'single-post-digest'])

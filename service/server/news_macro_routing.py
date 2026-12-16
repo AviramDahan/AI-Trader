@@ -136,6 +136,21 @@ def forecast_number_preserved(original, translated):
     return missing_forecast_percent(original, translated) is None
 
 
+def _standalone_eia(title, excerpt):
+    """Telegram retains the first line as the title and the full post as the excerpt."""
+    if not _EIA_INVENTORY.fullmatch(title):
+        return False
+    body = _PREFIX.sub('', ' '.join(excerpt.split())).replace('−', '-')
+    body = re.sub(r'(?:^|\s)\(@[A-Za-z0-9_]+\)$', '', body)
+    if not body:
+        return True
+    # Permit a repeated headline, comparisons or relay decoration, but not
+    # another series, an API estimate, commentary or an #OOTT recap on line 2.
+    if not body.casefold().startswith(title.casefold()):
+        body = title + ' ' + body
+    return bool(_EIA_INVENTORY.fullmatch(body))
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
@@ -148,7 +163,7 @@ def is_macro_story(row):
     weekly_title = title.replace('−', '-')
     return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
                 or _INTERNATIONAL_TRADE_BALANCE.search(title)
-                or _EIA_INVENTORY.fullmatch(weekly_title) or _MBA_MORTGAGE.fullmatch(weekly_title)
+                or _standalone_eia(weekly_title, facts['source_excerpt']) or _MBA_MORTGAGE.fullmatch(weekly_title)
                 or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
