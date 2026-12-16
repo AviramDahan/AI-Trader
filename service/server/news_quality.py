@@ -95,14 +95,24 @@ def numbers_grounded(result, facts):
     return translated <= source
 
 
-def _broken_price_target(text):
-    """Check a broken Hebrew price-target term, not bilingual copy in general."""
+def _broken_term_feedback(text):
+    """Identify specific broken words, not bilingual copy in general."""
     from news_analyst_routing import CONTROLS
 
-    # Isolates may surround the inserted token. Inspect only a normalized
-    # copy: never replace a real ticker or infer a price from the draft.
-    return isinstance(text, str) and bool(re.search(
-        r'(?<!\w)[ובכלמהש]{0,2}מח[A-Z]{1,5}\s+ה?יעד\b', CONTROLS.sub('', text)))
+    if not isinstance(text, str):
+        return None
+    # Inspect a copy only. Never guess a date, figure or ticker from a fragment.
+    clean = CONTROLS.sub('', text)
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}מח[A-Z]{1,5}\s+ה?יעד\b', clean):
+        return ('A ticker-like fragment interrupts a Hebrew word. Use מחיר יעד for a source-backed '
+                'price target. Keep genuine tickers separate and preserve the original figures.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}נovember\b', clean, re.I):
+        return ('A month mixes Hebrew and Latin letters. Retranslate the full clause, including '
+                'the verb and the complete month in Hebrew, using only the source.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}ניצולת产能\b', clean):
+        return ('A Hebrew label contains a Chinese fragment. For source-backed capacity utilization '
+                'use ניצולת כושר הייצור. Preserve the original figures and units.')
+    return None
 
 
 def terminology_grounded(result, facts):
@@ -125,7 +135,7 @@ def terminology_grounded(result, facts):
             return False  # Durable goods include more than home appliances.
         if 'consensus' in source and 'הערכה מקדימה' in hebrew:
             return False  # Analyst consensus is not a previous official estimate.
-    if _broken_price_target(result['summary_he']) or not public_financial_terms(
+    if _broken_term_feedback(result['summary_he']) or not public_financial_terms(
             result['title_he'], str(facts.get('title') or '')):
         return False
     if re.search(r'\bivey\s+pmi\b', source) and 'manufactur' not in source and re.search(r'מגזר הייצור|ענף הייצור|מדד הייצור', hebrew):
@@ -135,7 +145,7 @@ def terminology_grounded(result, facts):
 
 def public_financial_terms(title_he, source_title):
     """Keep the measurement or instrument explicit in the public headline."""
-    if _broken_price_target(title_he):
+    if _broken_term_feedback(title_he):
         return False
     if re.search(r'\binflation expectations\b|\bmichigan\b.{0,65}\binflation\b', source_title, re.I):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
@@ -281,7 +291,7 @@ def public_headline_complete(original, translated):
     """Reject incomplete translations before a public notice is sent."""
     source = original or ''
     if isinstance(translated, str):
-        if _broken_price_target(translated):
+        if _broken_term_feedback(translated):
             return False
         if re.search(r'(?:^|\s)(?:מנכ|סמנכ|אג)["״]?[.!?…]?\s*$', translated):
             return False
@@ -298,7 +308,7 @@ def public_headline_complete(original, translated):
 
 def _validate_public_headline(facts, draft):
     if (not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he'))
-            or _broken_price_target(draft.get('summary_he'))):
+            or _broken_term_feedback(draft.get('summary_he'))):
         raise ValueError('news_public_translation_incomplete')
 
 
@@ -308,9 +318,8 @@ def _public_translation_feedback(reason, facts, draft):
 
     if reason == 'news_public_translation_incomplete':
         title = draft.get('title_he') or ''
-        if _broken_price_target(title) or _broken_price_target(draft.get('summary_he')):
-            return ('A ticker-like fragment interrupts a Hebrew word. Use מחיר יעד for a source-backed '
-                    'price target. Keep genuine tickers separate and preserve the original figures.')
+        if feedback := _broken_term_feedback(title) or _broken_term_feedback(draft.get('summary_he')):
+            return feedback
         if not re.search(r'[\u05d0-\u05ea]', title):
             return 'title_he contains no Hebrew. Translate the full headline into Hebrew.'
         missing = missing_forecast_percent(facts['title'], title)
