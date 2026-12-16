@@ -1,6 +1,7 @@
 """Route macro releases by retained source, independent of editorial admission."""
 import re
 
+from news_events.macro_rules import _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
 from news_quality import source_facts
 
 
@@ -72,6 +73,16 @@ _INTERNATIONAL_TRADE_BALANCE = re.compile(
     rf'(?:\s+{_TRADE_MONTH}|\s*\({_TRADE_MONTH}\))?'
     r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
 
+# A weekly comparison can also be an EIA inventory report. Match only the
+# MBA survey subjects with a reported percentage, never a lender or preview.
+_MBA_PREVIOUS = rf'(?:prev(?:ious)?\.?|prior)\s*:?\s*{_RATE_PERCENT}'
+_MBA_MORTGAGE = re.compile(
+    _FLAG + r'(?:(?:U\.?S\.?|United States):?\s+)?MBA\s+'
+    r'(?:mortgage applications(?:\s+(?:WoW|\(WoW\)))?|30[- ](?:yr|year) (?:fixed )?mortgage rate)'
+    rf'(?:\s*:\s*|\s+)(?:actual\b\s*:?\s*)?{_RATE_PERCENT}'
+    rf'(?:\s*\((?:forecast\s+(?:{_RATE_PERCENT}|[-–—]),\s+)?{_MBA_PREVIOUS}\)|\s+{_MBA_PREVIOUS})?'
+    + _RELEASE_SUFFIX, re.I)
+
 # Sovereign policy moves can be reported without the words "central bank".
 # A commercial bank, company or tax/tariff rate is not that subject.
 _RATE_MOVE = re.compile(
@@ -105,11 +116,11 @@ def is_macro_story(row):
     if (_SERIES.search(title) or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
             or _FX.search(title) or _FORECAST.search(title)):
         return True
-    from news_events.macro_rules import reported_rate_decision
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
     return bool(_WIRE_SERIES.search(title) or _INTERNATIONAL_TRADE_BALANCE.search(title)
+                or _MBA_MORTGAGE.fullmatch(title.replace('−', '-'))
                 or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
