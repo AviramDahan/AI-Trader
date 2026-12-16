@@ -65,6 +65,22 @@ _WIRE_SERIES = re.compile(
     rf'(?=$|[:(]|\s+(?:[:(]|[+−-]?\d|(?:{_PERIOD}|{_STAGE}|actual|SA|NSA|YoY|MoM|Y/Y|M/M|'
     r'rises?|rose|falls?|fell|drops?|at)\b))', re.I)
 
+# Some US flash wires shorten the provider to S&P or place the country
+# after the series. Do not add bare S&P to the generic survey matcher:
+# these variants need a US subject and a complete, unitless PMI reading.
+_US = r'(?:U\.?S\.?|United States)'
+_SP = r'S&P(?: Global)?'
+_PMI_SECTOR = r'(?:services|manufacturing|composite)'
+_FLASH = r'(?:flash|\(flash\))'
+_FLASH_SERIES = rf'(?:flash {_PMI_SECTOR} PMI|{_PMI_SECTOR} (?:flash PMI|PMI {_FLASH}))'
+_PMI_VALUE = r'(?:[0-9]{1,2}(?:\.[0-9]{1,4})?|100(?:\.0{1,4})?)'
+_US_FLASH_PMI = re.compile(
+    _FLAG + rf'(?:(?:{_US}:? {_SP}|{_SP} {_US}:?) {_FLASH_SERIES}|'
+    rf'{_SP} (?:{_FLASH_SERIES} {_US}|{_PMI_SECTOR} PMI {_US} {_FLASH}))'
+    rf'(?:\s*:\s*|\s+)(?:actual\b\s*:?\s*)?{_PMI_VALUE}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_PMI_VALUE}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_PMI_VALUE}\))?' + _RELEASE_SUFFIX, re.I)
+
 # Require a country and the reported value: a bare "International Trade
 # Balance" or an issuer named for the series is not itself a release.
 _TRADE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
@@ -119,7 +135,8 @@ def is_macro_story(row):
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    return bool(_WIRE_SERIES.search(title) or _INTERNATIONAL_TRADE_BALANCE.search(title)
+    return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
+                or _INTERNATIONAL_TRADE_BALANCE.search(title)
                 or _MBA_MORTGAGE.fullmatch(title.replace('−', '-'))
                 or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
