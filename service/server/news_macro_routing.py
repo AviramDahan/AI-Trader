@@ -1,8 +1,8 @@
 """Route macro releases by retained source, independent of editorial admission."""
 import re
 
-from news_events.macro_rules import _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
 from news_quality import source_facts
+from news_events.macro_rules import _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
 
 
 _COUNTRY = (
