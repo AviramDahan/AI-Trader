@@ -2,7 +2,7 @@
 import re
 
 from news_quality import source_facts
-from news_events.macro_rules import _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
+from news_events.macro_rules import _MILLION_BARRELS, _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
 
 
 _COUNTRY = (
@@ -89,8 +89,18 @@ _INTERNATIONAL_TRADE_BALANCE = re.compile(
     rf'(?:\s+{_TRADE_MONTH}|\s*\({_TRADE_MONTH}\))?'
     r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
 
-# A weekly comparison can also be an EIA inventory report. Match only the
-# MBA survey subjects with a reported percentage, never a lender or preview.
+# Match the whole reported EIA print, not oil commentary, private API
+# estimates or multi-series recaps. Routing must not relax the separate
+# publication gate's requirements for weekly comparisons.
+_EIA_INVENTORY = re.compile(
+    rf'^(?:🇺🇸\s*)?(?:{_US}:? )?EIA:? (?:weekly )?'
+    r'(?:gasoline|distillates?|crude(?: oil| cushing)?|cushing crude(?: oil)?) '
+    r'(?:inventories|stocks)(?: change)?'
+    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_MILLION_BARRELS}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_MILLION_BARRELS}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_MILLION_BARRELS}\))?' + _RELEASE_SUFFIX, re.I)
+
+# Match only the MBA survey subjects with a reported percentage, never a lender or preview.
 _MBA_PREVIOUS = rf'(?:prev(?:ious)?\.?|prior)\s*:?\s*{_RATE_PERCENT}'
 _MBA_MORTGAGE = re.compile(
     _FLAG + r'(?:(?:U\.?S\.?|United States):?\s+)?MBA\s+'
@@ -135,9 +145,10 @@ def is_macro_story(row):
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
+    weekly_title = title.replace('−', '-')
     return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
                 or _INTERNATIONAL_TRADE_BALANCE.search(title)
-                or _MBA_MORTGAGE.fullmatch(title.replace('−', '-'))
+                or _EIA_INVENTORY.fullmatch(weekly_title) or _MBA_MORTGAGE.fullmatch(weekly_title)
                 or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
