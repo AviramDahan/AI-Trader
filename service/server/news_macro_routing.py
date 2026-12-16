@@ -46,6 +46,34 @@ _FORECAST_VALUE = re.compile(
     r'\b(?:sees?|forecasts?|expects?|projects?)\b[^;()]{0,135}?([+-]?\d+(?:\.\d+)?)\s*%', re.I)
 _SHOWN_PERCENT = re.compile(r'(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%([\-−]?)')
 
+# Wire services vary the order of the survey provider, country and stage.
+# Match a release subject at the start of the original headline, not a keyword
+# in the explanation of a stock move. Require a calendar/value boundary so a
+# company named e.g. "French Manufacturing PMI Corporation" cannot match.
+_FLAG = r'^(?:[\U0001F1E6-\U0001F1FF]{2}\s*)?'
+_AREA = rf"(?:{_COUNTRY}|(?:S\.?\s*|South-)?Korea(?:n)?|Euro-Zone)(?:['’]s)?(?:\s*[:–—-]\s*|\s+)"
+_SURVEY = r'(?:S&P Global|HCOB|Judo Bank|au Jibun Bank|Jibun Bank|Markit)'
+_STAGE = r'(?:flash|prelim(?:inary)?|final)'
+_WIRE_SERIES = re.compile(
+    _FLAG + rf'(?:{_AREA})?(?:{_SURVEY}\s+(?:{_AREA})?)?'
+    rf'(?:{_PERIOD}\.?(?:\s+20\d{{2}})?\s+)?(?:{_STAGE}\s+)?'
+    rf'(?:(?:manufacturing|mfg\.?|services?|composite)\s+(?:{_STAGE}\s+)?PMI|'
+    r'(?:(?:services|core|EU harmoni[sz]ed)\s+)?(?:CPI|HICP)|'
+    r'(?:(?:total|adjusted)\s+)?trade balance|'
+    r'(?:(?:seasonally adjusted|SA|NSA)\s+)?(?:unemployment|jobless) rate)\b'
+    rf'(?=$|[:(]|\s+(?:[:(]|[+−-]?\d|(?:{_PERIOD}|{_STAGE}|actual|SA|NSA|YoY|MoM|Y/Y|M/M|'
+    r'rises?|rose|falls?|fell|drops?|at)\b))', re.I)
+
+# Sovereign policy moves can be reported without the words "central bank".
+# A commercial bank, company or tax/tariff rate is not that subject.
+_RATE_MOVE = re.compile(
+    _FLAG + rf'(?:{_COUNTRY}|Bank Indonesia)\s+(?:unexpectedly\s+)?'
+    r'(?:hikes?|hiked|raises?|raised|cuts?|lowers?|lowered|holds?|held|keeps?|kept)\s+'
+    r'(?:(?:its|the)\s+)?(?:(?:key|policy|benchmark)(?:\s+interest)?\s+|interest\s+)?rates?\b'
+    r'(?=$|[,;:]|\s+(?:\d|(?:as|amid|again|unchanged|unexpectedly|after)\b|'
+    r'in (?:an? )?(?:surprise|unexpected) move\b|for (?:the )?(?:first|second|third) time\b|'
+    r'(?:at|to|by)\s+[+−-]?\d|to\s+(?:defend|support|protect|stabilize)\b))', re.I)
+
 
 def missing_forecast_percent(original, translated):
     from decimal import Decimal
@@ -69,10 +97,12 @@ def is_macro_story(row):
     if (_SERIES.search(title) or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
             or _FX.search(title) or _FORECAST.search(title)):
         return True
+    from news_events.macro_rules import reported_rate_decision
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    return bool(parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
+    return bool(_WIRE_SERIES.search(title) or _RATE_MOVE.search(title) or reported_rate_decision(title)
+                or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
 
 def enabled():

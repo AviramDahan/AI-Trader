@@ -1,0 +1,116 @@
+"""Synthetic wire headlines and a mocked Telegram transport, never live news."""
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
+
+import pytest
+
+from news_hourly_digest import _route, queue_or_send
+from news_macro_routing import notice_is_macro
+from test_earnings_news_routing import dispatch
+from test_sec_public_editorial import isolated
+
+
+@pytest.mark.parametrize('title', [
+    'Australia Manufacturing Flash PMI 51.1 (prev 50.1)',
+    'Judo Bank Australia Services PMI Dec P: 52.0 (prev 51.2)',
+    'Japan Composite Flash PMI: 51.3',
+    '🇯🇵 Japan: au Jibun Bank Japan Manufacturing PMI Dec: 52.1',
+    '‼ BREAKING: FRENCH MANUFACTURING PMI FLASH ACTUAL 48.7 (FORECAST 49.9, PREVIOUS 50.2) $MACRO|FJ',
+    'France HCOB Services PMI Flash Actual 50.2 (Forecast 50.1, Previous 51.2)',
+    'HCOB Germany Composite PMI Dec P: 51.3 (prev 51.1)',
+    'German Flash Manufacturing PMI: 50.3',
+    'Eurozone Services PMI Flash Actual 51.1',
+    'S&P Global Euro Area Flash Composite PMI: 49.8',
+    'UK Services CPI YoY Actual 4.0% (Forecast 4.1%, Previous 4.3%)',
+    "U.K.'s Nov. Services CPI (Y/Y): 4.1%",
+    'Italy HICP Final YoY Actual 1.2%',
+    'S. Korea Unemployment Rate SA Nov: 3.0%',
+    '🇰🇷 South Korea: Seasonally Adjusted Unemployment Rate 2.9%',
+    'KOREAN UNEMPLOYMENT RATE ACTUAL 3.1% (FORECAST 3.2%, PREVIOUS 3.0%)',
+    'Japan Total Trade Balance Nov: -120.5B (est 50.3B; prev 48.1B)',
+    'Indonesia hikes rates as rupiah drops',
+    'Indonesia hikes rates in a surprise move as rupiah weakens',
+    'Bank Indonesia unexpectedly raises its benchmark interest rate by 25 bps',
+    'INDONESIAN INTEREST RATE DECISION ACTUAL 5% (FORECAST 5%, PREVIOUS 4.75%)',
+])
+def test_calendar_uses_retained_subject_and_preserves_specialized_routes(monkeypatch, title):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    row = dict(title=title, content_hash='a' * 20)
+    assert _route(row, 'market_news', 'עדכון') == 'macro_news'
+    assert _route(row, 'stock_news', 'עדכון') == 'macro_news'
+    assert _route(row, 'watchlist_news', 'עדכון') == 'watchlist_news'
+    assert _route(row, 'position_news', 'עדכון') == 'watchlist_news'
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = row
+    assert notice_is_macro(conn, dict(event_type='market_news', dedupe_key='market-news:9:' + 'a' * 20))
+    assert not notice_is_macro(conn, dict(event_type='market_news', dedupe_key='market-news:9:' + 'b' * 20))
+    monkeypatch.delenv('TELEGRAM_MACRO_NEWS_THREAD_ID')
+    assert _route(row, 'market_news', 'עדכון') == 'market_news'
+
+
+@pytest.mark.parametrize('title', [
+    'S&P Global shares rise after German Flash Manufacturing PMI',
+    'French Manufacturing PMI Corporation reports earnings',
+    'Japan Composite PMI Ltd announces a merger',
+    'Australia Services PMI Holdings posts record profit',
+    'UK Services CPI Inc. raises its outlook',
+    'South Korea Telecom cuts rates as competition increases',
+    'Japan Total Trade Balance LLC announces a merger',
+    'Bank of America hikes rates as the dollar strengthens',
+    'Indonesia hikes rates on imported cars',
+    'Indonesia raises corporate tax rates by 1%',
+    'Indonesia Holdings cuts its policy rate to 5%',
+    'Indonesia ETF gains after the central bank hikes rates',
+])
+def test_issuer_or_translation_only_mention_keeps_general_destination(monkeypatch, title):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    assert _route(dict(title=title), 'market_news', 'UK Services CPI YoY 4%') == 'market_news'
+
+
+@pytest.mark.parametrize('digest', [False, True], ids=['direct', 'single-post-digest'])
+@pytest.mark.parametrize('original,shown,thread', [
+    ('Japan Composite Flash PMI: 51.3', 'מדד מנהלי הרכש המשולב ביפן עמד על 51.3', 212),
+    ('Indonesia hikes rates as rupiah drops', 'אינדונזיה העלתה את הריבית עם ירידת הרופיה', 212),
+    ('Acme shares jump after UK Services CPI', 'מניית אקמי עלתה לאחר פרסום הנתונים בבריטניה', 123),
+])
+def test_dispatch_posts_once_to_the_intended_topic(isolated, dispatch, monkeypatch, digest, original, shown, thread):
+    import scanner_engine
+
+    for name, value in {
+        'AI_TRADER_OPERATION_MODE': 'news_only', 'TELEGRAM_CHAT_ID': '-100123',
+        'TELEGRAM_MACRO_NEWS_THREAD_ID': '212', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '123',
+        'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true', 'TELEGRAM_NEWS_NOT_BEFORE': '',
+        'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+        'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+        'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'false',
+        'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': str(digest),
+        'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': str(digest),
+    }.items():
+        monkeypatch.setenv(name, value)
+    dispatch.post.return_value.json.return_value = {
+        'ok': True, 'result': {'message_id': 905, 'chat': {'id': -100123}, 'message_thread_id': thread},
+    }
+    at = datetime.now(timezone.utc) - timedelta(seconds=2)
+    stamp = at.isoformat().replace('+00:00', 'Z')
+    with isolated() as conn:
+        cur = conn.cursor()
+        cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
+            provider,content_hash,analysis_status) VALUES('fixture','market',?,'Synthetic','https://example.test/',
+            ?,?,?,?,'public_translated')""", (original, stamp, stamp,
+            'yahoo_priority' if digest else 'telegram_channels', 'a' * 20))
+        row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?', (cur.lastrowid,)).fetchone())
+        key = f"market-news:{row['id']}:{row['content_hash']}"
+        assert queue_or_send(cur, row, key, 'market_news', shown, at, title=shown)
+        assert not queue_or_send(cur, row, key, 'market_news', shown, at, title=shown)
+        conn.commit()
+
+    assert scanner_engine.process_telegram_outbox()['sent'] == 1
+    assert scanner_engine.process_telegram_outbox()['sent'] == 0
+    dispatch.post.assert_called_once()
+    assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == thread
+    with isolated() as conn:
+        source = conn.execute('SELECT event_type,status FROM scanner_telegram_outbox WHERE dedupe_key=?', (key,)).fetchone()
+    assert source['event_type'] == 'market_news'
+    assert source['status'] == ('news_digest_member' if digest else 'sent')
