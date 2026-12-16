@@ -28,6 +28,9 @@ from test_sec_public_editorial import isolated
     '🇰🇷 South Korea: Seasonally Adjusted Unemployment Rate 2.9%',
     'KOREAN UNEMPLOYMENT RATE ACTUAL 3.1% (FORECAST 3.2%, PREVIOUS 3.0%)',
     'Japan Total Trade Balance Nov: -120.5B (est 50.3B; prev 48.1B)',
+    'ITALIAN INTERNATIONAL TRADE BALANCE ACTUAL 0.913B (PREVIOUS 2.083B)',
+    '🇮🇹 Italy: International Trade Balance (Oct): €0.913B (prev 2.083B)',
+    "Italy's Oct. International Trade Balance: 0.913B",
     'Indonesia hikes rates as rupiah drops',
     'Indonesia hikes rates in a surprise move as rupiah weakens',
     'Bank Indonesia unexpectedly raises its benchmark interest rate by 25 bps',
@@ -57,6 +60,11 @@ def test_calendar_uses_retained_subject_and_preserves_specialized_routes(monkeyp
     'UK Services CPI Inc. raises its outlook',
     'South Korea Telecom cuts rates as competition increases',
     'Japan Total Trade Balance LLC announces a merger',
+    'International Trade Balance Actual 0.913B (previous 2.083B)',
+    'Italy International Trade Balance',
+    'Italy International Trade Balance Holdings reports results',
+    'Italy International Trade Balance (ITB) shares gain 5%',
+    'Italian shares rise after Italy International Trade Balance Actual 0.913B',
     'Bank of America hikes rates as the dollar strengthens',
     'Indonesia hikes rates on imported cars',
     'Indonesia raises corporate tax rates by 1%',
@@ -72,6 +80,8 @@ def test_issuer_or_translation_only_mention_keeps_general_destination(monkeypatc
 @pytest.mark.parametrize('digest', [False, True], ids=['direct', 'single-post-digest'])
 @pytest.mark.parametrize('original,shown,thread', [
     ('Japan Composite Flash PMI: 51.3', 'מדד מנהלי הרכש המשולב ביפן עמד על 51.3', 212),
+    ('Italy International Trade Balance Actual 0.913B (previous 2.083B)',
+     'מאזן הסחר הבינלאומי של איטליה עמד על 0.913 מיליארד לעומת 2.083 מיליארד קודם לכן', 212),
     ('Indonesia hikes rates as rupiah drops', 'אינדונזיה העלתה את הריבית עם ירידת הרופיה', 212),
     ('Acme shares jump after UK Services CPI', 'מניית אקמי עלתה לאחר פרסום הנתונים בבריטניה', 123),
 ])

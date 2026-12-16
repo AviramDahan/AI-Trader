@@ -64,6 +64,14 @@ _WIRE_SERIES = re.compile(
     rf'(?=$|[:(]|\s+(?:[:(]|[+−-]?\d|(?:{_PERIOD}|{_STAGE}|actual|SA|NSA|YoY|MoM|Y/Y|M/M|'
     r'rises?|rose|falls?|fell|drops?|at)\b))', re.I)
 
+# Require a country and the reported value: a bare "International Trade
+# Balance" or an issuer named for the series is not itself a release.
+_TRADE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
+_INTERNATIONAL_TRADE_BALANCE = re.compile(
+    _FLAG + _AREA + rf'(?:{_TRADE_MONTH}\s+)?international trade balance\b'
+    rf'(?:\s+{_TRADE_MONTH}|\s*\({_TRADE_MONTH}\))?'
+    r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
+
 # Sovereign policy moves can be reported without the words "central bank".
 # A commercial bank, company or tax/tariff rate is not that subject.
 _RATE_MOVE = re.compile(
@@ -101,7 +109,8 @@ def is_macro_story(row):
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    return bool(_WIRE_SERIES.search(title) or _RATE_MOVE.search(title) or reported_rate_decision(title)
+    return bool(_WIRE_SERIES.search(title) or _INTERNATIONAL_TRADE_BALANCE.search(title)
+                or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
 
