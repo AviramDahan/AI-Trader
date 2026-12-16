@@ -89,6 +89,15 @@ _INTERNATIONAL_TRADE_BALANCE = re.compile(
     rf'(?:\s+{_TRADE_MONTH}|\s*\({_TRADE_MONTH}\))?'
     r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
 
+# "Expenditure GDP" puts the measure before the indicator, unlike the
+# ordinary GDP series. Require a New Zealand quarterly print, not a mention.
+_NZ_EXPENDITURE_GDP = re.compile(
+    r'^(?:🇳🇿\s*)?(?:New Zealand|NZ):? (?:expenditure(?:[- ]based)? GDP|GDP expenditure) '
+    r'(?:Q[o/]Q|\(Q[o/]Q\))'
+    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_RATE_PERCENT}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_RATE_PERCENT}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_RATE_PERCENT}\))?' + _RELEASE_SUFFIX, re.I)
+
 # Match the whole reported EIA print, not oil commentary, private API
 # estimates or multi-series recaps. Routing must not relax the separate
 # publication gate's requirements for weekly comparisons.
@@ -136,19 +145,19 @@ def forecast_number_preserved(original, translated):
     return missing_forecast_percent(original, translated) is None
 
 
-def _standalone_eia(title, excerpt):
+def _standalone_release(pattern, title, excerpt):
     """Telegram retains the first line as the title and the full post as the excerpt."""
-    if not _EIA_INVENTORY.fullmatch(title):
+    if not pattern.fullmatch(title):
         return False
     body = _PREFIX.sub('', ' '.join(excerpt.split())).replace('−', '-')
     body = re.sub(r'(?:^|\s)\(@[A-Za-z0-9_]+\)$', '', body)
     if not body:
         return True
     # Permit a repeated headline, comparisons or relay decoration, but not
-    # another series, an API estimate, commentary or an #OOTT recap on line 2.
+    # another series, an estimate or commentary on line 2.
     if not body.casefold().startswith(title.casefold()):
         body = title + ' ' + body
-    return bool(_EIA_INVENTORY.fullmatch(body))
+    return bool(pattern.fullmatch(body))
 
 
 def is_macro_story(row):
@@ -160,10 +169,12 @@ def is_macro_story(row):
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    weekly_title = title.replace('−', '-')
+    wire_title = title.replace('−', '-')
     return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
                 or _INTERNATIONAL_TRADE_BALANCE.search(title)
-                or _standalone_eia(weekly_title, facts['source_excerpt']) or _MBA_MORTGAGE.fullmatch(weekly_title)
+                or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
+                or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])
+                or _MBA_MORTGAGE.fullmatch(wire_title)
                 or _RATE_MOVE.search(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 

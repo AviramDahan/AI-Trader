@@ -43,6 +43,14 @@ from test_sec_public_editorial import isolated
     'ITALIAN INTERNATIONAL TRADE BALANCE ACTUAL 0.913B (PREVIOUS 2.083B)',
     '🇮🇹 Italy: International Trade Balance (Oct): €0.913B (prev 2.083B)',
     "Italy's Oct. International Trade Balance: 0.913B",
+    # Synthetic releases. The plain GDP series already matched before this change.
+    'New Zealand GDP QoQ Actual 0.4% (Forecast 0.3%, Previous 0.2%)',
+    'New Zealand GDP Expenditure QoQ Actual 0.6% (Forecast -, Previous 0.4%)',
+    '❗ NEW ZEALAND EXPENDITURE GDP QOQ ACTUAL 0.6% (FORECAST -, PREVIOUS 0.4%) $MACRO|FJ',
+    'New Zealand Expenditure GDP QoQ Actual 0.6% (Forecast -, Previous 0.4%)',
+    '🇳🇿 New Zealand: Expenditure-based GDP (Q/Q): −0.2% (est. +0.1%; prev 0.4%)',
+    'NZ Expenditure GDP Q/Q Actual: +0.5%',
+    'NZ GDP Expenditure (QoQ): 0.6% (prior 0.4%)',
     # Reconstructed MBA wires, not captured source payloads.
     'US MBA MORTGAGE APPLICATIONS ACTUAL -0.9% (FORECAST -, PREVIOUS 0.5%)',
     '❗ U.S. MBA 30-YR MORTGAGE RATE ACTUAL 7.32% (FORECAST -, PREVIOUS 7.35%) $MACRO|FJ',
@@ -105,6 +113,16 @@ def test_calendar_uses_retained_subject_and_preserves_specialized_routes(monkeyp
     'Italy International Trade Balance Holdings reports results',
     'Italy International Trade Balance (ITB) shares gain 5%',
     'Italian shares rise after Italy International Trade Balance Actual 0.913B',
+    'Acme shares jump after New Zealand Expenditure GDP QoQ Actual 0.6%',
+    'New Zealand Expenditure GDP Holdings reports 0.6% growth',
+    'New Zealand Expenditure GDP QoQ Forecast 0.6% (Previous 0.4%)',
+    'New Zealand Expenditure GDP QoQ Actual 0.6% could lift NZD',
+    'NZ GDP Expenditure QoQ: 0.6% expected',
+    'New Zealand Expenditure GDP QoQ Actual 0.6% (Forecast -, Previous 0.4M)',
+    'New Zealand Expenditure GDP QoQ Actual 0.6',
+    'New Zealand Expenditure GDP QoQ',
+    'Expenditure GDP QoQ Actual 0.6%',
+    'Australia Expenditure GDP QoQ Actual 0.6%',
     'US MBA Mortgage Applications',
     'US MBA Mortgage Applications forecast -0.9%',
     'US MBA Mortgage Applications Holdings gains 5%',
@@ -161,12 +179,29 @@ def test_eia_requires_a_standalone_retained_wire(monkeypatch, tail, expected):
     assert notice_is_macro(conn, notice) == (expected == 'macro_news')
 
 
+@pytest.mark.parametrize('tail,expected', [
+    ('\n(FORECAST -, PREVIOUS 0.4%) $MACRO|FJ\n(@synthetic_wire)', 'macro_news'),
+    ('\nInvestors expect the NZ dollar to rise', 'market_news'),
+    ('\nAcme reports a 2% profit increase', 'market_news'),
+])
+def test_nz_gdp_uses_the_retained_release_not_the_translation(monkeypatch, tail, expected):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    title = 'New Zealand Expenditure GDP QoQ Actual 0.6%'
+    shown = 'התמ״ג של ניו זילנד לפי הוצאות עלה ב-0.6% לעומת הרבעון הקודם'
+    facts = json.dumps({'title': title, 'source_excerpt': title + tail})
+    assert _route(dict(source_facts_json=facts), 'market_news', shown) == expected
+    assert _route(dict(title='Acme shares gained 0.6%'), 'market_news', shown) == 'market_news'
+
+
 @pytest.mark.parametrize('digest', [False, True], ids=['direct', 'single-post-digest'])
 @pytest.mark.parametrize('original,shown,thread', [
     ('Japan Composite Flash PMI: 51.3', 'מדד מנהלי הרכש המשולב ביפן עמד על 51.3', 212),
     ('US S&P Services PMI Flash Actual 51.1', 'מדד מנהלי הרכש הראשוני בשירותים בארה״ב עמד על 51.1', 212),
     ('S&P Global Composite PMI US (Flash): 50.3', 'מדד מנהלי הרכש המשולב הראשוני בארה״ב עמד על 50.3', 212),
     ('S&P US Manufacturing PMI (Flash) 49.8', 'מדד מנהלי הרכש הראשוני בתעשייה בארה״ב עמד על 49.8', 212),
+    ('NEW ZEALAND EXPENDITURE GDP QOQ ACTUAL 0.6% (FORECAST -, PREVIOUS 0.4%) $MACRO|FJ',
+     'התמ״ג של ניו זילנד לפי הוצאות עלה ב-0.6% לעומת עלייה של 0.4% ברבעון הקודם', 212),
     ('Italy International Trade Balance Actual 0.913B (previous 2.083B)',
      'מאזן הסחר הבינלאומי של איטליה עמד על 0.913 מיליארד לעומת 2.083 מיליארד קודם לכן', 212),
     ('US MBA Mortgage Applications Actual -0.9%', 'בקשות המשכנתה בארה״ב ירדו ב-0.9%', 212),
