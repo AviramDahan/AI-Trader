@@ -186,6 +186,10 @@ def _canonical_url(value: str) -> str:
 
 
 def _normal_title(value: str) -> str:
+    if '%' in value and 'eurozone' in value.lower() and ('-' in value or '−' in value):
+        from news_eurozone_cpi import signed_identity
+
+        value = signed_identity(value)
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
@@ -1796,6 +1800,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         if queued:
             cur.execute("UPDATE scanner_telegram_outbox SET next_attempt_at=? WHERE dedupe_key=? AND status='pending'",
                         (_z(current + COLLECT_FOR), key))
+            import news_eurozone_cpi as euro_cpi
+
+            if release.family == euro_cpi.FAMILY:
+                return euro_cpi.coalesce(cur, row, key, current)
         return queued
     if result.get("_official_macro") is True:
         from scanner_engine import enqueue_telegram

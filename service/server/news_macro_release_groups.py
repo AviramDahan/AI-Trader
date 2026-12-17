@@ -9,6 +9,8 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
+import news_eurozone_cpi as euro_cpi
+
 
 WINDOW = timedelta(minutes=5)
 COLLECT_FOR = timedelta(seconds=90)
@@ -32,6 +34,10 @@ LABELS = {
     'swiss_unemployment': 'אבטלה בשווייץ',
     'swiss_sa': 'מתואם עונתית',
     'swiss_nsa': 'ללא תיאום עונתי',
+    euro_cpi.FAMILY: 'מדד המחירים לצרכן בגוש האירו',
+    'ez_yoy': 'המדד הכללי (שנתי)',
+    'ez_mom': 'המדד הכללי (חודשי)',
+    'ez_core_yoy': 'מדד הליבה (שנתי)',
     'norway_cpi': 'מדד המחירים לצרכן בנורווגיה',
     'norway_cpi_yoy': 'מדד כללי (שנתי)',
     'norway_cpi_mom': 'מדד כללי (חודשי)',
@@ -266,7 +272,8 @@ def _norway_cpi(title, excerpt):
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
-    if bulletin := (_australia_unemployment(title, excerpt) or _dutch_unemployment(title, excerpt)
+    if bulletin := (euro_cpi.parse(title, excerpt) or _australia_unemployment(title, excerpt)
+                    or _dutch_unemployment(title, excerpt)
                     or _regional_release(title) or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
         return bulletin
     for metric, name in _NAMES:
@@ -323,7 +330,10 @@ def public_release(row, facts):
     if not provider or provider in YAHOO_PROVIDERS | {'global_voices'} or row.get('scope') != 'market':
         return None
     release = parse(facts['title'], facts['source_excerpt'])
-    if release and release.family in _JOBLESS_FAMILIES:
+    if release and release.family == euro_cpi.FAMILY and (
+            row.get('source_kind') != 'telegram_post' or not row.get('publisher')):
+        return None
+    if release and release.family in _JOBLESS_FAMILIES | {euro_cpi.FAMILY}:
         # Structured bulletins enqueue directly; don't promote a held/digest item.
         from news_publication_gate import decide
 
@@ -462,6 +472,9 @@ def prepare(cur, row, bulletin, now):
     """Return a new payload, or suppress/merge with an exact live outbox row."""
     from news_pipeline import _loads, _parse_time, _z
 
+    if bulletin.family == euro_cpi.FAMILY:
+        # The source has no period. Only group after each direct enqueue succeeds.
+        return render(bulletin.family, '', bulletin.figures, edition=bulletin.edition)
     published = _parse_time(row['published_at'])
     window = timedelta(minutes=15) if bulletin.family == 'norway_cpi' else WINDOW
     if bulletin.family == _AU_FAMILY:
