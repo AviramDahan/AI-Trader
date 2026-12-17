@@ -97,6 +97,55 @@ def numbers_grounded(result, facts):
     return translated <= source
 
 
+_SCALE_FEEDBACK = ('Restore the exact source figures, signs and units in the Hebrew headline and summary. '
+                   'Write each scale only once: K means אלף, M means מיליון. Do not convert or guess.')
+_INVENTORY_SCALE = re.compile(
+    r'(?<![\w.,])(?P<amount>[0-9]+(?:\.[0-9]+)?)(?:\s*[+−-])?\s*'
+    r'(?:(?P<thousands>K|thousand|אלף|אלפים)|M|million|מיליון|מיליונים)\b', re.I)
+
+
+def _inventory_scale_changed(facts, draft):
+    """Reject a literal K/M swap, not a guess at an equivalent quantity or direction."""
+    from decimal import Decimal
+    from news_analyst_routing import CONTROLS
+
+    source = CONTROLS.sub('', str(facts.get('title') or '') + ' ' + str(facts.get('source_excerpt') or ''))
+    if not (re.search(r'\bEIA\b|#OOTT\b', source, re.I)
+            and re.search(r'\b(?:crude|cushing|gasoline|distillates?)\b', source, re.I)):
+        return False
+
+    def scales(text):
+        return {(Decimal(m['amount']), bool(m['thousands'])) for m in _INVENTORY_SCALE.finditer(text)}
+
+    given = scales(source)
+    text = str(draft.get('title_he') or '') + '\n' + str(draft.get('summary_he') or '')
+    shown = scales(CONTROLS.sub('', text))
+    # A number appearing at both scales is ambiguous. Never infer which was meant.
+    return any((value, not thousands) in given for value, thousands in shown - given)
+
+
+def _broken_term_feedback(text):
+    """Identify specific broken words, not bilingual copy in general."""
+    from news_analyst_routing import CONTROLS
+
+    if not isinstance(text, str):
+        return None
+    # Inspect a copy only. Never guess a date, figure or ticker from a fragment.
+    clean = CONTROLS.sub('', text)
+    if re.search(r'מיליוןות\b|(?<![\w.])[0-9]+(?:\.[0-9]+)?[KM][+−-]?\s+מיליון\b', clean, re.I):
+        return _SCALE_FEEDBACK
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}מח[A-Z]{1,5}\s+ה?יעד\b', clean):
+        return ('A ticker-like fragment interrupts a Hebrew word. Use מחיר יעד for a source-backed '
+                'price target. Keep genuine tickers separate and preserve the original figures.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}נovember\b', clean, re.I):
+        return ('A month mixes Hebrew and Latin letters. Retranslate the full clause, including '
+                'the verb and the complete month in Hebrew, using only the source.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}ניצולת产能\b', clean):
+        return ('A Hebrew label contains a Chinese fragment. For source-backed capacity utilization '
+                'use ניצולת כושר הייצור. Preserve the original figures and units.')
+    return None
+
+
 def terminology_grounded(result, facts):
     """Reject known material mistranslations even when an LLM approves them."""
     source = (str(facts.get('title') or '')+' '+str(facts.get('source_excerpt') or '')).lower()
@@ -117,7 +166,10 @@ def terminology_grounded(result, facts):
             return False  # Durable goods include more than home appliances.
         if 'consensus' in source and 'הערכה מקדימה' in hebrew:
             return False  # Analyst consensus is not a previous official estimate.
-    if not public_financial_terms(result['title_he'], str(facts.get('title') or '')):
+    if _inventory_scale_changed(facts, result):
+        return False
+    if _broken_term_feedback(result['summary_he']) or not public_financial_terms(
+            result['title_he'], str(facts.get('title') or '')):
         return False
     if re.search(r'\bivey\s+pmi\b', source) and 'manufactur' not in source and re.search(r'מגזר הייצור|ענף הייצור|מדד הייצור', hebrew):
         return False
@@ -126,7 +178,7 @@ def terminology_grounded(result, facts):
 
 def public_financial_terms(title_he, source_title):
     """Keep the measurement or instrument explicit in the public headline."""
-    if contradictory_ppi_label(source_title, title_he):
+    if contradictory_ppi_label(source_title, title_he) or _broken_term_feedback(title_he):
         return False
     if re.search(r'\binflation expectations\b|\bmichigan\b.{0,65}\binflation\b', source_title, re.I):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
@@ -272,6 +324,8 @@ def public_headline_complete(original, translated):
     """Reject incomplete translations before a public notice is sent."""
     source = original or ''
     if isinstance(translated, str):
+        if _broken_term_feedback(translated):
+            return False
         if re.search(r'(?:^|\s)(?:מנכ|סמנכ|אג)["״]?[.!?…]?\s*$', translated):
             return False
         if (re.search(r'\breports?\b', source, re.I)
@@ -286,7 +340,8 @@ def public_headline_complete(original, translated):
 
 
 def _validate_public_headline(facts, draft):
-    if not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he')):
+    if (not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he'))
+            or _broken_term_feedback(draft.get('summary_he')) or _inventory_scale_changed(facts, draft)):
         raise ValueError('news_public_translation_incomplete')
 
 
@@ -299,6 +354,10 @@ def _public_translation_feedback(reason, facts, draft):
                 'If the source does not name the rejecting party use passive voice.')
     if reason == 'news_public_translation_incomplete':
         title = draft.get('title_he') or ''
+        if feedback := _broken_term_feedback(title) or _broken_term_feedback(draft.get('summary_he')):
+            return feedback
+        if _inventory_scale_changed(facts, draft):
+            return _SCALE_FEEDBACK
         if not re.search(r'[\u05d0-\u05ea]', title):
             return 'title_he contains no Hebrew. Translate the full headline into Hebrew.'
         missing = missing_forecast_percent(facts['title'], title)
