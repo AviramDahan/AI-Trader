@@ -138,6 +138,19 @@ _RATE_MOVE = re.compile(
     r'in (?:an? )?(?:surprise|unexpected) move\b|for (?:the )?(?:first|second|third) time\b|'
     r'(?:at|to|by)\s+[+−-]?\d|to\s+(?:defend|support|protect|stabilize)\b))', re.I)
 
+# Narrative Philippine decisions have no ACTUAL tuple or final rate in
+# the title. Keep this out of _COUNTRY and the publication evidence rules:
+# require either explicit interest rates or a named central bank as actor.
+_PH_RATE_ACTION = r'(?:hikes|hiked|raises|raised|cuts?|lowers|lowered)'
+_PH_RATE_MOVE = re.compile(
+    r'^(?:🇵🇭\s*)?(?:the )?(?:'
+    rf'Philippines {_PH_RATE_ACTION} (?:its )?interest rates? '
+    r'(?:even as (?:the )?economy (?:keeps slowing|slows)|despite (?:a |the )?(?:prolonged )?economic slowdown)|'
+    rf'Philippine central bank {_PH_RATE_ACTION} (?:its )?(?:(?:key|benchmark|policy) )?(?:interest )?rates? '
+    r'(?:by [1-9][0-9]{0,2} (?:bps|basis points?)|for (?:a |the )?'
+    r'(?:second|third|fourth|fifth|sixth) (?:straight|consecutive) meeting))'
+    r'\.?' + _RELEASE_SUFFIX, re.I)
+
 
 def missing_forecast_percent(original, translated):
     from decimal import Decimal
@@ -186,7 +199,7 @@ def is_macro_story(row):
                 or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
                 or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])
                 or _MBA_MORTGAGE.fullmatch(wire_title)
-                or _RATE_MOVE.search(title) or reported_rate_decision(title)
+                or _RATE_MOVE.search(title) or _PH_RATE_MOVE.fullmatch(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
 

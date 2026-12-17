@@ -11,6 +11,9 @@ from test_earnings_news_routing import dispatch
 from test_sec_public_editorial import isolated
 
 
+PH_RATE = 'Philippines hikes interest rates even as economy keeps slowing'
+
+
 @pytest.mark.parametrize('title', [
     'Australia Manufacturing Flash PMI 51.1 (prev 50.1)',
     'Judo Bank Australia Services PMI Dec P: 52.0 (prev 51.2)',
@@ -74,6 +77,11 @@ from test_sec_public_editorial import isolated
     '🇺🇸 US: EIA Crude Inventories Actual: −2.074M',
     'U.S. EIA Weekly Distillate Stocks: +0.637 million barrels (est. 1.8M; prev 5.894M)',
     'EIA Cushing Crude Oil Stocks: -0.257M (prior -0.530M)',
+    PH_RATE,
+    '🇵🇭 The Philippines raises interest rates despite a prolonged economic slowdown',
+    'Philippine central bank raises key interest rate by 25 basis points',
+    'Philippine Central Bank Raises Rates for Fifth Straight Meeting',
+    '❗ BREAKING: Philippine central bank cut its benchmark rate by 50 bps',
     'Indonesia hikes rates as rupiah drops',
     'Indonesia hikes rates in a surprise move as rupiah weakens',
     'Bank Indonesia unexpectedly raises its benchmark interest rate by 25 bps',
@@ -165,6 +173,18 @@ def test_calendar_uses_retained_subject_and_preserves_specialized_routes(monkeyp
     'US Gasoline Inventories Actual 3.109M',
     '#OOTT | US Crude Oil Inventories: -2.074M; Distillates: +637K; Cushing: -257K',
     'EIA CRUDE OIL INVENTORIES ACTUAL -2.074M #OOTT',
+    'Philippines may hike interest rates even as economy keeps slowing',
+    'Philippines hikes power rates even as economy keeps slowing',
+    'Philippines hikes rates on imports despite a prolonged economic slowdown',
+    'Philippines raises corporate tax rates by 25 basis points',
+    'Philippine National Bank raises key interest rate by 25 basis points',
+    'Bank of the Philippine Islands raises interest rates even as economy keeps slowing',
+    'Philippine central bank raises interest rates on consumer loans',
+    'Philippine central bank raises key interest rate by 25 basis points next month',
+    'Philippines approves bank merger',
+    'Bank shares gain after ' + PH_RATE,
+    PH_RATE + '?',
+    PH_RATE + ' according to a forecast',
     'Bank of America hikes rates as the dollar strengthens',
     'Indonesia hikes rates on imported cars',
     'Indonesia raises corporate tax rates by 1%',
@@ -175,6 +195,19 @@ def test_issuer_or_translation_only_mention_keeps_general_destination(monkeypatc
     monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
     monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
     assert _route(dict(title=title), 'market_news', 'UK Services CPI YoY 4%') == 'market_news'
+
+
+def test_philippine_rate_routing_does_not_grant_publication_or_use_the_translation(monkeypatch):
+    from news_publication_gate import decide
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    row = dict(provider='telegram_channels', source_kind='telegram_post', scope='market',
+               source_facts_json=json.dumps({'title': PH_RATE, 'source_excerpt': PH_RATE}))
+    assert decide(row, 'market_news').disposition == 'review'
+    assert _route(row, 'market_news', 'עדכון') == 'macro_news'
+    issuer = dict(row, title='Philippine bank shares climb after central bank decision')
+    assert _route(issuer, 'market_news', PH_RATE) == 'market_news'
 
 
 @pytest.mark.parametrize('tail,expected', [
@@ -259,6 +292,9 @@ def test_australian_survey_requires_a_standalone_source(monkeypatch, tail, expec
      'מלאי הנפט בקושינג ירד ב-0.257 מיליון חביות', 212),
     ('#OOTT | US Crude Oil Inventories: -2.074M; Distillates: +637K',
      'סיכום השינויים במלאי הנפט והתזקיקים בארה״ב', 123),
+    (PH_RATE, 'פיליפינים מעלה את שיעורי הריבית למרות האטה מתמשכת בכלכלה', 212),
+    ('Philippine National Bank raises interest rates even as economy keeps slowing',
+     'הבנק המסחרי בפיליפינים העלה את הריבית למרות ההאטה במשק', 123),
     ('Indonesia hikes rates as rupiah drops', 'אינדונזיה העלתה את הריבית עם ירידת הרופיה', 212),
     ('Acme shares jump after UK Services CPI', 'מניית אקמי עלתה לאחר פרסום הנתונים בבריטניה', 123),
 ])
