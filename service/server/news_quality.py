@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from database import get_db_connection
 from news_call_context import call as news_call
+from news_sa_ppi import contradictory_ppi_label, repair_ppi_label
 
 QUALITY_VERSION = 2
 PUBLIC_EDITORIAL_VERSION = 4
@@ -124,6 +125,8 @@ def terminology_grounded(result, facts):
 
 def public_financial_terms(title_he, source_title):
     """Keep the measurement or instrument explicit in the public headline."""
+    if contradictory_ppi_label(source_title, title_he):
+        return False
     if re.search(r'\binflation expectations\b|\bmichigan\b.{0,65}\binflation\b', source_title, re.I):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
     if re.search(r'\bcredit.default swaps?\b|\bCDS\b', source_title, re.I):
@@ -374,6 +377,7 @@ def translate_public_news(row, *, explain=False):
     def validate_translation(result):
         if unvetoed and row.get('provider') == 'telegram_channels' and public_translation_only(row):
             _clarify_mainland(facts, result)
+            repair_ppi_label(facts, result)
         _validate_public_headline(facts, result)
         if not public_financial_terms(result['title_he'], facts['title']):
             raise ValueError('news_public_financial_term_mismatch')
