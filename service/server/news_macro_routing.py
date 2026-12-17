@@ -3,6 +3,7 @@ import re
 
 from news_events.macro_rules import _GDP_JURISDICTION
 from news_quality import source_facts
+from news_events.macro_rules import _MILLION_BARRELS, _RATE_PERCENT, _RELEASE_SUFFIX, reported_rate_decision
 
 
 _COUNTRY = (
@@ -55,10 +56,160 @@ _FORECAST_VALUE = re.compile(
     r'\b(?:sees?|forecasts?|expects?|projects?)\b[^;()]{0,135}?([+-]?\d+(?:\.\d+)?)\s*%', re.I)
 _SHOWN_PERCENT = re.compile(r'(?<![\d.])([+-]?\d+(?:\.\d+)?)\s*%([\-−]?)')
 
+# Wire services vary the order of the survey provider, country and stage.
+# Match a release subject at the start of the original headline, not a keyword
+# in the explanation of a stock move. Require a calendar/value boundary so a
+# company named e.g. "French Manufacturing PMI Corporation" cannot match.
+_FLAG = r'^(?:[\U0001F1E6-\U0001F1FF]{2}\s*)?'
+_AREA = rf"(?:{_COUNTRY}|(?:S\.?\s*|South-)?Korea(?:n)?|Euro-Zone)(?:['’]s)?(?:\s*[:–—-]\s*|\s+)"
+_SURVEY = r'(?:S&P Global|HCOB|Judo Bank|au Jibun Bank|Jibun Bank|Markit)'
+_STAGE = r'(?:flash|prelim(?:inary)?|final)'
+_WIRE_SERIES = re.compile(
+    _FLAG + rf'(?:{_AREA})?(?:{_SURVEY}\s+(?:{_AREA})?)?'
+    rf'(?:{_PERIOD}\.?(?:\s+20\d{{2}})?\s+)?(?:{_STAGE}\s+)?'
+    rf'(?:(?:manufacturing|mfg\.?|services?|composite)\s+(?:{_STAGE}\s+)?PMI|'
+    r'(?:(?:services|core|EU harmoni[sz]ed)\s+)?(?:CPI|HICP)|'
+    r'(?:(?:total|adjusted)\s+)?trade balance|'
+    r'(?:(?:seasonally adjusted|SA|NSA)\s+)?(?:unemployment|jobless) rate)\b'
+    rf'(?=$|[:(]|\s+(?:[:(]|[+−-]?\d|(?:{_PERIOD}|{_STAGE}|actual|SA|NSA|YoY|MoM|Y/Y|M/M|'
+    r'rises?|rose|falls?|fell|drops?|at)\b))', re.I)
+
+# Some US flash wires shorten the provider to S&P or place the country
+# after the series. Do not add bare S&P to the generic survey matcher:
+# these variants need a US subject and a complete, unitless PMI reading.
+_US = r'(?:U\.?S\.?|United States)'
+_SP = r'S&P(?: Global)?'
+_PMI_SECTOR = r'(?:services|manufacturing|composite)'
+_FLASH = r'(?:flash|\(flash\))'
+_FLASH_SERIES = rf'(?:flash {_PMI_SECTOR} PMI|{_PMI_SECTOR} (?:flash PMI|PMI {_FLASH}))'
+_PMI_VALUE = r'(?:[0-9]{1,2}(?:\.[0-9]{1,4})?|100(?:\.0{1,4})?)'
+_US_FLASH_PMI = re.compile(
+    _FLAG + rf'(?:(?:{_US}:? {_SP}|{_SP} {_US}:?) {_FLASH_SERIES}|'
+    rf'{_SP} (?:{_FLASH_SERIES} {_US}|{_PMI_SECTOR} PMI {_US} {_FLASH}))'
+    rf'(?:\s*:\s*|\s+)(?:actual\b\s*:?\s*)?{_PMI_VALUE}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_PMI_VALUE}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_PMI_VALUE}\))?' + _RELEASE_SUFFIX, re.I)
+
+# Require a country and the reported value: a bare "International Trade
+# Balance" or an issuer named for the series is not itself a release.
+_WIRE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
+_INTERNATIONAL_TRADE_BALANCE = re.compile(
+    _FLAG + _AREA + rf'(?:{_WIRE_MONTH}\s+)?international trade balance\b'
+    rf'(?:\s+{_WIRE_MONTH}|\s*\({_WIRE_MONTH}\))?'
+    r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
+
+_REPORTED_PERCENT = (
+    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_RATE_PERCENT}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_RATE_PERCENT}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_RATE_PERCENT}\))?' + _RELEASE_SUFFIX)
+
+# The monthly survey reports expectations, not realized inflation. Do not
+# add the phrase to _INDICATOR, which would also admit previews and opinions.
+_AU_INFLATION_SURVEY = re.compile(
+    r"^(?:🇦🇺\s*)?Australia(?:n|['’]s)?:? "
+    rf'(?:{_WIRE_MONTH} consumer inflation expectations|'
+    rf'consumer inflation expectations (?:{_WIRE_MONTH}|\({_WIRE_MONTH}\)))'
+    + _REPORTED_PERCENT, re.I)
+
+# "Expenditure GDP" puts the measure before the indicator, unlike the
+# ordinary GDP series. Require a New Zealand quarterly print, not a mention.
+_NZ_EXPENDITURE_GDP = re.compile(
+    r'^(?:🇳🇿\s*)?(?:New Zealand|NZ):? (?:expenditure(?:[- ]based)? GDP|GDP expenditure) '
+    r'(?:Q[o/]Q|\(Q[o/]Q\))' + _REPORTED_PERCENT, re.I)
+
+# Match the whole reported EIA print, not oil commentary, private API
+# estimates or multi-series recaps. Routing must not relax the separate
+# publication gate's requirements for weekly comparisons.
+_EIA_INVENTORY = re.compile(
+    rf'^(?:🇺🇸\s*)?(?:{_US}:? )?EIA:? (?:weekly )?'
+    r'(?:gasoline|distillates?|crude(?: oil| cushing)?|cushing crude(?: oil)?) '
+    r'(?:inventories|stocks)(?: change)?'
+    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_MILLION_BARRELS}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_MILLION_BARRELS}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_MILLION_BARRELS}\))?' + _RELEASE_SUFFIX, re.I)
+
+# Match only the MBA survey subjects with a reported percentage, never a lender or preview.
+_MBA_PREVIOUS = rf'(?:prev(?:ious)?\.?|prior)\s*:?\s*{_RATE_PERCENT}'
+_MBA_MORTGAGE = re.compile(
+    _FLAG + r'(?:(?:U\.?S\.?|United States):?\s+)?MBA\s+'
+    r'(?:mortgage applications(?:\s+(?:WoW|\(WoW\)))?|30[- ](?:yr|year) (?:fixed )?mortgage rate)'
+    rf'(?:\s*:\s*|\s+)(?:actual\b\s*:?\s*)?{_RATE_PERCENT}'
+    rf'(?:\s*\((?:forecast\s+(?:{_RATE_PERCENT}|[-–—]),\s+)?{_MBA_PREVIOUS}\)|\s+{_MBA_PREVIOUS})?'
+    + _RELEASE_SUFFIX, re.I)
+
+# Sovereign policy moves can be reported without the words "central bank".
+# A commercial bank, company or tax/tariff rate is not that subject.
+_RATE_MOVE = re.compile(
+    _FLAG + rf'(?:{_COUNTRY}|Bank Indonesia)\s+(?:unexpectedly\s+)?'
+    r'(?:hikes?|hiked|raises?|raised|cuts?|lowers?|lowered|holds?|held|keeps?|kept)\s+'
+    r'(?:(?:its|the)\s+)?(?:(?:key|policy|benchmark)(?:\s+interest)?\s+|interest\s+)?rates?\b'
+    r'(?=$|[,;:]|\s+(?:\d|(?:as|amid|again|unchanged|unexpectedly|after)\b|'
+    r'in (?:an? )?(?:surprise|unexpected) move\b|for (?:the )?(?:first|second|third) time\b|'
+    r'(?:at|to|by)\s+[+−-]?\d|to\s+(?:defend|support|protect|stabilize)\b))', re.I)
+
+# Narrative Philippine decisions have no ACTUAL tuple or final rate in
+# the title. Keep this out of _COUNTRY and the publication evidence rules:
+# require either explicit interest rates or a named central bank as actor.
+_PH_RATE_ACTION = r'(?:hikes|hiked|raises|raised|cuts?|lowers|lowered)'
+_PH_RATE_MOVE = re.compile(
+    r'^(?:🇵🇭\s*)?(?:the )?(?:'
+    rf'Philippines {_PH_RATE_ACTION} (?:its )?interest rates? '
+    r'(?:even as (?:the )?economy (?:keeps slowing|slows)|despite (?:a |the )?(?:prolonged )?economic slowdown)|'
+    rf'Philippine central bank {_PH_RATE_ACTION} (?:its )?(?:(?:key|benchmark|policy) )?(?:interest )?rates? '
+    r'(?:by [1-9][0-9]{0,2} (?:bps|basis points?)|for (?:a |the )?'
+    r'(?:second|third|fourth|fifth|sixth) (?:straight|consecutive) meeting))'
+    r'\.?' + _RELEASE_SUFFIX, re.I)
+
+# Norges Bank Investment Management and issuer stories also begin with
+# "Norges Bank". Require the central bank's own quantified annual forecasts
+# and check any continuation bullets against the *same* metric.
+_NORGES = re.compile(r'^(?:🇳🇴\s*)?Norges Bank:? ', re.I)
+_PROJECTION_YEAR = r'20[0-9]{2}'
+_PROJECTION_MONTH = r'(?:Mar(?:ch)?|Jun(?:e)?|Sep(?:t(?:ember)?)?|Dec(?:ember)?)\.?'
+_NORGES_COMPARISON = (rf'(?:vs\.?|versus) (?:{_RATE_PERCENT} in {_PROJECTION_MONTH}|'
+                      rf'{_PROJECTION_MONTH}:? {_RATE_PERCENT})')
+_NORGES_LINE = re.compile(
+    rf'(?:sees|forecasts|expects|projects) (?:(?P<lead>{_PROJECTION_YEAR}) )?'
+    r'(?P<metric>mainland GDP growth|CPI[-‑]ATE(?: inflation)?)'
+    rf'(?: (?:for|in) (?P<middle>{_PROJECTION_YEAR}))? (?:at |of )?{_RATE_PERCENT}'
+    rf'(?: (?:for|in) (?P<tail>{_PROJECTION_YEAR}))?'
+    rf'(?:,? {_NORGES_COMPARISON}| \((?:{_NORGES_COMPARISON}|{_PROJECTION_MONTH}: {_RATE_PERCENT})\))?\.?', re.I)
+
+
+def norges_projection(title, excerpt):
+    """Identify one annual series, never an actual or a deduplication key."""
+    title = _PREFIX.sub('', ' '.join(title.split())).replace('−', '-')
+    actor = _NORGES.match(title)
+    if not actor or len(excerpt) >= 2000:
+        return None
+    body = _PREFIX.sub('', ' '.join(excerpt.split())).replace('−', '-') if excerpt else title
+    body = re.sub(r' \(@[A-Za-z0-9_]+\)$', '', body)
+    lines = re.split(r' [-•] ', body)
+    if title.casefold() not in (lines[0].casefold(), body.casefold()):
+        return None
+    lines[0] = lines[0][actor.end():]
+    metric = None
+    last_year = None
+    for line in lines:
+        match = _NORGES_LINE.fullmatch(line.removesuffix('|FJ').rstrip())
+        if not match:
+            return None
+        years = [int(match[key]) for key in ('lead', 'middle', 'tail') if match[key]]
+        if len(years) != 1 or (last_year and years[0] != last_year + 1):
+            return None
+        last_year = years[0]
+        current = match['metric'].lower().replace('‑', '-').removesuffix(' inflation')
+        if metric and metric != current:
+            return None
+        metric = current
+    return metric
+
 
 def missing_forecast_percent(original, translated):
     from decimal import Decimal
 
+    if '−' in original and norges_projection(original, ''):
+        original = original.replace('−', '-')
     if (match := _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
         expected = Decimal(match[1])
         shown = _SHOWN_PERCENT.findall(translated.replace('−', '-'))
@@ -72,6 +223,21 @@ def forecast_number_preserved(original, translated):
     return missing_forecast_percent(original, translated) is None
 
 
+def _standalone_release(pattern, title, excerpt):
+    """Telegram retains the first line as the title and the full post as the excerpt."""
+    if not pattern.fullmatch(title):
+        return False
+    body = _PREFIX.sub('', ' '.join(excerpt.split())).replace('−', '-')
+    body = re.sub(r'(?:^|\s)\(@[A-Za-z0-9_]+\)$', '', body)
+    if not body:
+        return True
+    # Permit a repeated headline, comparisons or relay decoration, but not
+    # another series, an estimate or commentary on line 2.
+    if not body.casefold().startswith(title.casefold()):
+        body = title + ' ' + body
+    return bool(pattern.fullmatch(body))
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
@@ -82,7 +248,16 @@ def is_macro_story(row):
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    return bool(parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
+    wire_title = title.replace('−', '-')
+    return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
+                or _INTERNATIONAL_TRADE_BALANCE.search(title)
+                or _standalone_release(_AU_INFLATION_SURVEY, wire_title, facts['source_excerpt'])
+                or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
+                or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])
+                or norges_projection(facts['title'], facts['source_excerpt'])
+                or _MBA_MORTGAGE.fullmatch(wire_title)
+                or _RATE_MOVE.search(title) or _PH_RATE_MOVE.fullmatch(title) or reported_rate_decision(title)
+                or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
 
 def enabled():

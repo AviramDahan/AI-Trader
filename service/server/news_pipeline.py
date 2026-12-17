@@ -186,6 +186,10 @@ def _canonical_url(value: str) -> str:
 
 
 def _normal_title(value: str) -> str:
+    if '%' in value and 'eurozone' in value.lower() and ('-' in value or '−' in value):
+        from news_eurozone_cpi import signed_identity
+
+        value = signed_identity(value)
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
@@ -251,6 +255,15 @@ def _source_key(item: dict[str, Any]) -> str:
     return _sha("|".join((item["provider"], _canonical_url(item["url"]))))
 
 
+def _article_title(value: str) -> str:
+    # Do not add currency tokens to company/ticker matching.
+    if '£' in value or '€' in value:
+        from news_takeover_rejection import currency_identity
+
+        value = currency_identity(value)
+    return _normal_title(value)
+
+
 def _canonical_key(item: dict[str, Any]) -> str:
     explicit_accession = str(item.get("accession_number") or "").strip()
     if re.fullmatch(r"\d{10}-\d{2}-\d{6}", explicit_accession):
@@ -265,15 +278,15 @@ def _canonical_key(item: dict[str, Any]) -> str:
     # merges exact syndication while avoiding similarity-based false joins.
     # Relay suffixes identify a provider, not a new reported fact.
     title = re.sub(r'\s*\|FJ\s*$', '', item['title'], flags=re.I)
-    return "event:" + _sha(f"{_normal_title(title)}|{tickers}|{day}")
+    return "event:" + _sha(f"{_article_title(title)}|{tickers}|{day}")
 
 
 def _event_version(item: dict[str, Any]) -> str:
     # Provider feeds routinely correct publication timestamps without changing
     # the story.  A timestamp-only change must not create another Telegram
     # alert for the same article.
-    return _sha("|".join((_normal_title(item["title"]),
-                          _normal_title(str(item.get("source_excerpt") or "")))))[:20]
+    return _sha("|".join((_article_title(item["title"]),
+                          _article_title(str(item.get("source_excerpt") or "")))))[:20]
 
 
 def _request(url: str, state: dict[str, Any], user_agent: str) -> tuple[bytes | None, dict[str, Any]]:
@@ -1127,20 +1140,20 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             # only when the published facts have actually changed.
             old_facts = _loads(existing["source_facts_json"], {})
             same_published_content = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
-                and _normal_title(str(old_facts.get("source_excerpt") or "")) ==
-                _normal_title(str(item.get("source_excerpt") or ""))
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
+                and _article_title(str(old_facts.get("source_excerpt") or "")) ==
+                _article_title(str(item.get("source_excerpt") or ""))
             )
             # Missing excerpt in a refresh is not a correction of known facts.
             # Changed titles and nonempty corrections still create revisions.
             excerpt_missing_on_refresh = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
                 and bool(str(old_facts.get("source_excerpt") or "").strip())
                 and not str(item.get("source_excerpt") or "").strip()
             )
             wire_missing_on_refresh = (old_facts.get("content_available") == WIRE_RELEASE
                                        and content_available != WIRE_RELEASE
-                                       and _normal_title(existing["title"]) == _normal_title(item["title"]))
+                                       and _article_title(existing["title"]) == _article_title(item["title"]))
             retained_finding_missing_on_refresh = (old_facts.get('excerpt_from_retained_release') is True
                 and item['title'] == existing['title'] and item['published_at'] == existing['published_at']
                 and source_reason({'title': item['title'], 'source_facts_json': _json({
@@ -1149,6 +1162,10 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                     and not excerpt_missing_on_refresh and not wire_missing_on_refresh
                     and not retained_finding_missing_on_refresh
                     and _canonical_url(existing["url"]) == item["url"]):
+                if existing["provider"] == "telegram_channels" and "eurozone" in existing["title"].lower():
+                    from news_eurozone_cpi import split_before_edit
+
+                    split_before_edit(cur, existing)
                 facts = {"title": item["title"], "source_excerpt": item.get("source_excerpt") or "",
                          "publisher": item["publisher"], "published_at": item["published_at"],
                          "ticker_evidence": item.get('ticker_evidence', {}),
@@ -1796,6 +1813,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         if queued:
             cur.execute("UPDATE scanner_telegram_outbox SET next_attempt_at=? WHERE dedupe_key=? AND status='pending'",
                         (_z(current + COLLECT_FOR), key))
+            import news_eurozone_cpi as euro_cpi
+
+            if release.family == euro_cpi.FAMILY:
+                return euro_cpi.coalesce(cur, row, key, current)
         return queued
     if result.get("_official_macro") is True:
         from scanner_engine import enqueue_telegram
@@ -1865,8 +1886,14 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     message = _notice_importance("\n\n".join(parts), row, report=report, analyst=compact_analyst)
     from news_hourly_digest import queue_or_send
 
-    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,
-                         title=title,detail=summary)
+    key = f"market-news:{row['id']}:{version}"
+    queued = queue_or_send(cur, row, key, "market_news", message, current, title=title, detail=summary)
+    if (queued and translation_only and telegram_post and row.get('provider') == 'telegram_channels'
+            and unvetoed_public_flow()):
+        from news_swiss_forecast import coalesce
+
+        return coalesce(cur, row, key, message, current)
+    return queued
 
 
 def _company_for_ticker(cur, ticker: str) -> str:
