@@ -271,6 +271,48 @@ def source_reason(row):
     return None if _existing_report_finding(excerpt) or _qualitative_conclusion(excerpt) else MISSING
 
 
+# Only the complete, standalone Swiss trade tuple has a known layout.
+# A comma is a thousands separator, a dot a decimal, and the scale is
+# local to each field. Never infer a unit or correction from the prior.
+_TRADE_NUMBER = r'[+\-−]?(?:[0-9]{1,6}|[1-9][0-9]{0,2},[0-9]{3})(?:\.[0-9]{1,6})?'
+_TRADE_AMOUNT = _TRADE_NUMBER + r' ?[MB]'
+_SWISS_TRADE = re.compile(
+    r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?(?:🇨🇭\s*)?(?:Swiss|Switzerland) trade balance '
+    rf'actual (?P<actual>{_TRADE_AMOUNT}) \(forecast (?:(?P<forecast>{_TRADE_AMOUNT})|[-–—]), '
+    rf'previous (?P<previous>{_TRADE_AMOUNT})\)(?: \$MACRO)?(?:\s*\|FJ)?\.?', re.I)
+_SHOWN_TRADE = re.compile(
+    rf'(?<![0-9.,+−-])({_TRADE_NUMBER})\s*(מיליון|מיליארד|million|billion|M|B)\b', re.I)
+
+
+def swiss_trade_copy(row):
+    """Render only the values in the retained wire, without rescaling them."""
+    if row.get('provider') != 'telegram_channels' or row.get('scope', 'market') != 'market':
+        return None
+    title = ' '.join(str(row.get('title') or '').split()).replace('\ufe0f', '')
+    match = _SWISS_TRADE.fullmatch(title)
+    if not match:
+        return None
+    from news_copy import has_source_detail
+
+    if has_source_detail(title, _excerpt(row).replace('\ufe0f', '')):
+        return None
+    parts = []
+    for label, amount in zip(('בפועל', 'צפי', 'קודם'), match.groups()):
+        if amount:
+            value = amount[:-1].strip().replace('−', '-')
+            unit = 'מיליון' if amount[-1].upper() == 'M' else 'מיליארד'
+            parts.append(f'{label} {value} {unit}')
+    return 'מאזן הסחר של שווייץ: ' + ' · '.join(parts)
+
+
+def _trade_magnitudes(text):
+    from news_analyst_routing import CONTROLS
+
+    return [Decimal(value.replace(',', '').replace('−', '-')) *
+            (1000 if unit.lower() in ('מיליארד', 'billion', 'b') else 1)
+            for value, unit in _SHOWN_TRADE.findall(CONTROLS.sub('', text))]
+
+
 def message_reason(row, text):
     """Test the content Telegram will show, excluding attribution and AI commentary."""
     title = row.get('title') or ''
@@ -279,6 +321,8 @@ def message_reason(row, text):
 
     from news_macro_release_groups import regional_copy_matches
 
+    if swiss_trade_copy(row) and _trade_magnitudes(title) != _trade_magnitudes(text):
+        return UNGROUNDED
     if not regional_copy_matches(title, text):
         return UNGROUNDED
     if not public_financial_terms(text, title):
