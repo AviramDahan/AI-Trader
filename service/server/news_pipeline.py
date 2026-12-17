@@ -255,6 +255,15 @@ def _source_key(item: dict[str, Any]) -> str:
     return _sha("|".join((item["provider"], _canonical_url(item["url"]))))
 
 
+def _article_title(value: str) -> str:
+    # Do not add currency tokens to company/ticker matching.
+    if '£' in value or '€' in value:
+        from news_takeover_rejection import currency_identity
+
+        value = currency_identity(value)
+    return _normal_title(value)
+
+
 def _canonical_key(item: dict[str, Any]) -> str:
     explicit_accession = str(item.get("accession_number") or "").strip()
     if re.fullmatch(r"\d{10}-\d{2}-\d{6}", explicit_accession):
@@ -269,15 +278,15 @@ def _canonical_key(item: dict[str, Any]) -> str:
     # merges exact syndication while avoiding similarity-based false joins.
     # Relay suffixes identify a provider, not a new reported fact.
     title = re.sub(r'\s*\|FJ\s*$', '', item['title'], flags=re.I)
-    return "event:" + _sha(f"{_normal_title(title)}|{tickers}|{day}")
+    return "event:" + _sha(f"{_article_title(title)}|{tickers}|{day}")
 
 
 def _event_version(item: dict[str, Any]) -> str:
     # Provider feeds routinely correct publication timestamps without changing
     # the story.  A timestamp-only change must not create another Telegram
     # alert for the same article.
-    return _sha("|".join((_normal_title(item["title"]),
-                          _normal_title(str(item.get("source_excerpt") or "")))))[:20]
+    return _sha("|".join((_article_title(item["title"]),
+                          _article_title(str(item.get("source_excerpt") or "")))))[:20]
 
 
 def _request(url: str, state: dict[str, Any], user_agent: str) -> tuple[bytes | None, dict[str, Any]]:
@@ -1131,20 +1140,20 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             # only when the published facts have actually changed.
             old_facts = _loads(existing["source_facts_json"], {})
             same_published_content = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
-                and _normal_title(str(old_facts.get("source_excerpt") or "")) ==
-                _normal_title(str(item.get("source_excerpt") or ""))
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
+                and _article_title(str(old_facts.get("source_excerpt") or "")) ==
+                _article_title(str(item.get("source_excerpt") or ""))
             )
             # Missing excerpt in a refresh is not a correction of known facts.
             # Changed titles and nonempty corrections still create revisions.
             excerpt_missing_on_refresh = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
                 and bool(str(old_facts.get("source_excerpt") or "").strip())
                 and not str(item.get("source_excerpt") or "").strip()
             )
             wire_missing_on_refresh = (old_facts.get("content_available") == WIRE_RELEASE
                                        and content_available != WIRE_RELEASE
-                                       and _normal_title(existing["title"]) == _normal_title(item["title"]))
+                                       and _article_title(existing["title"]) == _article_title(item["title"]))
             retained_finding_missing_on_refresh = (old_facts.get('excerpt_from_retained_release') is True
                 and item['title'] == existing['title'] and item['published_at'] == existing['published_at']
                 and source_reason({'title': item['title'], 'source_facts_json': _json({

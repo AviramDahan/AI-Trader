@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from database import get_db_connection
 from news_call_context import call as news_call
 from news_sa_ppi import contradictory_ppi_label, repair_ppi_label
+from news_takeover_rejection import reversed_roles, standalone_rejection
 
 QUALITY_VERSION = 2
 PUBLIC_EDITORIAL_VERSION = 4
@@ -293,6 +294,9 @@ def _public_translation_feedback(reason, facts, draft):
     from news_macro_routing import missing_forecast_percent
     from news_public_facts import OMITTED, UNGROUNDED
 
+    if reason == 'news_public_takeover_roles_reversed':
+        return ('Restore the bidders and the target from the source. They are not interchangeable. '
+                'If the source does not name the rejecting party use passive voice.')
     if reason == 'news_public_translation_incomplete':
         title = draft.get('title_he') or ''
         if not re.search(r'[\u05d0-\u05ea]', title):
@@ -379,12 +383,13 @@ def translate_public_news(row, *, explain=False):
             _clarify_mainland(facts, result)
             repair_ppi_label(facts, result)
         _validate_public_headline(facts, result)
+        draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
+        if unvetoed and reversed_roles(facts['title'], draft):
+            raise ValueError('news_public_takeover_roles_reversed')
         if not public_financial_terms(result['title_he'], facts['title']):
             raise ValueError('news_public_financial_term_mismatch')
-        if require_facts():
-            draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
-            if reason := message_reason(row, draft):
-                raise ValueError(reason)
+        if require_facts() and (reason := message_reason(row, draft)):
+            raise ValueError(reason)
         return result
 
     def translate_complete_headline(*args, **kwargs):
@@ -414,7 +419,14 @@ def translate_public_news(row, *, explain=False):
            'repetition. Return an empty interpretation_he if there is no additional context. ' if combined else '')
         + 'Return JSON.')
     budget = 1450 if combined else 1000
-    if unvetoed and public_translation_only(row) and (trade_copy := swiss_trade_copy(row)):
+    # Standalone takeovers supply no additional fact or interpretation. Keep
+    # ordinary validation, duplicate checks and all publication decisions.
+    rejection = standalone_rejection(facts) if unvetoed else None
+    if rejection:
+        draft = {'title_he': rejection.hebrew(), 'summary_he': ''}
+        if combined:
+            draft['interpretation_he'] = ''
+    elif unvetoed and public_translation_only(row) and (trade_copy := swiss_trade_copy(row)):
         # Keep the normal validation, duplicate, publication and routing checks.
         draft = {'title_he': trade_copy, 'summary_he': ''}
     elif unvetoed and gate_enabled():
@@ -458,7 +470,7 @@ def translate_public_news(row, *, explain=False):
             if (0 < len(note) <= 220 and re.search(r'[א-ת]', note) and numbers_grounded(check, facts)
                     and terminology_grounded(check, facts)):
                 interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
-        elif not is_macro_story(row):
+        elif not rejection and not is_macro_story(row):
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
                 'public_explanation', _optional_public_explanation,
@@ -555,6 +567,12 @@ def _public_duplicate(row, facts):
         jsonschema.validate(verdict,dedup_schema)
         validate_object(verdict,dedup_schema)
         duplicate=checked_duplicate(0 if verdict['material_new_fact'] else verdict['duplicate_of'],facts,peers)
+        if duplicate and unvetoed_public_flow():
+            # Matching figures alone do not establish that currency, round,
+            # decision, attribution and rejecting party are unchanged.
+            previous = next(p for p in peers if p['id'] == duplicate)
+            if standalone_rejection(facts) != standalone_rejection(source_facts(previous)):
+                return 0
     return duplicate
 
 

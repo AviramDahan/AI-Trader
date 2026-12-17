@@ -318,6 +318,7 @@ def message_reason(row, text):
     title = row.get('title') or ''
     from news_event_evidence import quantified_issuer_forecast
     from news_quality import public_financial_terms
+    from news_takeover_rejection import reversed_roles
 
     from news_macro_release_groups import regional_copy_matches
 
@@ -325,7 +326,7 @@ def message_reason(row, text):
         return UNGROUNDED
     if not regional_copy_matches(title, text):
         return UNGROUNDED
-    if not public_financial_terms(text, title):
+    if reversed_roles(title, text) or not public_financial_terms(text, title):
         return UNGROUNDED
     from news_confirmed_market_event import confirmed_market_event
 
