@@ -28,6 +28,7 @@ LABELS = {
     'conditions': 'מדד התנאים הכלכליים הנוכחיים', 'expectations': 'מדד ציפיות הצרכנים',
     'inflation_1y': 'ציפיות אינפלציה לשנה', 'inflation_long': 'ציפיות אינפלציה ל־5–10 שנים',
     'australia_unemployment': 'שוק העבודה באוסטרליה', 'au_rate': 'שיעור האבטלה',
+    'dutch_unemployment': 'שוק העבודה בהולנד', 'nl_rate': 'אבטלה',
     'swiss_unemployment': 'אבטלה בשווייץ',
     'swiss_sa': 'מתואם עונתית',
     'swiss_nsa': 'ללא תיאום עונתי',
@@ -152,17 +153,17 @@ def _observation(title, excerpt):
 # A relay can publish both a dated, seasonally adjusted poll comparison
 # and an undated ACTUAL tuple. Its direction verb can contradict the numbers;
 # display the measurements, never infer direction from the poll or the verb.
-_AU_RATE = r'(?:[0-9]{1,2}(?:\.[0-9]{1,4})?|100(?:\.0{1,4})?)%'
+_JOBLESS_RATE = r'(?:[0-9]{1,2}(?:\.[0-9]{1,4})?|100(?:\.0{1,4})?)%'
 _AU_PREFIX = r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?Australia(?:n)? '
 _AU_POLL = re.compile(
     _AU_PREFIX + rf'(?P<month>{_MONTH}|Sept)\.?(?: (?P<year>20\d{{2}}))? unemployment rate '
-    rf'(?:(?:rises?|falls?|rose|fell|drops?)(?: to)? |at )?(?P<actual>{_AU_RATE}),? '
-    rf'(?:seasonally adjusted|s/adj) \(poll(?: forecast)?:? (?P<forecast>{_AU_RATE})\)' + _TAIL, re.I)
+    rf'(?:(?:rises?|falls?|rose|fell|drops?)(?: to)? |at )?(?P<actual>{_JOBLESS_RATE}),? '
+    rf'(?:seasonally adjusted|s/adj) \(poll(?: forecast)?:? (?P<forecast>{_JOBLESS_RATE})\)' + _TAIL, re.I)
 _AU_ACTUAL = re.compile(
-    _AU_PREFIX + rf'unemployment rate actual (?P<actual>{_AU_RATE}) '
-    rf'\(forecast (?P<forecast>{_AU_RATE}), previous (?P<previous>{_AU_RATE})\)' + _TAIL, re.I)
+    _AU_PREFIX + rf'unemployment rate actual (?P<actual>{_JOBLESS_RATE}) '
+    rf'\(forecast (?P<forecast>{_JOBLESS_RATE}), previous (?P<previous>{_JOBLESS_RATE})\)' + _TAIL, re.I)
 _AU_FAMILY = 'australia_unemployment'
-_AU_ADJUSTED = 'בניכוי עונתיות'
+_ADJUSTED = 'בניכוי עונתיות'
 
 
 def _australia_unemployment(title, excerpt):
@@ -177,7 +178,36 @@ def _australia_unemployment(title, excerpt):
     month = fields.get('month', '')[:3].lower()
     values = (fields['actual'], fields['forecast'], fields.get('previous', ''), '')
     return Bulletin(_AU_FAMILY, month, {'au_rate': values},
-                    edition=_AU_ADJUSTED if month else '', year=fields.get('year') or '')
+                    edition=_ADJUSTED if month else '', year=fields.get('year') or '')
+
+
+# The Dutch ACTUAL wire has no month or consensus; the short CBS relay
+# provides a month, not a second observation. Never treat a dash as zero.
+_NL_FAMILY = 'dutch_unemployment'
+_JOBLESS_FAMILIES = frozenset({_AU_FAMILY, _NL_FAMILY})
+_NL_PREFIX = re.compile(r'^(?:[❗‼*]\s*)?(?:BREAKING:\s*)?(?:🇳🇱\s*)?', re.I)
+_NL_ACTUAL = re.compile(
+    rf'Dutch unemployment rate (?:SA|\(SA\)) actual (?P<actual>{_JOBLESS_RATE}) '
+    rf'\(forecast (?:(?P<forecast>{_JOBLESS_RATE})|[-–—]), previous (?P<previous>{_JOBLESS_RATE})\)'
+    + _TAIL, re.I)
+_NL_CBS = re.compile(
+    rf'Dutch (?P<month>{_MONTH}|Sept)\.? unemployment rate at (?P<actual>{_JOBLESS_RATE}): CBS'
+    + _TAIL, re.I)
+
+
+def _dutch_unemployment(title, excerpt):
+    title = _NL_PREFIX.sub('', title)
+    match = _NL_ACTUAL.fullmatch(title) or _NL_CBS.fullmatch(title)
+    if not match:
+        return None
+    from news_copy import has_source_detail
+
+    if has_source_detail(title, _NL_PREFIX.sub('', excerpt.strip().replace('\ufe0f', ''))):
+        return None
+    fields = match.groupdict()
+    month = fields.get('month', '')[:3].lower()
+    values = (fields['actual'], fields.get('forecast') or '', fields.get('previous', ''), '')
+    return Bulletin(_NL_FAMILY, month, {'nl_rate': values}, edition='' if month else _ADJUSTED)
 
 
 _REGIONAL_SERIES = (
@@ -236,8 +266,8 @@ def _norway_cpi(title, excerpt):
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
-    if bulletin := (_australia_unemployment(title, excerpt) or _regional_release(title)
-                    or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
+    if bulletin := (_australia_unemployment(title, excerpt) or _dutch_unemployment(title, excerpt)
+                    or _regional_release(title) or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
         return bulletin
     for metric, name in _NAMES:
         match = re.fullmatch(
@@ -293,7 +323,7 @@ def public_release(row, facts):
     if not provider or provider in YAHOO_PROVIDERS | {'global_voices'} or row.get('scope') != 'market':
         return None
     release = parse(facts['title'], facts['source_excerpt'])
-    if release and release.family == _AU_FAMILY:
+    if release and release.family in _JOBLESS_FAMILIES:
         # Structured bulletins enqueue directly; don't promote a held/digest item.
         from news_publication_gate import decide
 
@@ -326,7 +356,7 @@ def combine(old, new, *, variable_expectations=False):
         previous = old.get(key, ('', '', '', ''))
         conflicts = {index for index, (v, w) in enumerate(zip(previous, facts))
                      if v and w and v != w and
-                     (v == '?' or w == '?' or not _equivalent(v, w, exact=key == 'au_rate'))}
+                     (v == '?' or w == '?' or not _equivalent(v, w, exact=key in {'au_rate', 'nl_rate'}))}
         if conflicts - ({1} if variable_expectations else set()):
             return None
         combined = tuple(max((before, after), key=len) for before, after in zip(previous, facts))
@@ -344,6 +374,8 @@ def _same_period(a, b):
 
 def render(family, period, figures, *, addition=False, edition='', year=''):
     title = '📰 ' + LABELS[family] + (' · ' + MONTHS[period] + (f' {year}' if year else '') if period else '')
+    if family == _NL_FAMILY and period:
+        title += ' · לפי CBS'
     if edition:
         title += ' · ' + edition
     if addition:
@@ -457,7 +489,7 @@ def prepare(cur, row, bulletin, now):
     for entry in prior:
         if not entry['message'].startswith(label):
             continue
-        if bulletin.family == _AU_FAMILY and entry['content_hash'] != entry['event_version']:
+        if bulletin.family in _JOBLESS_FAMILIES and entry['content_hash'] != entry['event_version']:
             continue
         body_title=entry['message'].split('\n',1)[0]
         recorded_period=next((month for month,he in MONTHS.items() if f' · {he}' in body_title),'')
@@ -466,7 +498,7 @@ def prepare(cur, row, bulletin, now):
         if not original or original.family != bulletin.family:
             continue
         recorded_period=recorded_period or original.period
-        recorded_edition = next((value for value in set(_EDITION.values()) | {_AU_ADJUSTED}
+        recorded_edition = next((value for value in set(_EDITION.values()) | {_ADJUSTED}
                                  if ' · ' + value in body_title), original.edition)
         matched_year = re.search(r'\b20\d{2}\b', body_title)
         recorded_year = matched_year[0] if matched_year else original.year
@@ -475,7 +507,7 @@ def prepare(cur, row, bulletin, now):
             continue
         recorded = _rendered_facts(entry['message'])
         fits = combine(recorded, bulletin.figures, variable_expectations=variable_expectations)
-        if bulletin.family == _AU_FAMILY and not fits:
+        if bulletin.family in _JOBLESS_FAMILIES and not fits:
             break  # A changed figure (even a return to an older value) is a new print.
         if not fits and variable_expectations:
             # Conflicting actuals in copies of the same release are unresolved.
