@@ -43,6 +43,11 @@ from test_sec_public_editorial import isolated
     'ITALIAN INTERNATIONAL TRADE BALANCE ACTUAL 0.913B (PREVIOUS 2.083B)',
     '🇮🇹 Italy: International Trade Balance (Oct): €0.913B (prev 2.083B)',
     "Italy's Oct. International Trade Balance: 0.913B",
+    # Reconstructed monthly survey wires, not captured Telegram payloads.
+    'Australia Consumer Inflation Expectations Dec: 4.8% (prev 5.3%)',
+    "Australia's Dec. Consumer Inflation Expectations: 4.8% (prior 5.3%)",
+    '🇦🇺 Australia: Consumer Inflation Expectations (December 2026): 4.8% (est 5.2%; prev 5.3%)',
+    '❗ AUSTRALIAN CONSUMER INFLATION EXPECTATIONS (JAN) ACTUAL 5.1% (FORECAST -, PREVIOUS 4.8%) $MACRO|FJ',
     # Synthetic releases. The plain GDP series already matched before this change.
     'New Zealand GDP QoQ Actual 0.4% (Forecast 0.3%, Previous 0.2%)',
     'New Zealand GDP Expenditure QoQ Actual 0.6% (Forecast -, Previous 0.4%)',
@@ -113,6 +118,20 @@ def test_calendar_uses_retained_subject_and_preserves_specialized_routes(monkeyp
     'Italy International Trade Balance Holdings reports results',
     'Italy International Trade Balance (ITB) shares gain 5%',
     'Italian shares rise after Italy International Trade Balance Actual 0.913B',
+    'Australia consumer inflation expectations ease in December',
+    'A poll puts Australia Consumer Inflation Expectations Dec: 4.8% (prev 5.3%)',
+    'Australia Consumer Inflation Expectations Holdings gains 4.8%',
+    'Australia Consumer Inflation Expectations Dec Forecast 4.8% (prev 5.3%)',
+    'Australia Consumer Inflation Expectations Dec: 4.8% expected',
+    'Australia Consumer Inflation Expectations Dec: 4.8% (prev 5.3%) could lift AUD',
+    'Australia Consumer Inflation Expectations Dec: 4.8 (prev 5.3%)',
+    'Australia Consumer Inflation Expectations Dec: 4.8% (prev 5.3M)',
+    'Australia Consumer Inflation Expectations Dec: 4.8% (est 5.2; prev 5.3%)',
+    'Australia Consumer Inflation Expectations Dec: (prev 5.3%)',
+    'Australia Consumer Inflation Expectations: 4.8%',
+    'Australia Consumer Inflation Expectations Q4: 4.8% (prev 5.3%)',
+    'Canada Consumer Inflation Expectations Dec: 4.8% (prev 5.3%)',
+    'Consumer Inflation Expectations Dec: 4.8% (prev 5.3%)',
     'Acme shares jump after New Zealand Expenditure GDP QoQ Actual 0.6%',
     'New Zealand Expenditure GDP Holdings reports 0.6% growth',
     'New Zealand Expenditure GDP QoQ Forecast 0.6% (Previous 0.4%)',
@@ -194,12 +213,31 @@ def test_nz_gdp_uses_the_retained_release_not_the_translation(monkeypatch, tail,
     assert _route(dict(title='Acme shares gained 0.6%'), 'market_news', shown) == 'market_news'
 
 
+@pytest.mark.parametrize('tail,expected', [
+    ('\n(prev 5.3%)\n(@synthetic_wire)', 'macro_news'),
+    ('\nA weaker reading could lift Australian shares', 'market_news'),
+    ('\nAustralia Unemployment Rate Nov: 4.9%', 'market_news'),
+])
+def test_australian_survey_requires_a_standalone_source(monkeypatch, tail, expected):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    title = 'Australia Consumer Inflation Expectations Dec: 4.8%'
+    shown = 'ציפיות האינפלציה של הצרכנים באוסטרליה בדצמבר: 4.8% (בעבר 5.3%)'
+    facts = json.dumps({'title': title, 'source_excerpt': title + tail})
+    assert _route(dict(source_facts_json=facts), 'market_news', shown) == expected
+    assert _route(dict(title='Acme shares rose 4.8%'), 'market_news', shown) == 'market_news'
+
+
 @pytest.mark.parametrize('digest', [False, True], ids=['direct', 'single-post-digest'])
 @pytest.mark.parametrize('original,shown,thread', [
     ('Japan Composite Flash PMI: 51.3', 'מדד מנהלי הרכש המשולב ביפן עמד על 51.3', 212),
     ('US S&P Services PMI Flash Actual 51.1', 'מדד מנהלי הרכש הראשוני בשירותים בארה״ב עמד על 51.1', 212),
     ('S&P Global Composite PMI US (Flash): 50.3', 'מדד מנהלי הרכש המשולב הראשוני בארה״ב עמד על 50.3', 212),
     ('S&P US Manufacturing PMI (Flash) 49.8', 'מדד מנהלי הרכש הראשוני בתעשייה בארה״ב עמד על 49.8', 212),
+    ('Australia Consumer Inflation Expectations Dec: 4.8% (prev 5.3%)',
+     'ציפיות האינפלציה של הצרכנים באוסטרליה בדצמבר: 4.8% (בעבר 5.3%)', 212),
+    ('Acme shares rise after Australia Consumer Inflation Expectations Dec: 4.8%',
+     'מניית אקמי עלתה לאחר פרסום ציפיות האינפלציה באוסטרליה', 123),
     ('NEW ZEALAND EXPENDITURE GDP QOQ ACTUAL 0.6% (FORECAST -, PREVIOUS 0.4%) $MACRO|FJ',
      'התמ״ג של ניו זילנד לפי הוצאות עלה ב-0.6% לעומת עלייה של 0.4% ברבעון הקודם', 212),
     ('Italy International Trade Balance Actual 0.913B (previous 2.083B)',
@@ -255,5 +293,7 @@ def test_dispatch_posts_once_to_the_intended_topic(isolated, dispatch, monkeypat
     assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == thread
     with isolated() as conn:
         source = conn.execute('SELECT event_type,status FROM scanner_telegram_outbox WHERE dedupe_key=?', (key,)).fetchone()
+        for table in ('scanner_signals', 'scanner_orders', 'scanner_trades'):
+            assert conn.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] == 0
     assert source['event_type'] == 'market_news'
     assert source['status'] == ('news_digest_member' if digest else 'sent')

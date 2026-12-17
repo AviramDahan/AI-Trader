@@ -83,20 +83,30 @@ _US_FLASH_PMI = re.compile(
 
 # Require a country and the reported value: a bare "International Trade
 # Balance" or an issuer named for the series is not itself a release.
-_TRADE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
+_WIRE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
 _INTERNATIONAL_TRADE_BALANCE = re.compile(
-    _FLAG + _AREA + rf'(?:{_TRADE_MONTH}\s+)?international trade balance\b'
-    rf'(?:\s+{_TRADE_MONTH}|\s*\({_TRADE_MONTH}\))?'
+    _FLAG + _AREA + rf'(?:{_WIRE_MONTH}\s+)?international trade balance\b'
+    rf'(?:\s+{_WIRE_MONTH}|\s*\({_WIRE_MONTH}\))?'
     r'\s*:?\s*(?:actual\b\s*:?\s*)?(?:EUR\b\s*|€\s*)?[+−-]?\d', re.I)
+
+_REPORTED_PERCENT = (
+    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_RATE_PERCENT}'
+    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_RATE_PERCENT}|[-–—])[,;]\s+)?'
+    rf'(?:prev(?:ious)?\.?|prior)\s+{_RATE_PERCENT}\))?' + _RELEASE_SUFFIX)
+
+# The monthly survey reports expectations, not realized inflation. Do not
+# add the phrase to _INDICATOR, which would also admit previews and opinions.
+_AU_INFLATION_SURVEY = re.compile(
+    r"^(?:🇦🇺\s*)?Australia(?:n|['’]s)?:? "
+    rf'(?:{_WIRE_MONTH} consumer inflation expectations|'
+    rf'consumer inflation expectations (?:{_WIRE_MONTH}|\({_WIRE_MONTH}\)))'
+    + _REPORTED_PERCENT, re.I)
 
 # "Expenditure GDP" puts the measure before the indicator, unlike the
 # ordinary GDP series. Require a New Zealand quarterly print, not a mention.
 _NZ_EXPENDITURE_GDP = re.compile(
     r'^(?:🇳🇿\s*)?(?:New Zealand|NZ):? (?:expenditure(?:[- ]based)? GDP|GDP expenditure) '
-    r'(?:Q[o/]Q|\(Q[o/]Q\))'
-    rf'(?:\s*:\s*(?:actual\b\s*:?\s*)?|\s+actual\b\s*:?\s*){_RATE_PERCENT}'
-    rf'(?:\s*\((?:(?:forecast|est\.?)\s+(?:{_RATE_PERCENT}|[-–—])[,;]\s+)?'
-    rf'(?:prev(?:ious)?\.?|prior)\s+{_RATE_PERCENT}\))?' + _RELEASE_SUFFIX, re.I)
+    r'(?:Q[o/]Q|\(Q[o/]Q\))' + _REPORTED_PERCENT, re.I)
 
 # Match the whole reported EIA print, not oil commentary, private API
 # estimates or multi-series recaps. Routing must not relax the separate
@@ -172,6 +182,7 @@ def is_macro_story(row):
     wire_title = title.replace('−', '-')
     return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
                 or _INTERNATIONAL_TRADE_BALANCE.search(title)
+                or _standalone_release(_AU_INFLATION_SURVEY, wire_title, facts['source_excerpt'])
                 or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
                 or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])
                 or _MBA_MORTGAGE.fullmatch(wire_title)
