@@ -857,6 +857,52 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertTrue(send.call_args.kwargs['require_receipt'])
             self.assertEqual(self.rows("SELECT status FROM scanner_telegram_outbox WHERE event_type='news_digest'")[0]['status'],'sent')
 
+    def test_watchlist_settlement_wire_repeat_only_after_confirmed_delivery(self):
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE':'news_only', 'NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED':'true',
+               'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED':'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123', 'TELEGRAM_PERSONAL_NEWS_THREAD_ID':'41'}
+        original = 'Acme Cloud to pay $1 billion and let customers opt out of its service in FTC settlement'
+        shown = 'אקמי תשלם מיליארד דולר ותאפשר ללקוחות לבטל את השירות במסגרת הסדר עם ה-FTC'
+        repeat = 'במיוחד - ' + shown.replace('לבטל את', 'לוותר על')
+
+        def publish(i, at, title, translated, provider='yahoo_priority'):
+            item = dict(self.item(provider, f'https://example.test/payment/{i}', 'ACME'),
+                        title=title, source_excerpt=title if provider == 'telegram_channels' else '',
+                        published_at=at.isoformat())
+            with (patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(at)),
+                  patch.object(scanner_engine, 'datetime', wraps=datetime) as clock):
+                clock.now.return_value = at
+                news_pipeline.ingest_items([item], at)
+                result = news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                    dict(id=r['id'], related=True, title_he=translated, summary_he='', interpretation_he='',
+                         quality_version=PUBLIC_EDITORIAL_VERSION, duplicate_of=0) for r in rows], at=at)
+                self.assertEqual(result['alerts'], 1)
+                return scanner_engine.process_telegram_outbox()
+
+        with (patch.dict(os.environ, env), patch('stock_scanner.settings', return_value={'telegram_enabled':True}),
+              patch('stock_scanner.send_telegram', return_value='sent') as send):
+            with patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)):
+                scanner_engine.set_news_watchlist('ACME', 'Acme Cloud')
+            self.assertEqual(publish(1, self.clock, original + ' $ACME|FJ', shown, 'telegram_channels'),
+                             {'sent':1, 'failed':0})
+            later = self.clock + timedelta(minutes=47)
+            self.assertEqual(publish(2, later, 'EXCLUSIVE-' + original, repeat), {'sent':0, 'failed':0})
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[2], 'watchlist_news')
+            changed, copy = original.replace('$1', '$2'), shown.replace('מיליארד', '2 מיליארד')
+            send.return_value = 'failed'
+            self.assertEqual(publish(3, later + timedelta(minutes=1), changed, copy), {'sent':0, 'failed':1})
+            send.return_value = 'sent'
+            self.assertEqual(publish(4, later + timedelta(minutes=2), 'EXCLUSIVE-' + changed, copy),
+                             {'sent':1, 'failed':0})
+            self.assertIn('2 מיליארד', send.call_args.args[0])
+            self.assertEqual(len(self.rows('SELECT id FROM scanner_news')), 4)
+
     def test_watchlist_digest_revalidates_destination_and_subscription(self):
         from news_hourly_digest import closed_hour, delivery_message
         from news_quality import PUBLIC_EDITORIAL_VERSION
