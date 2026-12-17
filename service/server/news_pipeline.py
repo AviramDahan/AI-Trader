@@ -1865,8 +1865,14 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     message = _notice_importance("\n\n".join(parts), row, report=report, analyst=compact_analyst)
     from news_hourly_digest import queue_or_send
 
-    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,
-                         title=title,detail=summary)
+    key = f"market-news:{row['id']}:{version}"
+    queued = queue_or_send(cur, row, key, "market_news", message, current, title=title, detail=summary)
+    if (queued and translation_only and telegram_post and row.get('provider') == 'telegram_channels'
+            and unvetoed_public_flow()):
+        from news_swiss_forecast import coalesce
+
+        return coalesce(cur, row, key, message, current)
+    return queued
 
 
 def _company_for_ticker(cur, ticker: str) -> str:
