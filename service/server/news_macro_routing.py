@@ -151,10 +151,56 @@ _PH_RATE_MOVE = re.compile(
     r'(?:second|third|fourth|fifth|sixth) (?:straight|consecutive) meeting))'
     r'\.?' + _RELEASE_SUFFIX, re.I)
 
+# Norges Bank Investment Management and issuer stories also begin with
+# "Norges Bank". Require the central bank's own quantified annual forecasts
+# and check any continuation bullets against the *same* metric.
+_NORGES = re.compile(r'^(?:🇳🇴\s*)?Norges Bank:? ', re.I)
+_PROJECTION_YEAR = r'20[0-9]{2}'
+_PROJECTION_MONTH = r'(?:Mar(?:ch)?|Jun(?:e)?|Sep(?:t(?:ember)?)?|Dec(?:ember)?)\.?'
+_NORGES_COMPARISON = (rf'(?:vs\.?|versus) (?:{_RATE_PERCENT} in {_PROJECTION_MONTH}|'
+                      rf'{_PROJECTION_MONTH}:? {_RATE_PERCENT})')
+_NORGES_LINE = re.compile(
+    rf'(?:sees|forecasts|expects|projects) (?:(?P<lead>{_PROJECTION_YEAR}) )?'
+    r'(?P<metric>mainland GDP growth|CPI[-‑]ATE(?: inflation)?)'
+    rf'(?: (?:for|in) (?P<middle>{_PROJECTION_YEAR}))? (?:at |of )?{_RATE_PERCENT}'
+    rf'(?: (?:for|in) (?P<tail>{_PROJECTION_YEAR}))?'
+    rf'(?:,? {_NORGES_COMPARISON}| \((?:{_NORGES_COMPARISON}|{_PROJECTION_MONTH}: {_RATE_PERCENT})\))?\.?', re.I)
+
+
+def norges_projection(title, excerpt):
+    """Identify one annual series, never an actual or a deduplication key."""
+    title = _PREFIX.sub('', ' '.join(title.split())).replace('−', '-')
+    actor = _NORGES.match(title)
+    if not actor or len(excerpt) >= 2000:
+        return None
+    body = _PREFIX.sub('', ' '.join(excerpt.split())).replace('−', '-') if excerpt else title
+    body = re.sub(r' \(@[A-Za-z0-9_]+\)$', '', body)
+    lines = re.split(r' [-•] ', body)
+    if title.casefold() not in (lines[0].casefold(), body.casefold()):
+        return None
+    lines[0] = lines[0][actor.end():]
+    metric = None
+    last_year = None
+    for line in lines:
+        match = _NORGES_LINE.fullmatch(line.removesuffix('|FJ').rstrip())
+        if not match:
+            return None
+        years = [int(match[key]) for key in ('lead', 'middle', 'tail') if match[key]]
+        if len(years) != 1 or (last_year and years[0] != last_year + 1):
+            return None
+        last_year = years[0]
+        current = match['metric'].lower().replace('‑', '-').removesuffix(' inflation')
+        if metric and metric != current:
+            return None
+        metric = current
+    return metric
+
 
 def missing_forecast_percent(original, translated):
     from decimal import Decimal
 
+    if '−' in original and norges_projection(original, ''):
+        original = original.replace('−', '-')
     if (match := _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
         expected = Decimal(match[1])
         shown = _SHOWN_PERCENT.findall(translated.replace('−', '-'))
@@ -198,6 +244,7 @@ def is_macro_story(row):
                 or _standalone_release(_AU_INFLATION_SURVEY, wire_title, facts['source_excerpt'])
                 or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
                 or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])
+                or norges_projection(facts['title'], facts['source_excerpt'])
                 or _MBA_MORTGAGE.fullmatch(wire_title)
                 or _RATE_MOVE.search(title) or _PH_RATE_MOVE.fullmatch(title) or reported_rate_decision(title)
                 or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))

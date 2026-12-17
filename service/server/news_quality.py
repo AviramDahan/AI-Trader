@@ -322,6 +322,26 @@ def _optional_public_explanation(*args, **kwargs):
         return {'interpretation_he': ''}
 
 
+# Correct only this literal mistranslation of mainland Norway, not other
+# countries' mainland references. Leave every number, sign and date intact.
+_AMBIGUOUS_GDP = re.compile(
+    r'^(נורגס בנק |[-•] )צופה צמיחתה של התוצר המקומי הגולמי( \(GDP\))? של היבשת ב-'
+    r'(?=[0-9]+(?:\.[0-9]+)?% בשנת 20[0-9]{2}\b)', re.M)
+
+
+def _clarify_mainland(facts, draft):
+    from news_macro_routing import norges_projection
+
+    if (not isinstance(draft, dict) or not all(isinstance(draft.get(k), str) for k in ('title_he', 'summary_he'))
+            or not _AMBIGUOUS_GDP.match(draft['title_he'])
+            or re.search(r'[-−][0-9]', facts['title'] + ' ' + facts['source_excerpt'])
+            or norges_projection(facts['title'], facts['source_excerpt']) != 'mainland gdp growth'):
+        return
+    for key in ('title_he', 'summary_he'):
+        # In ב-1.1% the hyphen joins the preposition, not a minus sign.
+        draft[key] = _AMBIGUOUS_GDP.sub(r'\1צופה צמיחה בתוצר של נורווגיה היבשתית\2 בשיעור של ', draft[key])
+
+
 def translate_public_news(row, *, explain=False):
     """Translate and verify public source facts; do not assess trading impact."""
     from scanner_engine import _ollama_json
@@ -352,6 +372,8 @@ def translate_public_news(row, *, explain=False):
         translation_input['report_findings'] = findings
 
     def validate_translation(result):
+        if unvetoed and row.get('provider') == 'telegram_channels' and public_translation_only(row):
+            _clarify_mainland(facts, result)
         _validate_public_headline(facts, result)
         if not public_financial_terms(result['title_he'], facts['title']):
             raise ValueError('news_public_financial_term_mismatch')
