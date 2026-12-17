@@ -257,3 +257,37 @@ def test_adjacent_days_are_different_releases(isolated, dispatch, monkeypatch):
     assert ingest(MONTH, 707, at - timedelta(seconds=1)) == 1
     assert ingest(YEAR, 708, at) == 1
     assert [r['message'] for r in _outbox(isolated)] == [HEADING + MONTHLY, HEADING + ANNUAL]
+
+
+@pytest.mark.parametrize('gate', [True, False])
+@pytest.mark.parametrize('index', [0, 1, 2])
+def test_edit_of_any_pending_member_keeps_other_measures_once(isolated, dispatch, monkeypatch, gate, index):
+    import news_pipeline
+    import scanner_engine
+    from telegram_news_reader import message_item
+
+    setup_news(monkeypatch, dispatch)
+    monkeypatch.setenv('TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED', str(gate).lower())
+    at = _start()
+    originals = [CORE, YEAR, MONTH]
+    for i, wire in enumerate(originals):
+        assert ingest(wire, 720 + i, at + timedelta(seconds=i)) == int(i == 0)
+    before = _outbox(isolated)
+    assert before[0]['message'] == BULLETIN
+    old, new = [('2.4%', '2.45%'), ('3.7%', '3.75%'), ('-0.6%', '+0.6%')][index]
+    msg = SimpleNamespace(id=720 + index, date=at + timedelta(seconds=index),
+                          message=originals[index].replace('ACTUAL ' + old, 'ACTUAL ' + new))
+    now = at + timedelta(seconds=10)
+    assert news_pipeline.ingest_items([message_item(msg, 'synthetic_wire', now)], now)['inserted'] == 0
+    for i, pending in enumerate(_outbox(isolated)):
+        assert pending['status'] == ('cancelled' if i == index else 'pending')
+        assert pending['next_attempt_at'] == before[i]['next_attempt_at']
+    assert news_pipeline.analyze_news_jobs(at=now)['alerts'] == 1
+    due(isolated, 'pending')
+    assert scanner_engine.process_telegram_outbox()['sent'] == 3
+    assert scanner_engine.process_telegram_outbox()['sent'] == 0
+    expected = [UNDERLYING, ANNUAL, MONTHLY]
+    expected[index] = expected[index].replace('בפועל ' + old, 'בפועל ' + new)
+    posts = [c.kwargs['data'] for c in dispatch.post.call_args_list]
+    assert all(p['message_thread_id'] == 212 for p in posts)
+    assert sorted(p['text'] for p in posts) == sorted(telegram_text(HEADING + line) for line in expected)

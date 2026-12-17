@@ -1153,6 +1153,10 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                     and not excerpt_missing_on_refresh and not wire_missing_on_refresh
                     and not retained_finding_missing_on_refresh
                     and _canonical_url(existing["url"]) == item["url"]):
+                if existing["provider"] == "telegram_channels" and "eurozone" in existing["title"].lower():
+                    from news_eurozone_cpi import split_before_edit
+
+                    split_before_edit(cur, existing)
                 facts = {"title": item["title"], "source_excerpt": item.get("source_excerpt") or "",
                          "publisher": item["publisher"], "published_at": item["published_at"],
                          "ticker_evidence": item.get('ticker_evidence', {}),

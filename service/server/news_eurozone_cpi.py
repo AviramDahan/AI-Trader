@@ -30,17 +30,13 @@ def parse(title, excerpt):
     return Bulletin(FAMILY, '', {_METRICS[match[1].upper()]: fields}, edition='סופי')
 
 
-def coalesce(cur, row, key, now):
-    """Both enqueues passed admission. Fold a distinct series into an untouched pending post."""
-    from news_macro_release_groups import COLLECT_FOR, LABELS, public_release, render
-    from news_pipeline import _published_time, _z
-    from news_quality import source_facts
+def _nearby(cur, row, published):
+    from news_macro_release_groups import COLLECT_FOR, LABELS
+    from news_pipeline import _z
 
-    if not (published := _published_time(row['published_at'])):
-        return True
     # Include covered rows to reconstruct every displayed number from its
     # version-bound source. A fourth print or a repeated series is ambiguous.
-    group = cur.execute("""
+    return cur.execute("""
         SELECT n.title,n.source_facts_json,n.scope,n.provider,n.source_kind,n.publisher,
                n.published_at,n.content_hash,a.event_version,o.id AS outbox_id,o.dedupe_key,
                o.message,o.status,o.attempts,o.next_attempt_at,o.last_error
@@ -52,44 +48,114 @@ def coalesce(cur, row, key, now):
           AND n.published_at BETWEEN ? AND ? AND o.message LIKE ?
         ORDER BY o.id LIMIT 4""", (row['publisher'], _z(published - COLLECT_FOR),
                                    _z(published + COLLECT_FOR), '📰 ' + LABELS[FAMILY] + '%')).fetchall()
+
+
+def _display(figures):
+    from news_macro_release_groups import render
+
+    return render(FAMILY, '', figures, edition='סופי')
+
+
+def _covered(anchor):
+    return 'covered_by_eurozone_cpi:' + str(anchor['outbox_id'])
+
+
+def _figures(item):
+    from news_macro_release_groups import public_release
+    from news_quality import source_facts
+
+    if item['attempts'] or item['content_hash'] != item['event_version']:
+        return None
+    source = dict(item)
+    release = public_release(source, source_facts(source))
+    if release and release.family == FAMILY:
+        return release.figures
+    return None
+
+
+def _pending(group):
+    """Verify the visible aggregate and its untouched individual source rows."""
+    anchor = group[0]
+    if anchor['status'] != 'pending' or not (original := _figures(anchor)):
+        return None
+    previous = original.copy()
+    for item in group[1:]:
+        fields = _figures(item)
+        if (item['status'] != 'cancelled' or item['last_error'] != _covered(anchor)
+                or not fields or item['message'] != _display(fields) or previous.keys() & fields.keys()):
+            return None
+        previous.update(fields)
+    return previous if anchor['message'] == _display(previous) else None
+
+
+def coalesce(cur, row, key, now):
+    """Both enqueues passed admission. Fold a distinct series into an untouched pending post."""
+    from news_macro_release_groups import COLLECT_FOR
+    from news_pipeline import _published_time
+
+    if not (published := _published_time(row['published_at'])):
+        return True
+    group = _nearby(cur, row, published)
     if not 2 <= len(group) <= 3 or group[-1]['dedupe_key'] != key:
         return True
-    anchor = group[0]
+    anchor, latest = group[0], group[-1]
     deadline = _published_time(anchor['next_attempt_at'])
-    if not deadline or now >= deadline or anchor['status'] != 'pending' or group[-1]['status'] != 'pending':
+    if not deadline or now >= deadline or latest['status'] != 'pending':
         return True
-    covered = 'covered_by_eurozone_cpi:' + str(anchor['outbox_id'])
-    if len(group) == 3 and (group[1]['status'] != 'cancelled' or group[1]['last_error'] != covered):
-        return True
-
-    def display(figures):
-        return render(FAMILY, '', figures, edition='סופי')
-
-    prior = {}
     for item in group:
         stamp = _published_time(item['published_at'])
-        if (not stamp or stamp.date() != published.date() or not now - COLLECT_FOR <= stamp <= now
-                or item['attempts'] or item['content_hash'] != item['event_version']):
+        if not stamp or stamp.date() != published.date() or not now - COLLECT_FOR <= stamp <= now:
             return True
-        source = dict(item)
-        release = public_release(source, source_facts(source))
-        if not release or release.family != FAMILY or prior.keys() & release.figures.keys():
-            return True
-        if item['outbox_id'] != anchor['outbox_id'] and item['message'] != display(release.figures):
-            return True
-        if item['dedupe_key'] == key and anchor['message'] != display(prior):
-            return True
-        prior.update(release.figures)
+    previous, current = _pending(group[:-1]), _figures(latest)
+    if (not previous or not current or previous.keys() & current.keys()
+            or latest['message'] != _display(current)):
+        return True
 
     # Do not reset the deadline or overwrite a concurrent claim. The new
     # row was inserted in this same transaction and is not yet visible to senders.
     cur.execute("""UPDATE scanner_telegram_outbox SET message=?
         WHERE id=? AND message=? AND status='pending' AND attempts=0 AND next_attempt_at=?""",
-        (display(prior), anchor['outbox_id'], anchor['message'], anchor['next_attempt_at']))
+        (_display(previous | current), anchor['outbox_id'], anchor['message'], anchor['next_attempt_at']))
     if not cur.rowcount:
         return True
     cur.execute("""UPDATE scanner_telegram_outbox SET status='cancelled',last_error=?
-        WHERE dedupe_key=? AND status='pending' AND attempts=0""", (covered, key))
+        WHERE dedupe_key=? AND status='pending' AND attempts=0""", (_covered(anchor), key))
     if cur.rowcount != 1:
         raise RuntimeError('eurozone_cpi_enqueue_changed')
     return False
+
+
+def split_before_edit(cur, row):
+    """An edited source invalidates only its own figure, not the rest of a pending batch."""
+    from news_pipeline import _published_time
+
+    if not _match(row['title']) or not (published := _published_time(row['published_at'])):
+        return
+    group = _nearby(cur, row, published)
+    if len(group) < 2:
+        return
+    anchor = group[0]
+    members = [item for item in group[1:] if item['last_error'] == _covered(anchor)]
+    key = f"market-news:{row['id']}:{row['content_hash']}"
+    if (not members or not any(item['dedupe_key'] == key for item in [anchor, *members])
+            or not _pending([anchor, *members])):
+        return
+
+    # Revert the first post only if nobody has claimed it. Release its intact
+    # companions with their original deadlines. The edit gets ordinary reanalysis.
+    obsolete = anchor['dedupe_key'] == key
+    cur.execute("""UPDATE scanner_telegram_outbox SET message=?,status=?,last_error=?
+        WHERE id=? AND message=? AND status='pending' AND attempts=0 AND next_attempt_at=?""",
+        (_display(_figures(anchor)), 'cancelled' if obsolete else 'pending',
+         'superseded_eurozone_cpi' if obsolete else None,
+         anchor['outbox_id'], anchor['message'], anchor['next_attempt_at']))
+    if not cur.rowcount:
+        return
+    for item in members:
+        obsolete = item['dedupe_key'] == key
+        cur.execute("""UPDATE scanner_telegram_outbox SET status=?,last_error=?
+            WHERE id=? AND message=? AND status='cancelled' AND attempts=0 AND last_error=?""",
+            ('cancelled' if obsolete else 'pending', 'superseded_eurozone_cpi' if obsolete else None,
+             item['outbox_id'], item['message'], _covered(anchor)))
+        if cur.rowcount != 1:
+            raise RuntimeError('eurozone_cpi_member_changed')
