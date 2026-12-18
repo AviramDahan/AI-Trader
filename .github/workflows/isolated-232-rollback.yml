@@ -1,0 +1,104 @@
+name: Isolated AI-Trader rollback rehearsal
+on:
+  push:
+    branches: [codex/ci-232-rollback-rehearsal]
+permissions:
+  contents: read
+jobs:
+  rehearse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CANDIDATE: e74d626fd319b2447f8c817ad31e28d4384eb36c
+      BASELINE: e294710179a38a07f139ea8d7f68802e1eff1d4b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Build exact revisions from tracked source
+        run: |
+          set -euo pipefail
+          for sha in "$BASELINE" "$CANDIDATE"; do
+            git worktree add --detach "$RUNNER_TEMP/$sha" "$sha"
+            test "$(git -C "$RUNNER_TEMP/$sha" rev-parse HEAD)" = "$sha"
+            docker build --build-arg BUILD_SHA="$sha" \
+              --label org.opencontainers.image.revision="$sha" \
+              -t "ai-trader-rehearsal:$sha" "$RUNNER_TEMP/$sha"
+            test "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "ai-trader-rehearsal:$sha")" = "$sha"
+          done
+      - name: Exercise rollback and restart on the same disposable SQLite volume
+        run: |
+          set -euo pipefail
+          data=$(mktemp -d)
+          chmod 0777 "$data"
+          run() {
+            sha=$1; shift
+            docker run --rm -i --network none --cap-drop ALL --security-opt=no-new-privileges \
+              -e DB_PATH=/fixture/rollback.sqlite -e EXPECTED_SHA="$sha" \
+              -e AI_TRADER_OPERATION_MODE=news_only -e TELEGRAM_NEWS_STREAM_ENABLED=false \
+              --mount "type=bind,source=$data,target=/fixture" --entrypoint python \
+              "ai-trader-rehearsal:$sha" - "$@"
+          }
+          cat > "$RUNNER_TEMP/fixture.py" <<'PY'
+          import os
+          import sys
+          from datetime import datetime, timezone
+          import database
+          import news_pipeline
+
+          phase, expected = sys.argv[1], int(sys.argv[2])
+          assert os.environ["BUILD_SHA"] == os.environ["EXPECTED_SHA"]
+          assert not database.using_postgres()
+          import telegram_topics
+
+          os.environ.update(TELEGRAM_STOCK_IMPACT_LABELS_ENABLED="true",
+                            TELEGRAM_DIRECTIONAL_STOCK_NEWS_ENABLED="true",
+                            TELEGRAM_MARKET_NEWS_THREAD_ID="10",
+                            TELEGRAM_POSITIVE_STOCK_NEWS_THREAD_ID="20",
+                            TELEGRAM_NEGATIVE_STOCK_NEWS_THREAD_ID="21",
+                            TELEGRAM_SEC_INTELLIGENCE_THREAD_ID="30")
+          route = telegram_topics.thread_id_for_event
+          if phase == "seed-candidate":
+              assert route("stock_news", stock_direction="positive") == 10
+              assert route("stock_news", stock_direction="negative") == 10
+              assert route("sec_intelligence") is None
+              assert telegram_topics.with_stock_impact("fixture", "positive") != "fixture"
+          else:
+              assert route("stock_news", stock_direction="positive") == 20
+              assert route("stock_news", stock_direction="negative") == 21
+              assert route("sec_intelligence") == 30
+          database.init_database()
+          if phase.startswith("seed"):
+              at = datetime(2026, 12, 17, 14, tzinfo=timezone.utc)
+              news_pipeline.ingest_items([dict(
+                  title=f"Micron opens a new semiconductor facility phase {phase}",
+                  url=f"https://example.test/{phase}", provider="yahoo_priority",
+                  publisher="Synthetic Wire", tickers=["MU"], published_at=at.isoformat(),
+              )], at)
+          with database.get_db_connection() as conn:
+              count = conn.execute(
+                  "SELECT COUNT(*) AS n FROM scanner_news WHERE publisher='Synthetic Wire'"
+              ).fetchone()["n"]
+              assert count == expected, (phase, count, expected)
+          print(f"{phase}: SHA and retained fixture count verified")
+          PY
+          run "$BASELINE" seed-original 1 < "$RUNNER_TEMP/fixture.py"
+          run "$CANDIDATE" seed-candidate 2 < "$RUNNER_TEMP/fixture.py"
+          run "$BASELINE" rollback 2 < "$RUNNER_TEMP/fixture.py"
+          run "$BASELINE" restart 2 < "$RUNNER_TEMP/fixture.py"
+      - name: Save test image and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/rehearsal"
+          cd "$RUNNER_TEMP/rehearsal"
+          docker image inspect -f '{{.Id}}' "ai-trader-rehearsal:$CANDIDATE" > image-id.txt
+          printf '%s\n' "$CANDIDATE" > source-sha.txt
+          docker save "ai-trader-rehearsal:$CANDIDATE" | gzip -1 > candidate.tar.gz
+          sha256sum candidate.tar.gz > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-trader-232-isolated-test-image
+          path: ${{ runner.temp }}/rehearsal/
+          if-no-files-found: error
+          retention-days: 3
