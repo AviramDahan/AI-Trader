@@ -1231,7 +1231,8 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
     if not token or not chat_id:
         return "missing_credentials"
     try:
-        from telegram_topics import SEC_ACTIVITY_EVENT_TYPES, destination_fields, thread_id_for_event, with_news_community_link
+        from telegram_topics import (SEC_ACTIVITY_EVENT_TYPES, destination_fields, stock_impact_enabled,
+                                     thread_id_for_event, with_news_community_link, with_stock_impact)
         from telegram_presentation import telegram_text
         from news_report_routing import delivery_type
         event_type = delivery_type(event_type, message, analyst_update=analyst_update,company_report=company_report)
@@ -1242,13 +1243,16 @@ def send_telegram(message: str, cfg: dict[str, Any], event_type: str | None = No
         if event_type in SEC_ACTIVITY_EVENT_TYPES and thread_id_for_event(event_type) is None:
             return json.dumps({'terminal': True, 'reason': 'sec_activity_topic_not_configured'})
         from news_direction_routing import enabled as directional_enabled
-        if (event_type == 'stock_news' and directional_enabled()
+        if (event_type == 'stock_news' and (directional_enabled() or stock_impact_enabled())
                 and thread_id_for_event(event_type, stock_direction=stock_direction) is None):
             return json.dumps({'terminal': True, 'reason': 'stock_news_topic_not_configured'})
         if event_type == 'company_report' and thread_id_for_event(event_type) is None:
             return json.dumps({'terminal': True, 'reason': 'company_reports_topic_not_configured'})
         if event_type in {'sec_intelligence', 'trump_truth_post'} and thread_id_for_event(event_type) is None:
             return json.dumps({'terminal': True, 'reason': 'sec_topic_not_configured' if event_type == 'sec_intelligence' else 'trump_truth_news_topic_not_configured'})
+        if event_type in {'stock_news','position_news','watchlist_news','watchlist_news_correction',
+                          'analyst_update','company_report'} | SEC_ACTIVITY_EVENT_TYPES:
+            message = with_stock_impact(message, stock_direction)
         session = requests.Session()
         session.trust_env = False
         response = session.post(f"https://api.telegram.org/bot{token}/sendMessage",
