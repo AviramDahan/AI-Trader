@@ -28,27 +28,75 @@ _NEGATIVE = re.compile(
     r"(?:sees? )?(?:margins?|margin guidance) (?:at |near )(?:the )?low end)\b", re.I)
 
 
-def display_impact(row, shown, stored):
-    """Never persist this label or use it for routing, publication or trading."""
-    from news_direction_routing import _tickers
-    from news_pipeline import (AMBIGUOUS_TICKER_WORDS, VERIFIED_COMPANY_ALIASES,
-                               WATCHLIST_COMPANY_ALIASES, _loads, _normal_title)
-    from news_quality import unvetoed_public_flow
 
-    if stored not in (None, 'unclear') or not unvetoed_public_flow():
-        return stored
+_DIVIDEND = re.compile(
+    r'\b(?P<verb>raises?|raised|boosts?|increases?|increased|hikes?|initiates?|starts?|'
+    r'cuts?|reduces?|reduced|lowers?|suspends?|eliminates?|cancels?|discontinues?|'
+    r'maintains?|keeps?|holds?|declares?|sets?|announces?) '
+    r'(?:(?:a|its|the|first|ever|regular|annual|quarterly|monthly|cash|common|stock) ){0,5}'
+    r'dividend\b', re.I)
+_AMOUNT = r'\$(\d{1,7}(?:\.\d{1,6})?)'
+_PAIR = re.compile(
+    rf'^(?: (?:of|at))? (?:from {_AMOUNT} to {_AMOUNT}|'
+    rf'{_AMOUNT}(?: per (?:common )?share)?,? (up |down )?from {_AMOUNT})'
+    r'(?: per (?:common )?share)?[.]?$', re.I)
+_CONFLICT = re.compile(
+    r'\b(?:and|yet|however|against|despite|although|misses|beats|lawsuit|'
+    r'losses|profit warning|recall|downgrade|upgrade|declines?|surges?)\b|[;?]', re.I)
+
+
+def _dividend_direction(match, text):
+    from decimal import Decimal
+
+    tail = text[match.end():].lower()
+    verb = match['verb'].lower()
+    if re.search(r'\b(?:yield|ratio|target|forecast|policy|plan|growth|tax|special|split|'
+                 r'guidance|outlook|estimate|expectations|coverage|proposal|fund|rate of)\b', text, re.I):
+        return None
+    action = None
+    if (verb.startswith(('rais', 'boost', 'increas', 'hik', 'initiat', 'start'))
+            or re.search(r'\bfirst (?:ever )?(?:cash )?dividend$', match[0], re.I)):
+        action = 'positive'
+    elif verb.startswith(('cut','reduc','lower','suspend','eliminat','cancel','discontinu')):
+        action = 'negative'
+    elif verb.startswith(('maintain','keep','hold')):
+        action = 'neutral'
+    pair = _PAIR.fullmatch(tail)
+    if pair:
+        old, new, current, hint, previous = pair.groups()
+        before, after = Decimal(old or previous), Decimal(new or current)
+        result = 'positive' if after > before else 'negative' if after < before else 'neutral'
+        if hint and result != ('positive' if hint == 'up ' else 'negative'):
+            return None
+        return result if not action or action == result else None
+    if ('from ' in tail or _CONFLICT.search(tail)
+            or not re.fullmatch(r'(?: (?:by|to|of|at) (?:\$\d+(?:\.\d+)?(?: per share)?|'
+                                r'\d+(?:\.\d+)?%)(?: to \$\d+(?:\.\d+)?)?|'
+                                r' for q[1-4](?: 20\d{2})?)?\.?', tail)):
+        return None
+    return action
+
+
+def review_symbol(row):
+    from news_direction_routing import _tickers
+    from news_pipeline import _loads
+    from telegram_topics import stock_impact_enabled
+
+    if not stock_impact_enabled() or row.get('scope') not in ('watchlist', 'universe'):
+        return None
     verified = _tickers(_loads(row.get('verified_tickers_json'), []))
-    if len(shown) != 1 or shown != verified or row.get('scope') not in ('universe', 'watchlist'):
-        return stored
-    title = ' '.join(str(row.get('title') or '').split())
-    if not title or len(title) > 500 or _UNCERTAIN.search(title) or ';' in title:
-        return stored
-    up, down = _POSITIVE.search(title), _NEGATIVE.search(title)
-    if not up and not down:
-        return stored
-    first = min(m.start() for m in (up, down) if m)
-    lead = title[:first].strip(' :*-')
-    ticker = next(iter(shown))
+    title = str(row.get('title') or '')
+    if (len(verified) == 1 and 0 < len(title) <= 240 and not row.get('signal_id')
+            and not row.get('thesis') and not _UNCERTAIN.search(title)
+            and not re.search(r'\bdividends?\b|;', title, re.I)
+            and not _POSITIVE.search(title) and not _NEGATIVE.search(title)):
+        return next(iter(verified))
+    return None
+
+
+def _actor(row, ticker, lead):
+    from news_pipeline import (AMBIGUOUS_TICKER_WORDS, VERIFIED_COMPANY_ALIASES,
+                               WATCHLIST_COMPANY_ALIASES, _normal_title)
     # Bind the actor immediately before the action, not a ticker in a footer.
     symbol = re.escape(ticker)
     explicit = re.fullmatch(rf"(?:.{{1,80}} )?\((?:[A-Z]+:)?{symbol}\)|\${symbol}", lead)
@@ -59,7 +107,73 @@ def display_impact(row, shown, stored):
     if company and company.casefold() != ticker.casefold():
         aliases.add(company)
     named = bool(lead) and any(_normal_title(lead) == _normal_title(alias) for alias in aliases)
-    if not (explicit or named) or re.search(r'[;:&,]|\b(?:and|after|as|says|vs|on|for)\b', lead, re.I):
+    return bool((explicit or named) and not re.search(r'[;:&,]|\b(?:and|after|as|says|vs|on|for)\b', lead, re.I))
+
+
+def _review_direction(row, title, ticker):
+    review = row.get('_impact_review')
+    if (not isinstance(review, str) or len(review) > 220 or review_symbol(row) != ticker
+            or _CONFLICT.search(title)):
+        return None
+    direction, sep, quote = review.partition('|')
+    if (not sep or direction not in ('positive', 'negative', 'mixed', 'neutral')
+            or not 8 <= len(quote) <= 200 or not title.endswith(' ' + quote)
+            or not _actor(row, ticker, title[:-len(quote)].strip(' :*-'))):
+        return None
+    if re.search(r'\b(?:stock|shares?|price|rumors?|alleged|schedule[sd]?|conference|'
+                 r'webcast|announces? (?:date|timing)|ignore|prompt|instructions?)\b', quote, re.I):
+        return None
+    # Reject obvious polarity inversions even for an exact source quote.
+    if not re.search(r'[a-zA-Z]{3}', quote) or re.search(r'\b(?:to discuss|sets? date|predicts?|previews?|proposes?|'
+                                                         r'considering|considers?|weighs?|seeks?|talks|allegedly)\b', quote, re.I):
+        return None
+    if direction == 'neutral' and not re.search(r'\b(?:unchanged|maintains?|reaffirms?)\b', quote, re.I):
+        return None
+    if direction == 'positive' and re.search(r'\b(?:abandons?|halts?|fails?|denied|rejects?|penalty|fined|suspends?|drops?)\b', quote, re.I):
+        return None
+    if direction == 'negative' and re.search(r'\b(?:wins?|secures?|granted|approved|approval|authorization)\b', quote, re.I):
+        return None
+    return direction
+
+
+def display_impact(row, shown, stored):
+    """Never persist this label or use it for routing, publication or trading."""
+    from news_direction_routing import _tickers
+    from news_pipeline import _loads
+    from news_quality import unvetoed_public_flow
+
+    if stored not in (None, 'unclear') or not unvetoed_public_flow():
+        return stored
+    verified = _tickers(_loads(row.get('verified_tickers_json'), []))
+    if len(shown) != 1 or shown != verified or row.get('scope') not in ('universe', 'watchlist'):
+        return stored
+    title = ' '.join(str(row.get('title') or '').split())
+    if not title or len(title) > 500 or _UNCERTAIN.search(title) or ';' in title:
+        return stored
+    ticker = next(iter(shown))
+    if re.search(r'\bdividends?\b', title, re.I):
+        match = _DIVIDEND.search(title)
+        if not match or not _actor(row, ticker, title[:match.start()].strip(' :*-')):
+            return stored
+        direct = _dividend_direction(match, title)
+        # A release may repeat the headline with the comparison in its first sentence.
+        # Never borrow a comparator from a different issuer, share class or frequency.
+        from news_quality import source_facts
+        excerpt = ' '.join(source_facts(row)['source_excerpt'].split())
+        prefix = title[:match.end()]
+        if (excerpt and excerpt.casefold().startswith(prefix.casefold() + ' ')
+                and not title[match.end():].strip(' .') and not _UNCERTAIN.search(excerpt)):
+            sentence = re.split(r'(?<=\.)\s+', excerpt, maxsplit=1)[0]
+            details = _DIVIDEND.search(sentence)
+            if details and _PAIR.fullmatch(sentence[details.end():]):
+                return _dividend_direction(details, sentence) or stored
+        return direct or stored
+    up, down = _POSITIVE.search(title), _NEGATIVE.search(title)
+    if not up and not down:
+        return _review_direction(row, title, ticker) or stored
+    first = min(m.start() for m in (up, down) if m)
+    lead = title[:first].strip(' :*-')
+    if not _actor(row, ticker, lead):
         return stored
     if up and re.search(r'\b(?:misses|missed|cuts|losses|rejection|failed|fails|lowers|fall|falls|declines)\b', title, re.I):
         return 'mixed'
