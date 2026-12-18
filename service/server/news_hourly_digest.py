@@ -268,6 +268,9 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     close = closed_hour(published if briefing else now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
+    if (kind in ('stock_news', 'watchlist_news') and row.get('_impact_review')
+            and len(article['tickers']) == 1 and row.get('content_hash')):
+        article['impact_review'] = row['_impact_review']
     if briefing:
         article['briefing_bank'] = bank
     if (not public_headline_complete(row.get('title'), title)
@@ -732,7 +735,8 @@ def _delivery_content(conn, row, now):
 
                     symbol = next(iter(shown))
                     company = watched.get(symbol) or companies.get(symbol)
-                    sentiment = display_impact({**n, 'company': company}, shown, sentiment)
+                    sentiment = display_impact({**n, 'company': company,
+                                                '_impact_review': article.get('impact_review')}, shown, sentiment)
                 article = {**article, 'display_stock_impact': sentiment}
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):

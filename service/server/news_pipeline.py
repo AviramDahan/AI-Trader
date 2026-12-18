@@ -2490,6 +2490,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         unvetoed = uses_public_editorial and row.get('scope') in {'watchlist', 'universe'}
         if unvetoed:
             materiality = None  # The explanation-only path never measured importance.
+            if result.get('_impact_review'):
+                row = {**row, '_impact_review': result['_impact_review']}
         relevance = None
         if not unvetoed:
             try:

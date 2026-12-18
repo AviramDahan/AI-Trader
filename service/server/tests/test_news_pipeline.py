@@ -34,6 +34,12 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
     def test_batch_source_impact_without_editorial_sentiment(self):
         self._check_publication_gate_dispatch(single=False, stock_impact=True, source_only='positive')
 
+    def test_reviewed_impact_single(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True, source_only='review')
+
+    def test_reviewed_impact_batch(self):
+        self._check_publication_gate_dispatch(single=False, stock_impact=True, source_only='review')
+
     def test_negative_source_single(self):
         self._check_publication_gate_dispatch(single=True, stock_impact=True, source_only='negative')
 
@@ -60,7 +66,12 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         }
 
         def submit(index, title, title_he, *, provider='telegram_channels', ticker=None, at=None):
-            if source_only == 'negative' and ticker:
+            hint = ''
+            if source_only == 'review' and ticker:
+                title = 'Micron secures a multi-year supply contract with a major chip customer $MU|FJ'
+                hint = 'positive|' + title.split(' ', 1)[1]
+                title_he = 'מיקרון השיגה חוזה אספקה רב שנתי עם לקוח שבבים גדול'
+            elif source_only == 'negative' and ticker:
                 title = 'Micron cuts revenue guidance for next fiscal year following new export controls $MU|FJ'
                 title_he = 'מיקרון הפחיתה את תחזית ההכנסות לשנה הבאה בעקבות מגבלות יצוא חדשות'
             elif source_only and ticker:
@@ -75,7 +86,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             return news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                 dict(id=row['id'], title_he=title_he, summary_he='', interpretation_he='',
                      quality_version=PUBLIC_EDITORIAL_VERSION, related=True,
-                     sentiment=None if source_only else 'positive', _public_translation_only=ticker is None) for row in rows], at=current)
+                     _impact_review=hint, sentiment=None if source_only else 'positive', _public_translation_only=ticker is None) for row in rows], at=current)
 
         def dispatch(at):
             with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
