@@ -229,7 +229,7 @@ def test_enabling_flag_does_not_automatically_requeue_old_low_importance(canonic
     assert canonical.s.event(eid)["reason"] == "low_importance"
     canonical.p.policy = replace(canonical.p.policy, market_briefs_enabled=True)
     available = Mock(side_effect=AssertionError("Old low importance must not invoke AI"))
-    monkeypatch.setitem(sys.modules, "ai_routing", SimpleNamespace(check_available=available))
+    monkeypatch.setattr("ai_routing.check_available", available)
     assert canonical.runtime.analyze_jobs(AT) == {"analyzed": 0, "alerts": 0, "errors": []}
     available.assert_not_called()
     with canonical.s.transaction() as c:
@@ -335,7 +335,7 @@ def test_canonical_link_failure_rolls_back_and_recovers_once(canonical, monkeypa
             assert c.execute("SELECT count(*) FROM " + table).fetchone()[0] == 0
     monkeypatch.setattr(runtime, "project", Mock())
     check = Mock(side_effect=AssertionError("No second inference"))
-    monkeypatch.setitem(sys.modules, "ai_routing", SimpleNamespace(check_available=check))
+    monkeypatch.setattr("ai_routing.check_available", check)
     assert runtime.analyze_jobs(AT)["alerts"] == 1
     assert runtime.analyze_jobs(AT)["alerts"] == 0
     check.assert_not_called()
