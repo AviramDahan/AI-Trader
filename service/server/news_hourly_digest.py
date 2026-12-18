@@ -180,11 +180,13 @@ def _route(row, kind, title):
     return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
 
 
-def _market_headline_tickers(cur, row, tickers):
+def _market_headline_tickers(cur, row, tickers, *, companies=None):
     from news_pipeline import _company_for_ticker, _notification_subject
 
+    names = companies if companies is not None else {}
+    names.update((ticker, _company_for_ticker(cur, ticker)) for ticker in tickers)
     return [ticker for ticker in tickers
-            if _notification_subject(row, ticker, _company_for_ticker(cur, ticker),
+            if _notification_subject(row, ticker, names[ticker],
                                      watchlist=True, allow_question=True)]
 
 
@@ -670,8 +672,9 @@ def _delivery_content(conn, row, now):
                 continue
         elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
+        companies = {}
         if track_receipts and origin == 'stock_news' and destination == 'market_news':
-            article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'])}
+            article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'], companies=companies)}
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
         if destination=='watchlist_news':
@@ -723,6 +726,13 @@ def _delivery_content(conn, row, now):
                 verified = _tickers(_loads(n.get('verified_tickers_json'), []))
                 sentiment = (n.get('sentiment') if len(shown) == 1 and shown <= verified
                              and n['analysis_status'] == 'analyzed' else None)
+                if (sentiment in (None, 'unclear') and len(shown) == 1 and shown == verified
+                        and n['analysis_status'] == 'analyzed' and not increment):
+                    from news_stock_display import display_impact
+
+                    symbol = next(iter(shown))
+                    company = watched.get(symbol) or companies.get(symbol)
+                    sentiment = display_impact({**n, 'company': company}, shown, sentiment)
                 article = {**article, 'display_stock_impact': sentiment}
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
