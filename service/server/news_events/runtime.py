@@ -166,7 +166,7 @@ def completion(stage,system,payload,schema):
 
 
 def analyze_jobs(at=None):
-    from ai_routing import check_available as check
+    from ai_routing import LocalBusy, check_available as check
     from scanner_engine import set_service_status
     from .analysis import CanonicalAnalyzer
     from .evidence import SECEvidence
@@ -189,12 +189,17 @@ def analyze_jobs(at=None):
     from .factual_evidence import sufficient
     if not sufficient(event):
         p.enrich(eid,[SECEvidence(os.getenv('NEWS_SEC_USER_AGENT',''))],current)
-    check() # Do not claim/bill a job if the global budget/cooldown is blocked.
+    try:
+        check() # Do not claim/bill a job if the global budget/cooldown is blocked.
+    except LocalBusy:
+        return dict(analyzed=0,alerts=recovered,errors=[],deferred=True)
     from news_structured_envelope import output_instruction
     from .publication_review import candidates
     previous=candidates(p.store,p.store.event(eid)['body'],current)
     outcome=p.analyze(eid,CanonicalAnalyzer(completion,contract=lambda schema: ' '+output_instruction(),
                                           previous_publications=previous),current)
+    if outcome=='admission_deferred':
+        return dict(analyzed=0,alerts=recovered,errors=[],deferred=True)
     project(p,eid,current)
     alerts=queue_outbox(p,eid,current) if outcome=='done' else 0
     good=outcome=='done'

@@ -2971,6 +2971,19 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                               {'status': 'done', 'attempts': 1},
                               {'status': 'done', 'attempts': 1}])
 
+    def test_busy_local_admission_leaves_legacy_job_pending(self):
+        from ai_routing import LocalBusy
+
+        item = self.item('yahoo_priority', 'https://example.test/busy', 'NVDA')
+        news_pipeline.ingest_items([item], self.clock)
+        with patch('news_evidence.review', side_effect=LocalBusy('local_inference_busy')):
+            result = news_pipeline.analyze_news_jobs(at=self.clock)
+
+        self.assertTrue(result['deferred'])
+        self.assertEqual(result['errors'], [])
+        self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs'),
+                         [{'status': 'pending', 'attempts': 0}])
+
     def test_local_context_capacity_keeps_normal_retry_policy(self):
         from ai_routing import LocalUnavailable
         env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS': '1'}

@@ -1541,9 +1541,18 @@ def run_feed_cycle(provider_fetchers: dict[str, Callable[[dict[str, Any], dateti
     return summary
 
 
+def _local_admission_busy(exc: Exception) -> bool:
+    from ai_routing import LocalBusy
+
+    return isinstance(exc, LocalBusy)
+
+
 def _local_outage(exc: Exception) -> bool:
     from ai_routing import LocalUnavailable
     from operation_mode import news_only
+
+    if _local_admission_busy(exc):
+        return True
 
     return (news_only() and isinstance(exc, LocalUnavailable)
             and exc.local_failure_reason != 'local_context_capacity')
@@ -1572,6 +1581,7 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except Exception as exc:
             if _local_outage(exc):
                 output.append({'id': row['id'], '_local_outage': True,
+                               '_admission_busy': _local_admission_busy(exc),
                                '_completion_503': getattr(exc, 'local_completion_503', False) is True})
                 break
             # One malformed response must never poison every item in a batch.
@@ -2317,6 +2327,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
+        if _local_admission_busy(exc):
+            return _defer_news_for_local_admission()
         if _local_outage(exc):
             if getattr(exc, 'local_completion_503', False) is True:
                 _defer_rejected_article(rows[:1], current, stamp)
@@ -2352,14 +2364,18 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         completed = {result['id'] for result in results if isinstance(result, dict)
                      and 'id' in result and not result.get('_local_outage')}
         rows = [row for row in rows if row['id'] in completed]
-    if outage and not rows:
-        return _defer_news_for_local_outage()
+    if outage:
+        deferred = (_defer_news_for_local_admission
+                    if any(result.get('_admission_busy') for result in results if isinstance(result, dict))
+                    else _defer_news_for_local_outage)
+        if not rows:
+            return deferred()
     with get_db_connection() as conn:
         cur = conn.cursor()
         _begin_news_ingestion(cur)
         analyzed, alerts, errors = _persist_news_analysis(cur, rows, results, current, stamp, at)
     if outage:
-        return _defer_news_for_local_outage(analyzed, alerts, errors)
+        return deferred(analyzed, alerts, errors)
     from scanner_engine import set_service_status
     conn = get_db_connection()
     unresolved = conn.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='retry'").fetchone()['n']
@@ -2399,6 +2415,10 @@ def _ready_public_release(row, current, stamp):
                 SELECT 1 FROM scanner_news WHERE id=? AND COALESCE(content_hash,'')=?)""",
             (retry_at, reason, stamp, row['job_id'], row['attempts'], row['id'], row['content_hash'] or ''))
     return None
+
+
+def _defer_news_for_local_admission(analyzed=0, alerts=0, errors=()):
+    return dict(analyzed=analyzed, alerts=alerts, errors=list(errors), deferred=True)
 
 
 def _defer_news_for_local_outage(analyzed=0, alerts=0, errors=()):

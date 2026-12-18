@@ -256,6 +256,7 @@ class Pipeline:
                 self.store.metric(c,'analysis','cached_or_already_claimed',timestamp(now),event_id,ai_calls_avoided=1)
                 return saved['status']
             c.execute("UPDATE ne_events SET status='analyzing' WHERE event_id=? AND evidence_version=?",(event_id,version))
+        from ai_routing import LocalBusy
         started=time.monotonic()
         try:
             # Network/LLM is strictly outside every DB transaction.
@@ -272,6 +273,18 @@ class Pipeline:
             if any(not __import__('re').search('[\u0590-\u05ff]',output.result[k]) for k in (('title_he','summary_he') if translation else ('title_he','summary_he','interpretation_he'))):
                 raise ValueError('news_missing_hebrew')
             status='done';error=None
+        except LocalBusy:
+            with self.store.transaction(True) as c:
+                released = c.execute(
+                    "DELETE FROM ne_analysis WHERE event_id=? AND version=? AND owner=? AND status='running'",
+                    (event_id,version,owner),
+                ).rowcount
+                if released == 1:
+                    c.execute(
+                        "UPDATE ne_events SET status='pending' WHERE event_id=? AND evidence_version=? AND status='analyzing'",
+                        (event_id,version),
+                    )
+            return 'admission_deferred'
         except Exception as exc:
             output=Analysis({},getattr(exc,'calls',[]))
             status='failed';error=getattr(exc,'safe_reason',type(exc).__name__)
