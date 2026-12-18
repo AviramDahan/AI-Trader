@@ -256,8 +256,12 @@ def message(event,result,topic,tickers,*,policy=None):
     budget = 3500 - utf16_length(telegram_text('\n\n' + footer_text, limit=100_000))
     body = ('\n'.join(parts) if topic == 'portfolio_watchlist' and news_only()
             else add_importance('\n\n'.join(parts), priority, limit=budget))
-    return append_source(body,
-                         event['sources'], required_footer=footer_text)
+    if tickers or report or compact_analyst:
+        from telegram_topics import with_stock_impact
+        impact = result.get('sentiment') if (result.get('related') is True and len(tickers) == 1
+                                             and not result.get('_public_translation_only')) else None
+        body = with_stock_impact(body, impact)
+    return append_source(body, event['sources'], required_footer=footer_text)
 
 
 def general_publication_keys(event, version, topic, result=None):
