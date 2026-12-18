@@ -106,11 +106,19 @@ def closed_hour(at):
     return utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
 
+def _render_article_impact(text, article):
+    if 'display_stock_impact' not in article:
+        return text
+    from telegram_topics import with_stock_impact
+
+    return with_stock_impact(text, article['display_stock_impact'])
+
+
 def render(group, close, articles, *, compact=False, single=False):
     if single:
         article, = articles
         symbols = ', '.join(article['tickers'])
-        return '📰 ' + (symbols + ' · ' if symbols else '') + article['title']
+        return _render_article_impact('📰 ' + (symbols + ' · ' if symbols else '') + article['title'], article)
     if group == 'hourly':
         start = close - timedelta(hours=1)
         window = f'{start.astimezone(ISRAEL):%H:%M}–{close.astimezone(ISRAEL):%H:%M}'
@@ -132,7 +140,7 @@ def render(group, close, articles, *, compact=False, single=False):
             label = re.match(rf'^\s*{re.escape(bank)}\s*[:：–—]\s*(?=\S)', title)
             if label:
                 title = title[label.end():]
-        lines.append('• ' + (symbols + ' · ' if symbols else '') + title + updates)
+        lines.append(_render_article_impact('• ' + (symbols + ' · ' if symbols else '') + title + updates, article))
     return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
 
@@ -704,6 +712,18 @@ def _delivery_content(conn, row, now):
                 article = {**article, 'title': increment.replace('\n', ' · ')}
             else:
                 increment = None
+        if destination != 'macro_news' and (article['tickers'] or origin in {'stock_news', 'watchlist_news'}
+                                             or destination in {'watchlist_news', 'analyst_update'}):
+            from news_direction_routing import _tickers
+            from news_pipeline import _loads
+            from telegram_topics import stock_impact_enabled
+
+            if stock_impact_enabled():
+                shown = _tickers(article['tickers'])
+                verified = _tickers(_loads(n.get('verified_tickers_json'), []))
+                sentiment = (n.get('sentiment') if len(shown) == 1 and shown <= verified
+                             and n['analysis_status'] == 'analyzed' else None)
+                article = {**article, 'display_stock_impact': sentiment}
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
             continue

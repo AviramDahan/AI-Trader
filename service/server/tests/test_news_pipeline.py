@@ -25,7 +25,10 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
     def test_publication_gate_sends_accepted_stories_individually(self):
         self._check_publication_gate_dispatch(single=True)
 
-    def _check_publication_gate_dispatch(self, *, single):
+    def test_single_stock_digest_post_shows_the_retained_direction(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True)
+
+    def _check_publication_gate_dispatch(self, *, single, stock_impact=False):
         from news_hourly_digest import closed_hour, GATE_IDENTITY_PREFIX
         from news_publication_gate import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION
@@ -39,6 +42,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21',
             'TELEGRAM_PERSONAL_NEWS_THREAD_ID': '41', FLAG: 'true',
             'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true' if single else 'false',
+            'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED': 'true' if stock_impact else 'false',
         }
 
         def submit(index, title, title_he, *, provider='telegram_channels', ticker=None, at=None):
@@ -51,7 +55,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             return news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                 dict(id=row['id'], title_he=title_he, summary_he='', interpretation_he='',
                      quality_version=PUBLIC_EDITORIAL_VERSION, related=True,
-                     _public_translation_only=ticker is None) for row in rows], at=current)
+                     sentiment='positive', _public_translation_only=ticker is None) for row in rows], at=current)
 
         def dispatch(at):
             with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
@@ -90,6 +94,11 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(dispatch(self.clock), {'sent': 5, 'failed': 0})
                 self.assertTrue(all('סיכום חדשות שעתי' not in c.args[0] for c in send.call_args_list))
                 self.assertEqual(sum(thread_id_for_event(c.args[2]) == 41 for c in send.call_args_list), 1)
+                if stock_impact:
+                    watch = next(c.args[0] for c in send.call_args_list if thread_id_for_event(c.args[2]) == 41)
+                    self.assertIn('🟢 השפעה חיובית', watch)
+                    self.assertTrue(all('השפעה' not in c.args[0] for c in send.call_args_list
+                                        if thread_id_for_event(c.args[2]) != 41))
                 self.assertEqual(sum('חקירה' in c.args[0] for c in send.call_args_list), 1)
                 self.assertEqual(dispatch(self.clock), {'sent': 0, 'failed': 0})
                 return
