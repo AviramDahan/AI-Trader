@@ -55,6 +55,30 @@ _ACTION = re.compile(
 _TARGET = re.compile(r'\b(?:price[ -]target|target[ -]price|PT)\b', re.I)
 
 
+# Compare grades only within the same vocabulary. A change of scale
+# alone does not establish the direction of a recommendation.
+_GRADE_SCALES = (
+    {'strongsell': -2, 'sell': -1, 'hold': 0, 'neutral': 0, 'buy': 1, 'strongbuy': 2},
+    {'neutral': 0, 'underweight': -1, 'equalweight': 0, 'overweight': 1},
+    {'neutral': 0, 'underperform': -1, 'sectorunderperform': -1, 'marketperform': 0,
+     'sectorperform': 0, 'outperform': 1, 'sectoroutperform': 1},
+)
+
+
+def _consistent_grades(title, rating, pattern):
+    grades = re.findall(rf'\b(to|from)\s+({pattern})\b', title, re.I)
+    if len(grades) < 2:
+        return True
+    pair = {key.lower(): re.sub(r'[ -]', '', value.lower()) for key, value in grades}
+    if len(grades) != 2 or len(pair) != 2:
+        return False
+    for scale in _GRADE_SCALES:
+        if pair['from'] in scale and pair['to'] in scale:
+            delta = scale[pair['to']] - scale[pair['from']]
+            return delta > 0 if rating == 'up' else delta < 0
+    return False
+
+
 def analyst_change(title, ticker):
     """Return a display key only for an explicit equity research event."""
     from news_analyst_routing import RATING, is_analyst_update
@@ -63,12 +87,12 @@ def analyst_change(title, ticker):
         return None
     if re.search(r'\b(?:not|denies|rumou?r|could|would|may|might|if|possible|pending)\b|[?;]', title, re.I):
         return 'unclear'
-    symbols = set(re.findall(r'(?:\$|\()([A-Z][A-Z0-9.-]{0,9})\b', title))
+    symbols = set(re.findall(r'(?:\$|\()([A-Z][A-Z0-9.-]{0,9})\b', title.upper()))
     if symbols - {ticker} or re.search(r'\b(?:software|credit|bond|system|network) (?:rating|upgrade|downgrade)', title, re.I):
         return 'unclear'
     actor = re.split(r'\b(?:raises?|cuts?|downgrades?|upgrades?|adjusts?|initiates?|trims?|lowers?)\b',
                      title, maxsplit=1, flags=re.I)
-    if len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0]):
+    if len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0], re.I):
         return 'unclear'  # The ticker may identify the broker.
     ratings = re.findall(rf'\b(upgrad(?:es?|ed)|downgrad(?:es?|ed))\b.{{1,110}}?\bto\s+{RATING}\b', title, re.I)
     if re.search(r'\b(?:upgrades?|downgrades?|upgraded|downgraded)\b', title, re.I) and not ratings:
@@ -77,17 +101,8 @@ def analyst_change(title, ticker):
     if len(ratings) > 1 or len(targets) > 1:
         return 'unclear'
     rating = ('up' if ratings[0].lower().startswith('up') else 'down') if ratings else None
-    if rating:
-        grades = re.search(rf'\bto ({RATING}) from ({RATING})\b', title, re.I)
-        if grades:
-            new_grade, old_grade = (g.lower() for g in grades.groups())
-            levels = {'sell': -1, 'hold': 0, 'neutral': 0, 'buy': 1}
-            if new_grade == old_grade:
-                return 'unclear'
-            if new_grade in levels and old_grade in levels:
-                delta = levels[new_grade] - levels[old_grade]
-                if (rating == 'up' and delta <= 0) or (rating == 'down' and delta >= 0):
-                    return 'unclear'
+    if rating and not _consistent_grades(title, rating, RATING):
+        return 'unclear'
     target = None
     if targets:
         match = targets[0]

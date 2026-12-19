@@ -167,6 +167,15 @@ def test_missing_optional_hint_never_rejects_translation(monkeypatch, enabled, e
     ('XYZ upgrades its software', 'unclear'),
     ('Bank (XYZ) Adjusts Price Target on Other to $10 From $12', 'unclear'),
     ('Firm Downgrades XYZ to Buy From Sell', 'unclear'),
+    ('Firm Downgrades XYZ to Outperform From Underperform', 'unclear'),
+    ('Firm Upgrades XYZ to Underweight From Overweight', 'unclear'),
+    ('Firm Downgrades XYZ From Sell To Strong Buy', 'unclear'),
+    ('Firm Upgrades XYZ From Equal-Weight To Overweight', 'rating_up'),
+    ('Firm Downgrades XYZ to Underperform From Neutral', 'rating_down'),
+    ('Firm Upgrades XYZ to Neutral From Overweight', 'unclear'),
+    ('Firm Downgrades XYZ to Market Perform From Outperform', 'rating_down'),
+    ('Bank (xyz) Adjusts Price Target on Other to $10 From $12', 'unclear'),
+    ('Firm Adjusts Price Target on Other ($abc) to $12 From $10', 'unclear'),
 ])
 def test_analyst_source_actions(title, expected):
     assert display_impact(story(title), {'XYZ'}, 'unclear') == expected
