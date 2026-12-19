@@ -213,12 +213,16 @@ def relay(method, path, payload=None, timeout=2):
         conn.close()
 
 
+def _valid_gateway_health(state):
+    return (isinstance(state, dict) and type(state.get('protocol')) is int
+            and state['protocol'] == PROTOCOL and state.get('model') == MODEL
+            and state.get('digest') == DIGEST and type(state.get('capacity')) is int
+            and state['capacity'] == 1 and type(state.get('ready')) is bool)
+
+
 def _admission_state(state):
     """New busy proof is strict; legacy false-ready remains unavailable."""
-    if (not isinstance(state, dict) or type(state.get('protocol')) is not int
-            or state['protocol'] != PROTOCOL or state.get('model') != MODEL
-            or state.get('digest') != DIGEST or type(state.get('capacity')) is not int
-            or state['capacity'] != 1 or type(state.get('ready')) is not bool):
+    if not _valid_gateway_health(state):
         return 'unavailable'
     if 'admission' in state:
         admission = state['admission']
@@ -253,7 +257,14 @@ def wait_for_admission(*, deadline, permitted):
                 raise LocalUnavailable('local_inference_unavailable')
         remaining = deadline - time.monotonic()
         try:
-            state = _admission_state(relay('GET', '/health', timeout=min(2, remaining)))
+            health = relay('GET', '/health', timeout=min(2, remaining))
+            # Legacy health cannot distinguish a busy slot from an outage.
+            # Leave the existing provider's fresh readiness check in charge.
+            if not waited and _valid_gateway_health(health) and 'admission' not in health:
+                if not permitted() or time.monotonic() >= deadline:
+                    raise LocalBusy('local_inference_busy')
+                return False
+            state = _admission_state(health)
         except requests.RequestException:
             failed()
             if openrouter_fallback_enabled():

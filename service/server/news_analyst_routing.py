@@ -32,7 +32,7 @@ _AFTER_RATING = re.compile(
 _MONETARY_TARGET_CHANGE = re.compile(
     rf'^\s*{_RATED_ISSUER}\s+(?P<action>cuts?|lowers?|lowered|reduces?|reduced|'
     rf'raises?|raised|lifts?|lifted|hikes?|hiked|trims?|trimmed)\s+'
-    rf'{_RATED_ISSUER}\s+(?:price\s+)?target\s+to\s+'
+    rf'{_RATED_ISSUER}\s+(?P<label>(?:price\s+)?target|PT)\s+to\s+'
     r'(?P<currency>(?:US|C|A)?[$€£])\s*(?P<new>\d[\d,]*(?:\.\d+)?)\s+from\s+'
     r'(?P=currency)\s*(?P<old>\d[\d,]*(?:\.\d+)?)(?![\d.,]\d)\b', re.I)
 _NON_EQUITY_TARGET = re.compile(
@@ -69,6 +69,9 @@ def is_analyst_update(title, excerpt=''):
     # does not turn an explicit action into a forecast.
     if change := _MONETARY_TARGET_CHANGE.search(headline):
         if _NON_EQUITY_TARGET.search(change[0]):
+            return False
+        if change['label'].lower() == 'pt' and re.search(
+                r'\b(?:physical therapy|prothrombin time|patient|dosage|clinical)\b', change[0], re.I):
             return False
         new = Decimal(change['new'].replace(',', ''))
         old = Decimal(change['old'].replace(',', ''))

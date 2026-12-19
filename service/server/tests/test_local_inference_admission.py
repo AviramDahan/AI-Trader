@@ -289,3 +289,35 @@ def test_review_stage_busy_preserves_real_prior_work_attempt(translation_db):
     assert cache['attempts'] == 1 and cache['status'] == 'working'
     assert diagnostic['category'] == 'admission_busy'
     assert completion.call_count == 2
+
+def test_legacy_precheck_defers_to_normal_provider_route(fixture, monkeypatch):
+    relay, paid, budget, _, _ = fixture
+    monkeypatch.setenv('AI_OPENROUTER_FALLBACK_ENABLED', 'false')
+    legacy = {key: value for key, value in state().items() if key != 'admission'}
+    health = iter([{**legacy, 'ready': False}])
+
+    def invoke(method, path, *args, **kwargs):
+        if (method, path) == ('GET', '/health'):
+            return next(health, legacy)
+        assert (method, path) == ('POST', '/completion')
+        return native(DECISION)
+
+    relay.side_effect = invoke
+    assert not routing.wait_for_admission(deadline=time.monotonic() + 2, permitted=lambda: True)
+    assert final_ai.review([dict(role='user', content='synthetic')], lambda value: value) == DECISION
+    assert relay.call_count == 1 + sum(call.args[0] == 'GET' for call in relay.call_args_list)
+    assert relay.call_args.args[:2] == ('POST', '/completion')
+    paid.assert_not_called()
+    budget.assert_not_called()
+
+def test_legacy_false_ready_still_blocks_generation_without_paid_fallback(fixture, monkeypatch):
+    relay, paid, budget, _, _ = fixture
+    monkeypatch.setenv('AI_OPENROUTER_FALLBACK_ENABLED', 'false')
+    relay.side_effect = None
+    relay.return_value = {key: value for key, value in state(busy=True).items() if key != 'admission'}
+    assert not routing.wait_for_admission(deadline=time.monotonic() + 2, permitted=lambda: True)
+    with pytest.raises(routing.LocalUnavailable):
+        final_ai.review([dict(role='user', content='synthetic')], lambda value: value)
+    assert all(call.args[:2] == ('GET', '/health') for call in relay.call_args_list)
+    paid.assert_not_called()
+    budget.assert_not_called()
