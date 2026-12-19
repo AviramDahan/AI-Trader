@@ -2,7 +2,6 @@
 """Version-bound successor to the protected backup-release install operation."""
 import argparse
 import base64
-import fcntl
 import hashlib
 import json
 import os
@@ -124,6 +123,8 @@ def validate_payload(payload):
 
 def swap(mode, payload):
     """Install/revert under the shared release lock. Never runs a release."""
+    import fcntl
+
     if mode not in ('install', 'revert'):
         raise ValueError('invalid_mode')
     validate_payload(payload)
