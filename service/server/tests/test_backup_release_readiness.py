@@ -37,6 +37,9 @@ def dispatch():
                 print('\t'.join(['c' * 32, work.as_posix(), OLD, '-', 'STARTED']))
             elif '--journal-update' in args:
                 state['phase'] = option('--phase')
+            elif '--verify-backup-policy' in args:
+                assert option('--sha') == SHA and option('--request-id') == 'c' * 32
+                print('active')
             elif '--backup-only' in args:
                 state['backups'] += 1
                 if state.get('fail_prebackup'):
