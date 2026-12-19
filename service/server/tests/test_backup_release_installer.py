@@ -140,3 +140,18 @@ def test_concurrent_release_prevents_install(installer):
         with pytest.raises(BlockingIOError):
             module.swap('install',payload)
     assert snapshot(module)==before
+
+
+def test_root_owned_sticky_lock_directory_is_allowed_but_plain_shared_is_refused(installer,tmp_path,monkeypatch):
+    module,payload,_=installer
+    parent=tmp_path/'lockdir'
+    parent.mkdir()
+    lock=parent/'release'
+    lock.touch(mode=0o600)
+    monkeypatch.setattr(module,'LOCK',lock)
+    parent.chmod(0o777)
+    with pytest.raises(ValueError,match='unprotected_directory'):
+        module.swap('install',payload)
+    parent.chmod(0o1777)
+    assert module.swap('install',payload)=='INSTALLED'
+    assert module.swap('revert',payload)=='REVERTED'

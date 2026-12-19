@@ -36,9 +36,11 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def dir_protected(path):
+def dir_protected(path, *, allow_sticky=False):
     info = path.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID or info.st_mode & 0o022:
+    writable = info.st_mode & 0o022
+    sticky = allow_sticky and info.st_mode & stat.S_ISVTX
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != ROOT_UID or (writable and not sticky):
         raise ValueError('unprotected_directory')
 
 
@@ -128,8 +130,11 @@ def swap(mode, payload):
     if mode not in ('install', 'revert'):
         raise ValueError('invalid_mode')
     validate_payload(payload)
-    for directory in (BIN, DEPLOY, LOCK.parent, DROPIN.parent):
+    for directory in (BIN, DEPLOY, DROPIN.parent):
         dir_protected(directory)
+    # Linux /run/lock is commonly root-owned with the sticky bit. The exact
+    # root-owned lock file is checked and pinned by inode immediately below.
+    dir_protected(LOCK.parent, allow_sticky=True)
     fd = os.open(LOCK, os.O_RDWR | os.O_NOFOLLOW)
     with os.fdopen(fd, 'rb') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
