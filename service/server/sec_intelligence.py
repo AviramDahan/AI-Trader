@@ -996,6 +996,22 @@ def _public_number(value):
     return text.rstrip("0").rstrip(".") if "." in text else text
 
 
+def _report_direction(material):
+    """Compare only the primary metrics actually shown for matched periods."""
+    selected = [material[key] for key in _PUBLIC_PRIMARY if key in material][:3]
+    if len(selected) < 2:
+        return None
+    periods = {(r['start'], r['end'], r['previous']['start'], r['previous']['end']) for r in selected}
+    if len(periods) != 1:
+        return None
+    changes = {r['value'] > r['previous']['value'] for r in selected}
+    if any(r['value'] == r['previous']['value'] for r in selected):
+        return None
+    if len(changes) == 2:
+        return 'report_mixed'
+    return 'report_up' if True in changes else 'report_down'
+
+
 def _public_financial_text(job, evidence):
     material = _public_latest_material(job, evidence.get("comparisons", []))
     selected = [material[key] for key in _PUBLIC_PRIMARY if key in material][:3]
@@ -1190,6 +1206,12 @@ def _enqueue_material_public_alert(job: dict, evidence: dict, at: datetime, conn
         if change:
             priority = f'חשיבות בינונית · {lines[0][2:]} — {change} מול התקופה המקבילה'
     message = add_importance(message, priority)
+    if event_type == 'company_report' and not correction:
+        from telegram_topics import stock_impact_enabled, with_stock_impact
+        if stock_impact_enabled() and news_only():
+            direction = _report_direction(_public_latest_material(job, evidence.get('comparisons', [])))
+            if direction:
+                message = with_stock_impact(message, direction)
     return enqueue_telegram(conn.cursor(), f"sec-intelligence:{job['accession']}",
                             # Keep the durable event contract readable by the
                             # existing recovery/rollback binary. Dispatch derives

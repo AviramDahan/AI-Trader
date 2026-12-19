@@ -90,7 +90,9 @@ def review_symbol(row):
             and not row.get('thesis') and not _UNCERTAIN.search(title)
             and not re.search(r'\bdividends?\b|;', title, re.I)
             and not _POSITIVE.search(title) and not _NEGATIVE.search(title)):
-        return next(iter(verified))
+        from news_analyst_routing import is_analyst_update
+        if not is_analyst_update(title):
+            return next(iter(verified))
     return None
 
 
@@ -113,9 +115,13 @@ def _actor(row, ticker, lead):
 def _review_direction(row, title, ticker):
     review = row.get('_impact_review')
     if (not isinstance(review, str) or len(review) > 220 or review_symbol(row) != ticker
-            or _CONFLICT.search(title)):
+            or (_CONFLICT.search(title) and not review.startswith('mixed|'))):
         return None
     direction, sep, quote = review.partition('|')
+    # A wire footer is not evidence for the actor. Strip only this issuer's own tag.
+    suffix = rf'(?:\s+\${re.escape(ticker)})?(?:\s*\|FJ)?$'
+    title = re.sub(suffix, '', title)
+    quote = re.sub(suffix, '', quote)
     if (not sep or direction not in ('positive', 'negative', 'mixed', 'neutral')
             or not 8 <= len(quote) <= 200 or not title.endswith(' ' + quote)
             or not _actor(row, ticker, title[:-len(quote)].strip(' :*-'))):
@@ -126,6 +132,8 @@ def _review_direction(row, title, ticker):
     # Reject obvious polarity inversions even for an exact source quote.
     if not re.search(r'[a-zA-Z]{3}', quote) or re.search(r'\b(?:to discuss|sets? date|predicts?|previews?|proposes?|'
                                                          r'considering|considers?|weighs?|seeks?|talks|allegedly)\b', quote, re.I):
+        return None
+    if direction == 'mixed' and not re.search(r'\b(?:and|yet)\b', quote, re.I):
         return None
     if direction == 'neutral' and not re.search(r'\b(?:unchanged|maintains?|reaffirms?)\b', quote, re.I):
         return None
@@ -151,6 +159,10 @@ def display_impact(row, shown, stored):
     if not title or len(title) > 500 or _UNCERTAIN.search(title) or ';' in title:
         return stored
     ticker = next(iter(shown))
+    from news_analyst_presentation import analyst_change
+    change = analyst_change(title, ticker)
+    if change:
+        return change
     if re.search(r'\bdividends?\b', title, re.I):
         match = _DIVIDEND.search(title)
         if not match or not _actor(row, ticker, title[:match.start()].strip(' :*-')):
