@@ -80,7 +80,9 @@ backup is never killed to make the paused check pass.
 
 The normal managed encrypted backup still runs once for this release attempt.
 It must pass the existing remote proof, format, freshness and identity gates.
-Retries join the original managed request under its existing lock. A stale,
+Retries join the original managed request under its existing lock. The journal
+pins the verified backup record for the exact release, attempt and image, and
+rechecks integrity and freshness immediately before replacing writers. A stale,
 missing or incompatible proof cannot admit writer replacement. No backup
 lock is forced. Forward and rollback both verify that the pinned recurring
 backup remains stopped. The active-backup release path retains its existing

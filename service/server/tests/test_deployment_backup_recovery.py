@@ -167,6 +167,7 @@ def test_actual_old_binary_not_schema_or_last_release_marker_controls_rollback(m
     assert len(commands) == 2
     assert all(command[command.index('--network') + 1] == 'none' and '--read-only' in command for command in commands)
 
+@pytest.mark.skipif(sys.platform == 'win32', reason='Durable journal requires Linux directory fsync')
 @pytest.mark.parametrize('paused', [False, True])
 def test_release_journal_pins_recurring_backup_policy(tmp_path, monkeypatch, paused):
     release = load_file(ROOT / 'deploy/hetzner-pull.py', '_backup_policy_release', monkeypatch)
@@ -210,6 +211,51 @@ def test_release_journal_pins_recurring_backup_policy(tmp_path, monkeypatch, pau
         marker.write_text('{"phase":"PAUSED"}')
         with pytest.raises(ValueError, match='release_backup_policy_changed'):
             release.verify_backup_policy(attempt)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Durable journal requires Linux directory fsync')
+@pytest.mark.parametrize('change', ['none', 'stale', 'other_image', 'other_request', 'modified'])
+def test_paused_release_rechecks_exact_backup_at_writer_boundary(tmp_path, monkeypatch, change):
+    from datetime import datetime, timedelta, timezone
+
+    release = load_file(ROOT / 'deploy/hetzner-pull.py', '_delivery_proof_release', monkeypatch)
+    monkeypatch.setattr(release, 'ROOT', tmp_path)
+    monkeypatch.setattr(release, 'protected_bytes', lambda path, limit: path.read_bytes())
+    monkeypatch.setattr(release, 'backup_pause_proof', lambda: {'test': 'paused'})
+    monkeypatch.setattr(release, 'image_identity', lambda image, sha: {'test': image})
+    attempt = '1' * 32
+    image = 'sha256:' + 'f' * 64
+    now = datetime.now(timezone.utc)
+    stamp = lambda seconds: (now - timedelta(seconds=seconds)).isoformat()
+    journal = tmp_path / 'deployment-attempt.json'
+    journal.write_text(json.dumps(dict(attempt_id=attempt, sha=SHA, backup_pause={'test': 'paused'},
+        started_at=stamp(4000), new_image=image, phase='PREDEPLOY_PENDING')))
+    requests = tmp_path / 'backup-requests'
+    requests.mkdir()
+    record_path = requests / (attempt + '.json')
+    record = dict(state='VERIFIED_COMPLETE', requested_at=stamp(3990),
+        spec={**release.backup_spec(SHA, image, attempt), 'image_identity': {'test': image}},
+        proof=dict(snapshot_id='a' * 64, recovery_format=7, managed_request=dict(
+            request_id=attempt, build_sha=SHA, predeploy=True, remote_commit='b' * 40,
+            started_at=stamp(3980), finished_at=stamp(1))))
+    record_path.write_text(json.dumps(record))
+    release.journal_update(SHA, attempt, 'PREDEPLOY_VERIFIED', image)
+    if change == 'stale':
+        record['proof']['managed_request']['finished_at'] = stamp(1801)
+    elif change == 'other_image':
+        record['spec']['image_id'] = 'sha256:' + 'a' * 64
+    elif change == 'other_request':
+        record['proof']['managed_request']['request_id'] = '2' * 32
+    elif change == 'modified':
+        record['proof']['managed_request']['remote_commit'] = 'c' * 40
+    record_path.write_text(json.dumps(record))
+    if change == 'none':
+        release.journal_update(SHA, attempt, 'REPLACING', image)
+        assert json.loads(journal.read_text())['phase'] == 'REPLACING'
+    else:
+        with pytest.raises(ValueError, match='release_managed_backup_'):
+            release.journal_update(SHA, attempt, 'REPLACING', image)
+        assert json.loads(journal.read_text())['phase'] == 'PREDEPLOY_VERIFIED'
 
 
 @pytest.mark.parametrize('requested,problem', [

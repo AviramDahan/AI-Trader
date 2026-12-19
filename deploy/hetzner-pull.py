@@ -813,6 +813,32 @@ def journal_begin(sha, old, preserve_backup_pause=False):
     return value
 
 
+def verified_paused_backup_record(attempt, image):
+    """Read and revalidate the exact durable managed proof before writer drain."""
+    spec = backup_spec(attempt['sha'], image, attempt['attempt_id'])
+    directory = ROOT / 'backup-requests'
+    raw = protected_bytes(directory / (spec['request_id'] + '.json'), 65536)
+    record = strict_json(raw)
+    expected = {**spec, 'image_identity': image_identity(image, spec['build_sha'])}
+    if record.get('state') != 'VERIFIED_COMPLETE' or record.get('spec') != expected:
+        raise ValueError('release_managed_backup_record_mismatch')
+    proof = record['proof']
+    managed = proof['managed_request']
+    if (managed.get('request_id') != spec['request_id']
+            or managed.get('build_sha') != spec['build_sha'] or managed.get('predeploy') is not True
+            or not re.fullmatch('[0-9a-f]{64}', proof.get('snapshot_id', ''))
+            or not re.fullmatch('[0-9a-f]{40}', managed.get('remote_commit', ''))
+            or type(proof.get('recovery_format')) is not int
+            or not 1 <= proof['recovery_format'] <= 10):
+        raise ValueError('release_managed_backup_proof_mismatch')
+    started, finished = aware(managed['started_at']), aware(managed['finished_at'])
+    now = datetime.now(timezone.utc)
+    if (not aware(attempt['started_at']) <= aware(record['requested_at']) <= started <= finished <= now
+            or (now - finished).total_seconds() > BACKUP_PROOF_MAX_AGE):
+        raise ValueError('release_managed_backup_expired_or_invalid')
+    return hashlib.sha256(raw).hexdigest()
+
+
 def journal_update(sha, attempt_id, phase, image):
     if phase not in PHASES:
         raise ValueError('invalid_release_phase')
@@ -827,6 +853,12 @@ def journal_update(sha, attempt_id, phase, image):
         if value.get('new_image') and value['new_image'] != image:
             raise ValueError('release_image_changed')
         value['new_image'] = image
+    if value.get('backup_pause') and phase in ('PREDEPLOY_VERIFIED', 'REPLACING'):
+        proof_digest = verified_paused_backup_record(value, value['new_image'])
+        if phase == 'PREDEPLOY_VERIFIED':
+            value['verified_backup_record_sha256'] = proof_digest
+        elif proof_digest != value.get('verified_backup_record_sha256'):
+            raise ValueError('release_managed_backup_record_changed')
     value.update(phase=phase, updated_at=utc())
     atomic_json(path, value)
 
