@@ -126,7 +126,8 @@ def test_typed_message_identity_is_bounded(bad):
     assert posts.extract(message(number=bad), AT)[0] is None
 
 
-@pytest.mark.parametrize('bad', [AT+timedelta(seconds=1), AT-timedelta(minutes=6), AT.replace(tzinfo=None)])
+@pytest.mark.parametrize('bad', [AT+timedelta(seconds=1), AT-timedelta(minutes=6), AT.replace(tzinfo=None)],
+                         ids=['future', 'before-activation', 'naive'])
 def test_future_pre_activation_or_naive_source_time_rejected(bad):
     assert posts.extract(message(date=bad), AT)[0] is None
 
@@ -152,7 +153,9 @@ def test_url_expansion_cannot_silently_clip_retained_last_clause():
     ('truth_url', 'https://t.me/real_DonaldJTrump/19?other=1'),
     ('truth_url', 'https://truthsocial.com/@realDonaldTrump/117500000000000777'),
     ('relay_channel_id', '1462338131'), ('relay_message_id', True),
-    ('source_verification', 'primary_verified'), ('original_published_at', AT.isoformat()),
+    ('source_verification', 'primary_verified'),
+    # Keep the live clock input but not its per-process timestamp in the pytest ID.
+    pytest.param('original_published_at', AT.isoformat(), id='original_published_at-current-clock'),
     ('publication_policy', 'original_relay_v1'), ('is_repost', True),
 ])
 def test_retained_identity_or_provenance_tamper_rejected(key, value):

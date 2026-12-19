@@ -1,5 +1,6 @@
 """Execute the workflow's exact inline observer with synthetic time/I/O only."""
 import builtins
+import importlib.util
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -51,6 +52,9 @@ class Clock:
         self.now = 0.0
         self.sleeps = []
 
+    def time(self):
+        return 1800000000 + self.now
+
     def monotonic(self):
         return self.now
 
@@ -70,6 +74,9 @@ class Response:
         self.read_sizes = []
         self.closed = False
         self.offset = 0
+
+    def geturl(self):
+        return ENDPOINT
 
     def __enter__(self):
         return self
@@ -92,7 +99,7 @@ def payload(build=SHA, marker=SHA):
     return json.dumps({"build_sha": build, "deployed_sha": marker}).encode()
 
 
-def execute(responder, source=None):
+def execute(responder, source=None, *, env=None):
     """Responder may only construct synthetic Response objects or raise."""
     clock = Clock()
     calls, responses, printed = [], [], []
@@ -106,7 +113,7 @@ def execute(responder, source=None):
         return response
 
     fake_urllib = SimpleNamespace(request=SimpleNamespace(urlopen=urlopen))
-    modules = {"os": SimpleNamespace(environ={"SHA": SHA}), "json": json,
+    modules = {"os": SimpleNamespace(environ={"SHA": SHA, **(env or {})}), "json": json,
                "time": clock, "urllib.request": fake_urllib}
 
     def import_fixture(name, *_args, **_kwargs):
@@ -261,8 +268,8 @@ def test_parsing_time_is_checked_before_success(monkeypatch):
     real_loads = json.loads
     current_clock = []
 
-    def slow_parse(raw):
-        data = real_loads(raw)
+    def slow_parse(raw, **kwargs):
+        data = real_loads(raw, **kwargs)
         current_clock[0].now = WINDOW
         return data
 
@@ -300,7 +307,15 @@ for (let n=0;n<60;n++) {
 }
 throw new Error('CI not complete; no deployment');
 """
-    assert observer["env"] == {"SHA": "${{ github.event.workflow_run.head_sha }}"}
+    assert observer["env"] == {
+        "SHA": "${{ github.event.workflow_run.head_sha }}",
+        "READINESS_ID": "${{ github.event.workflow_run.id }}",
+        "READINESS_ATTEMPT": "${{ github.event.workflow_run.run_attempt }}",
+        "APP_ONLY_RECEIPTS": "${{ vars.AI_TRADER_APP_ONLY_RECEIPTS }}",
+    }
+    assert list(document["jobs"]) == ["deploy"]
+    assert "continue-on-error" not in job and "continue-on-error" not in observer
+    assert "if" not in observer and "shell" not in observer
     assert "uses" not in observer  # Inline: no new checkout/script trust surface.
 
 
@@ -328,3 +343,132 @@ def test_execution_harness_denies_nonallowlisted_imports_and_file_io():
         execute(forbidden, source="import socket")
     with pytest.raises(AssertionError, match="forbids real"):
         execute(forbidden, source="open('not-a-real-file')")
+
+
+# This is an explicit future projection contract, not an installed journal.
+ENABLED = {"APP_ONLY_RECEIPTS": "v1", "READINESS_ID": "49000000001", "READINESS_ATTEMPT": "2"}
+PAUSED = "Application updated, backups paused. Full deployment not verified."
+ERROR = "::error title=Application updated, backups paused::Full deployment not verified."
+
+
+@pytest.fixture
+def projector():
+    spec = importlib.util.spec_from_file_location("app_only_receipt", ROOT / "deploy/app_only_receipt.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.project
+
+
+def observation():
+    shared = dict(phase="APP_COMPLETE_BACKUP_PAUSED", sha=SHA, attempt_id="c" * 32,
+                  image_id="sha256:" + "d" * 64, readiness_run_id=49000000001, readiness_run_attempt=2)
+    healthy = dict.fromkeys(("api", "scanner", "monitor", "telegram"), shared["image_id"])
+    current = dict(shared, failed_or_superseded=False, backups_paused=True, candidate_verified=True,
+                   started_at=1799999700, observed_at=1800000000, healthy_role_images=healthy)
+    return current, dict(shared, completed_at=1799999990)
+
+
+def health(projector):
+    receipt = projector(*observation(), now=1800000000)
+    assert receipt is not None
+    return dict(status="ok", timestamp="2027-01-15T08:00:00Z", build_sha=SHA,
+                deployed_sha=OLD_SHA, app_only_release=receipt)
+
+
+def observe(data, env=ENABLED, *, status=200):
+    raw = data if type(data) is bytes else json.dumps(data).encode()
+    return execute(lambda clock, call: Response(clock, raw, status=status), env=env)
+
+
+def test_projected_paused_release_stops_first_poll_redacted_and_nonzero(projector):
+    data = health(projector)
+    assert "c" * 32 not in json.dumps(data) and "sha256:" not in json.dumps(data)
+    result = observe(data)
+    assert result.failure == PAUSED and result.printed == [ERROR]
+    assert not result.namespace["verified"] and result.clock.now == 0
+    assert len(result.calls) == 1 and result.responses[0].closed
+    assert result.responses[0].read_sizes == [MAX_BODY + 1]
+
+
+@pytest.mark.parametrize(("record", "key", "value"), [
+    (0, "failed_or_superseded", True), (0, "failed_or_superseded", None),
+    (0, "candidate_verified", False), (0, "healthy_role_images", {}),
+    (0, "backups_paused", 1), (0, "phase", "ROLLING_BACK"), (0, "observed_at", 1799999939),
+    (1, "phase", "FAILED"), (1, "phase", "COMMITTING"), (1, "phase", "ROLLED_BACK"),
+    (1, "attempt_id", "e" * 32), (1, "image_id", "sha256:" + "e" * 64),
+    (1, "sha", OLD_SHA), (1, "completed_at", 1799999600), (1, "completed_at", 1800000001),
+    (1, "readiness_run_attempt", True), (1, "readiness_run_id", 49000000002),
+])
+def test_private_projection_rejects_stale_failed_or_unrelated_evidence(projector, record, key, value):
+    records = observation()
+    records[record][key] = value
+    assert projector(*records, now=1800000000) is None
+
+
+def test_every_private_field_required_and_one_wrong_role_fails(projector):
+    for index, row in enumerate(observation()):
+        for key in row:
+            records = observation()
+            del records[index][key]
+            assert projector(*records, now=1800000000) is None
+    records = observation()
+    records[0]["healthy_role_images"]["telegram"] = "sha256:" + "e" * 64
+    assert projector(*records, now=1800000000) is None
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("version", True), ("phase", "FAILED"), ("phase", "APP_STARTING"), ("build_sha", OLD_SHA),
+    ("backups_paused", 1), ("readiness_run_id", 1), ("readiness_run_attempt", 1),
+    ("current_attempt_sha256", "e" * 64), ("completed_attempt_sha256", None),
+    ("observed_at", 1799999939), ("observed_at", 1800007000), ("observed_at", True),
+    ("extra", "raw journal data must never appear"),
+])
+def test_invalid_receipt_cannot_end_the_existing_poll(projector, key, value):
+    data = health(projector)
+    data["app_only_release"][key] = value
+    result = observe(data)
+    assert_failed_closed(result)
+    assert result.clock.now == WINDOW
+
+
+def test_every_receipt_field_required(projector):
+    for key in health(projector)["app_only_release"]:
+        data = health(projector)
+        del data["app_only_release"][key]
+        assert_failed_closed(observe(data))
+
+
+def test_opt_in_origin_and_real_http_success_are_required(projector):
+    data = health(projector)
+    for key in ENABLED:
+        assert_failed_closed(observe(data, {k: v for k, v in ENABLED.items() if k != key}))
+    assert_failed_closed(observe(data, status=503))
+
+    def redirected(clock, call):
+        reply = Response(clock, json.dumps(data).encode())
+        reply.geturl = lambda: "https://unexpected.invalid/health"
+        return reply
+
+    assert_failed_closed(execute(redirected, env=ENABLED))
+
+
+def test_ambiguous_or_false_200_never_claims_application_or_full_success(projector):
+    data = health(projector)
+    for overrides in (dict(status="failed"), dict(build_sha=OLD_SHA), dict(deployed_sha=None),
+                      dict(deployed_sha=SHA), dict(app_only_release=None, deployed_sha=SHA)):
+        assert_failed_closed(observe({**data, **overrides}))
+    for key in ("status", "build_sha", "deployed_sha", "app_only_release"):
+        assert_failed_closed(observe({k: v for k, v in data.items() if k != key}))
+    assert_failed_closed(observe({"build_sha": SHA, "deployed_sha": SHA, "status": "error"}))
+    assert_failed_closed(observe(b'{"app_only_release":null,' + json.dumps(data).encode()[1:]))
+    assert_failed_closed(observe(b'{"status":NaN,' + payload()[1:]))
+
+
+def test_enabled_conventional_release_can_still_converge_or_reach_deadline(projector):
+    body = json.dumps(health(projector)).encode()
+    delayed = execute(lambda clock, call: Response(clock, payload(marker=OLD_SHA if clock.now < 20 else SHA)),
+                      env=ENABLED)
+    assert delayed.failure is None and delayed.clock.now == 20
+    assert delayed.printed == ["Backend deployment and all-role readiness PASS: " + SHA]
+    late = execute(lambda clock, call: Response(clock, body, read_seconds=WINDOW), env=ENABLED)
+    assert_failed_closed(late)

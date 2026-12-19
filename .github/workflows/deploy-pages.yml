@@ -37,6 +37,12 @@ jobs:
           cp dist/index.html dist/market/index.html
           touch dist/.nojekyll
           jq -n --arg url "$PUBLIC_BACKEND_URL" '{backend_url: $url}' > dist/runtime-config.json
+      - name: Verify frontend before publishing
+        working-directory: service/frontend
+        run: |
+          node test-signal-presentation.cjs
+          npm run test:research
+          npm run test:activity
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

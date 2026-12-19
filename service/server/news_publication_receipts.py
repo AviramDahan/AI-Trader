@@ -31,6 +31,8 @@ _PAST_ACTIONS = {
 _ACTION = re.compile(r'\b(?:' + '|'.join(_PAST_ACTIONS) + r')\b')
 _NUMBER = re.compile(r'(?<![\d.])[+-]?\d+(?:,\d{3})*(?:\.\d+)?')
 _TICKER = re.compile(r'[A-Z][A-Z0-9.-]{0,14}')
+_PAYMENT = re.compile(r'\bpay (?:us)?\$\s*(' + _NUMBER.pattern + r')\s*(billion|bln|bn|b|million|mln|mn|m)\b')
+_PAYMENT_HE = re.compile(r'\b(?:תשלם|ישלם|לשלם)\s+(?:(' + _NUMBER.pattern + r')\s+)?(מיליארד|מיליון)\s+דולר\b')
 
 
 def _hash(value):
@@ -48,6 +50,28 @@ def _headline(value):
 
 def _numbers(value):
     return {Decimal(item.replace(',', '')) for item in _NUMBER.findall(value)}
+
+
+def _watchlist_payment(title, visible, audience):
+    """Require the complete payment claim, not an issuer/amount similarity key."""
+    from news_event_evidence import reported_company_development
+
+    claim = re.sub(r'^exclusive\s*[:–—-]\s*', '', title)
+    if len(audience) == 1:
+        claim = claim.removesuffix(' $' + audience[0].casefold()).rstrip('.')
+    amount = _PAYMENT.search(claim)
+    shown = _PAYMENT_HE.search(visible)
+    if not amount or not shown or _NUMBER.findall(claim) != [amount[1]]:
+        return ''
+    # Hebrew can express "$1 billion" without a digit. Require the matching
+    # unit in the payment itself and decline any additional figures.
+    if _NUMBER.findall(visible) != ([shown[1]] if shown[1] else []):
+        return ''
+    unit = 'מיליארד' if amount[2].startswith('b') else 'מיליון'
+    if shown[2] != unit or _numbers(amount[1]) != _numbers(shown[1] or '1'):
+        return ''
+    fact = reported_company_development(claim)
+    return claim if fact and fact.kind == 'quantified_enforcement_payment' else ''
 
 
 def _stamp(at):
@@ -79,17 +103,22 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     excerpt = facts['source_excerpt']
     comparison = release_comparison(facts['title'])
     market_event = confirmed_market_event(facts['title']) if topic == 'market_news' else None
-    if (not binding or not title or _CORRECTION.search(title + ' ' + excerpt)
-            or not (comparison or market_event or (len(title.split()) >= 6 and FACT.search(title)))):
+    if not binding or not title or _CORRECTION.search(title + ' ' + excerpt):
         return None
     from news_pipeline import _published_time
     from telegram_topics import without_news_metadata
 
     published_at = _published_time(facts['published_at'])
     visible = re.sub(r'https?://\S+', '', without_news_metadata(shown))
-    if not published_at or not visible.strip() or not _numbers(title) <= _numbers(visible):
+    if not published_at or not visible.strip():
         return None
     detail = _plain(excerpt) if has_source_detail(facts['title'], excerpt) else ''
+    audience = sorted(set(tickers)) if topic in _PERSONAL else []
+    payment = _watchlist_payment(title, visible, audience) if topic == 'watchlist_news' and not detail else ''
+    if not (comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
+        return None
+    if not payment and not _numbers(title) <= _numbers(visible):
+        return None
     structured = ''
     if comparison and not detail and comparison.period:
         structured = _hash('|'.join(str(value.normalize()) if isinstance(value, Decimal) else str(value)
@@ -100,8 +129,8 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
         figures = '|'.join(str(number.normalize()) for number in sorted(_numbers(title)))
         structured = _hash('|'.join((market_event.kind, *market_event.identity, figures)))
     return dict(binding=binding, epoch=epoch, day=published_at.date().isoformat(),
-                audience=sorted(set(tickers)) if topic in _PERSONAL else [],
-                title=_hash(title), detail=_hash(detail) if detail else '',
+                audience=audience,
+                title=_hash(payment or title), detail=_hash(detail) if detail else '',
                 visible=_hash(_plain(visible)), structured=structured)
 
 

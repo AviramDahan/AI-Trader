@@ -104,3 +104,48 @@ def test_final_message_distinguishes_recovery_rejection_and_terminal():
     assert 'כשל סופי' in message('failed','completion_failed',calls)
     unsafe=message('failed','SECRET',[dict(stage='SECRET',success=False,failure_reason='SECRET')])
     assert 'SECRET' not in unsafe
+
+
+@pytest.mark.parametrize("usage,expected", [
+    (["malformed"], (None, None, None, None)),
+    ({"prompt_tokens": 0, "completion_tokens": 3.0, "cost": 0,
+      "completion_tokens_details": {"reasoning_tokens": 1}}, (0, 3, 1, 0)),
+    ({"prompt_tokens": 2**63, "completion_tokens": 1, "cost": 10**400},
+     (None, 1, None, None)),
+    ({"prompt_tokens": 8, "completion_tokens": 3, "completion_tokens_details": "bad",
+      "cost": .002}, (8, 3, None, .002)),
+    ({"prompt_tokens": True, "completion_tokens": -3,
+      "completion_tokens_details": {"reasoning_tokens": float("inf")}, "cost": "not-cost"},
+     (None, None, None, None)),
+])
+def test_malformed_usage_cannot_hide_valid_completion(provider, monkeypatch, usage, expected):
+    alert, db = provider
+    reply = response('{"ok":true}')
+    reply.json.return_value.update(usage=usage, id="fixture-id")
+    post = Mock(return_value=reply)
+    monkeypatch.setattr(ai_provider.requests, "post", post)
+    sink = {}
+    assert ai_provider.json_completion("test", {}, max_attempts=1, usage_sink=sink) == {"ok": True}
+    post.assert_called_once()
+    alert.assert_not_called()
+    keys = ("input_tokens", "output_tokens", "reasoning_tokens", "cost")
+    assert tuple(sink[k] for k in keys) == expected
+    assert sink["request_id"] == "fixture-id"
+    args = db.__enter__.return_value.execute.call_args.args[1]
+    assert args[4:8] == expected and args[12] == "fixture-id"
+
+
+def test_malformed_usage_cannot_mask_original_schema_failure(provider, monkeypatch):
+    alert, db = provider
+    reply = response("not JSON")
+    reply.json.return_value.update(usage=["malformed"], id={"invalid": "id"})
+    post = Mock(return_value=reply)
+    monkeypatch.setattr(ai_provider.requests, "post", post)
+    sink = {}
+    with pytest.raises(ValueError, match="invalid_json"):
+        ai_provider.json_completion("test", {}, max_attempts=1, usage_sink=sink)
+    post.assert_called_once()
+    alert.assert_not_called()
+    args = db.__enter__.return_value.execute.call_args.args[1]
+    assert args[4:8] == (None, None, None, None) and args[12] is None
+    assert "invalid_json" in args[11] and sink["request_id"] is None
