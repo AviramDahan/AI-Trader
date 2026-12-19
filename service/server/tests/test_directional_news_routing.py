@@ -325,3 +325,57 @@ def test_source_report_header_determines_canonical_destination_key(canonical,iso
         source.update(title='Synthetic Inc. reports Q3 revenue of 100 million dollars',event_type='earnings')
     event.update(title=event['sources'][0]['title'],event_type='earnings')
     assert runtime.general_publication_keys(event,record['evidence_version'],'important_stock_news',result) == publication_keys(event,record['evidence_version'],['fixture',456])
+
+
+@pytest.mark.parametrize('sentiment,label', [('positive','🟢 השפעה חיובית'),
+                                           ('negative','🔴 השפעה שלילית'),
+                                           ('unclear','⚪ השפעה לא ברורה')])
+def test_stock_impact_retires_directional_topics_without_replay(isolated, dispatch, monkeypatch, sentiment, label):
+    import scanner_engine
+
+    monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED','true')
+    monkeypatch.setenv('TELEGRAM_MARKET_NEWS_THREAD_ID','100')
+    legacy(isolated, sentiment=sentiment)
+    assert scanner_engine.process_telegram_outbox()['sent'] == 1
+    data = dispatch.post.call_args.kwargs['data']
+    assert data['message_thread_id'] == 100
+    assert label in data['text']
+    assert scanner_engine.process_telegram_outbox()['sent'] == 0
+
+
+def test_consolidation_retires_only_the_dedicated_sec_route(dispatch, monkeypatch):
+    import stock_scanner
+    from telegram_topics import thread_id_for_event
+
+    monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED','true')
+    assert thread_id_for_event('sec_intelligence') is None
+    assert thread_id_for_event('company_report') == 456
+    assert thread_id_for_event('watchlist_news') == 300
+    result = stock_scanner.send_telegram('SEC evidence fixture', {'telegram_enabled': True}, 'sec_intelligence')
+    assert json.loads(result)['terminal']
+    dispatch.post.assert_not_called()
+
+
+def test_stock_impact_keeps_the_original_headline_and_one_label(monkeypatch):
+    from telegram_topics import with_stock_impact
+
+    monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED','true')
+    label = '🔴 השפעה שלילית'
+    message = with_stock_impact('כותרת\nתיאור', 'negative')
+    assert message.splitlines() == ['כותרת', label, 'תיאור']
+    assert with_stock_impact(message, None) == message
+
+
+def test_stock_impact_preserves_earnings_route_and_skips_general_market(dispatch, monkeypatch):
+    import stock_scanner
+
+    monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED','true')
+    config = {'telegram_enabled': True}
+    assert stock_scanner.send_telegram('Synthetic reported Q3 revenue of 100 million dollars',
+                                       config, 'stock_news', stock_direction='positive') == 'sent'
+    data = dispatch.post.call_args.kwargs['data']
+    assert data['message_thread_id'] == 456
+    assert '🟢 השפעה חיובית' in data['text']
+
+    assert stock_scanner.send_telegram('Synthetic market bulletin', config, 'market_news') == 'sent'
+    assert 'השפעה' not in dispatch.post.call_args.kwargs['data']['text']

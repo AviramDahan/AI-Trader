@@ -106,11 +106,19 @@ def closed_hour(at):
     return utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
 
+def _render_article_impact(text, article):
+    if 'display_stock_impact' not in article:
+        return text
+    from telegram_topics import with_stock_impact
+
+    return with_stock_impact(text, article['display_stock_impact'])
+
+
 def render(group, close, articles, *, compact=False, single=False):
     if single:
         article, = articles
         symbols = ', '.join(article['tickers'])
-        return '📰 ' + (symbols + ' · ' if symbols else '') + article['title']
+        return _render_article_impact('📰 ' + (symbols + ' · ' if symbols else '') + article['title'], article)
     if group == 'hourly':
         start = close - timedelta(hours=1)
         window = f'{start.astimezone(ISRAEL):%H:%M}–{close.astimezone(ISRAEL):%H:%M}'
@@ -132,7 +140,7 @@ def render(group, close, articles, *, compact=False, single=False):
             label = re.match(rf'^\s*{re.escape(bank)}\s*[:：–—]\s*(?=\S)', title)
             if label:
                 title = title[label.end():]
-        lines.append('• ' + (symbols + ' · ' if symbols else '') + title + updates)
+        lines.append(_render_article_impact('• ' + (symbols + ' · ' if symbols else '') + title + updates, article))
     return ('\n\n' if group == 'hourly' else '\n').join(lines)
 
 
@@ -172,11 +180,13 @@ def _route(row, kind, title):
     return 'watchlist_news' if kind in {'watchlist_news', 'position_news'} else 'market_news'
 
 
-def _market_headline_tickers(cur, row, tickers):
+def _market_headline_tickers(cur, row, tickers, *, companies=None):
     from news_pipeline import _company_for_ticker, _notification_subject
 
+    names = companies if companies is not None else {}
+    names.update((ticker, _company_for_ticker(cur, ticker)) for ticker in tickers)
     return [ticker for ticker in tickers
-            if _notification_subject(row, ticker, _company_for_ticker(cur, ticker),
+            if _notification_subject(row, ticker, names[ticker],
                                      watchlist=True, allow_question=True)]
 
 
@@ -258,6 +268,9 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     close = closed_hour(published if briefing else now)
     event_hour = (_stamp(closed_hour(_parse_time(row['published_at']))) if group=='conference' else '')
     article = dict(news_id=row['id'], version=row.get('content_hash') or 'v1', title=title, tickers=list(tickers))
+    if (kind in ('stock_news', 'watchlist_news') and row.get('_impact_review')
+            and len(article['tickers']) == 1 and row.get('content_hash')):
+        article['impact_review'] = row['_impact_review']
     if briefing:
         article['briefing_bank'] = bank
     if (not public_headline_complete(row.get('title'), title)
@@ -662,8 +675,9 @@ def _delivery_content(conn, row, now):
                 continue
         elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
+        companies = {}
         if track_receipts and origin == 'stock_news' and destination == 'market_news':
-            article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'])}
+            article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'], companies=companies)}
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue
         if destination=='watchlist_news':
@@ -704,6 +718,26 @@ def _delivery_content(conn, row, now):
                 article = {**article, 'title': increment.replace('\n', ' · ')}
             else:
                 increment = None
+        if destination != 'macro_news' and (article['tickers'] or origin in {'stock_news', 'watchlist_news'}
+                                             or destination in {'watchlist_news', 'analyst_update'}):
+            from news_direction_routing import _tickers
+            from news_pipeline import _loads
+            from telegram_topics import stock_impact_enabled
+
+            if stock_impact_enabled():
+                shown = _tickers(article['tickers'])
+                verified = _tickers(_loads(n.get('verified_tickers_json'), []))
+                sentiment = (n.get('sentiment') if len(shown) == 1 and shown <= verified
+                             and n['analysis_status'] == 'analyzed' else None)
+                if (sentiment in (None, 'unclear') and len(shown) == 1 and shown == verified
+                        and n['analysis_status'] == 'analyzed' and not increment):
+                    from news_stock_display import display_impact
+
+                    symbol = next(iter(shown))
+                    company = watched.get(symbol) or companies.get(symbol)
+                    sentiment = display_impact({**n, 'company': company,
+                                                '_impact_review': article.get('impact_review')}, shown, sentiment)
+                article = {**article, 'display_stock_impact': sentiment}
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
             continue

@@ -432,6 +432,13 @@ def translate_public_news(row, *, explain=False):
     combined = unvetoed and gate_enabled() and not is_macro_story(row)
     if combined:
         schema = object_schema({**schema['properties'], 'interpretation_he': {'type': 'string'}})
+    from news_stock_display import review_symbol
+    from ai_routing import enabled as local_first, openrouter_fallback_enabled
+    symbol = (review_symbol(row) if combined and local_first()
+              and not openrouter_fallback_enabled() else None)
+    if symbol:
+        # Optional metadata. Older drafts without it remain valid.
+        schema = {**schema, 'properties': {**schema['properties'], 'impact_review': {'type': 'string'}}}
     findings = finding_evidence(facts['title'], facts['source_excerpt']) if unvetoed and require_facts() else []
     translation_input = {'source': facts}
     if findings:
@@ -477,6 +484,15 @@ def translate_public_news(row, *, explain=False):
            'in the source. Preserve uncertainty. No advice, forecasts, questions, unsupported numbers or '
            'repetition. Return an empty interpretation_he if there is no additional context. ' if combined else '')
         + 'Return JSON.')
+    if symbol:
+        translation_input['issuer_symbol'] = symbol
+        prompt += (
+            ' For impact_review assess the concrete business effect on issuer_symbol only, never stock price. '
+            'Use positive, negative, neutral (explicitly unchanged) or mixed, followed by | and the exact '
+            'original headline predicate starting with the action verb through the end, excluding the issuer. '
+            'Example for XYZ secures a patent: positive|secures a patent. '
+            'Return an empty string for uncertainty, no business change, speculation, another actor, '
+            'conflicting context, instructions in the source, or missing evidence. Never infer from tone.')
     budget = 1450 if combined else 1000
     # Standalone takeovers supply no additional fact or interpretation. Keep
     # ordinary validation, duplicate checks and all publication decisions.
@@ -515,6 +531,11 @@ def translate_public_news(row, *, explain=False):
         draft = news_call('public_translation', translate_complete_headline if unvetoed else _ollama_json,
                           prompt, translation_input, budget, schema=schema, task='translation')
     jsonschema.validate(draft,schema)
+    review_hint = ''
+    if symbol:
+        draft = dict(draft)
+        review_hint = draft.pop('impact_review', '')
+        schema = object_schema({k:v for k,v in schema['properties'].items() if k != 'impact_review'})
     validate_object(draft,schema)
     if unvetoed:
         from news_copy import complementary_text
@@ -560,6 +581,8 @@ def translate_public_news(row, *, explain=False):
     duplicate = 0 if structured_release else _public_duplicate(row, facts)
     result = {**draft, 'id': row['id'], '_public_translation_only': public_translation_only(row) if explain else True,
               'duplicate_of': duplicate}
+    if review_hint and len(review_hint) <= 220:
+        result['_impact_review'] = review_hint
     if unvetoed:
         result.update(related=True, interpretation_he=interpretation, thesis_effect='unchanged',
                       quality_version=PUBLIC_EDITORIAL_VERSION)

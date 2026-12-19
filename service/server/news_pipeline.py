@@ -1623,7 +1623,8 @@ def _compact_stock_notice(row, *, heading, personal=False):
     direction = {'positive': 'חיובית', 'negative': 'שלילית', 'mixed': 'מעורבת',
                  'neutral': 'ניטרלית'}.get(row.get('impact'))
     subject = f"סימול: {row['ticker']} · {heading}"
-    if direction:
+    from telegram_topics import stock_impact_enabled, with_stock_impact
+    if direction and not stock_impact_enabled():
         subject += f' · השפעה אפשרית {direction}'
     lines = [subject, f'כותרת: {title}']
     if summary:
@@ -1638,11 +1639,21 @@ def _compact_stock_notice(row, *, heading, personal=False):
         if 0 < len(interpretation) <= 220:
             lines.extend(('', f'פרשנות AI: {interpretation}'))
     lines.append(f"פורסם: {_publication_time_he(row['published_at'])}")
-    return _notice_importance('\n'.join(lines), row)
+    return with_stock_impact(_notice_importance('\n'.join(lines), row), row.get('impact'))
 
 
 def _news_alert_message(row: dict[str, Any]) -> str:
     return _compact_stock_notice(row, heading='חדשות לפוזיציה פתוחה', personal=True)
+
+
+def _public_display_impact(row):
+    from news_stock_display import display_impact
+    from telegram_topics import stock_impact_enabled
+
+    stored = row.get('impact')
+    if not stock_impact_enabled():
+        return stored
+    return display_impact(row, {row.get('ticker')}, stored)
 
 
 def _watchlist_alert_message(row: dict[str, Any]) -> str:
@@ -1657,7 +1668,8 @@ def _watchlist_alert_message(row: dict[str, Any]) -> str:
         parts = watchlist_parts(row['ticker'], title, summary, headline_only=headline_only)
         if explanation := _public_news_explanation(row):
             parts.extend(('', explanation))
-        return '\n'.join(parts)
+        from telegram_topics import with_stock_impact
+        return with_stock_impact('\n'.join(parts), _public_display_impact(row))
     return _compact_stock_notice(row, heading='רשימת המעקב · ללא עסקה', personal=True)
 
 
@@ -1682,7 +1694,8 @@ def _stock_broadcast_alert_message(row: dict[str, Any]) -> str:
         parts = compact_parts(title, summary, ticker)
         if not news_only():
             parts.append('פורסם: '+_publication_time_he(row['published_at']))
-        return _notice_importance('\n'.join(parts), row, analyst=True)
+        from telegram_topics import with_stock_impact
+        return with_stock_impact(_notice_importance('\n'.join(parts), row, analyst=True), _public_display_impact(row))
     if news_only() and not is_company_report(row['title'], excerpt):
         return _watchlist_alert_message(row)
     return _compact_stock_notice(row, heading='ידיעה שאינה סיגנל')
@@ -2535,6 +2548,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
         unvetoed = uses_public_editorial and row.get('scope') in {'watchlist', 'universe'}
         if unvetoed:
             materiality = None  # The explanation-only path never measured importance.
+            if result.get('_impact_review'):
+                row = {**row, '_impact_review': result['_impact_review']}
         relevance = None
         if not unvetoed:
             try:

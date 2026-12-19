@@ -25,7 +25,30 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
     def test_publication_gate_sends_accepted_stories_individually(self):
         self._check_publication_gate_dispatch(single=True)
 
-    def _check_publication_gate_dispatch(self, *, single):
+    def test_single_stock_digest_post_shows_the_retained_direction(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True)
+
+    def test_source_impact_without_editorial_sentiment(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True, source_only='positive')
+
+    def test_batch_source_impact_without_editorial_sentiment(self):
+        self._check_publication_gate_dispatch(single=False, stock_impact=True, source_only='positive')
+
+    def test_reviewed_impact_single(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True, source_only='review')
+
+    def test_reviewed_impact_batch(self):
+        self._check_publication_gate_dispatch(single=False, stock_impact=True, source_only='review')
+
+    def test_negative_source_single(self):
+        self._check_publication_gate_dispatch(single=True, stock_impact=True, source_only='negative')
+
+    def test_negative_source_batch(self):
+        self._check_publication_gate_dispatch(single=False, stock_impact=True, source_only='negative')
+
+    def _check_publication_gate_dispatch(self, *, single, stock_impact=False, source_only=None):
+        label = '🔴 השפעה שלילית' if source_only == 'negative' else '🟢 השפעה חיובית'
+
         from news_hourly_digest import closed_hour, GATE_IDENTITY_PREFIX
         from news_publication_gate import FLAG
         from news_quality import PUBLIC_EDITORIAL_VERSION
@@ -39,9 +62,21 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             'TELEGRAM_CHAT_ID': '-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID': '21',
             'TELEGRAM_PERSONAL_NEWS_THREAD_ID': '41', FLAG: 'true',
             'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true' if single else 'false',
+            'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED': 'true' if stock_impact else 'false',
         }
 
         def submit(index, title, title_he, *, provider='telegram_channels', ticker=None, at=None):
+            hint = ''
+            if source_only == 'review' and ticker:
+                title = 'Micron secures a multi-year supply contract with a major chip customer $MU|FJ'
+                hint = 'positive|' + title.split(' ', 1)[1]
+                title_he = 'מיקרון השיגה חוזה אספקה רב שנתי עם לקוח שבבים גדול'
+            elif source_only == 'negative' and ticker:
+                title = 'Micron cuts revenue guidance for next fiscal year following new export controls $MU|FJ'
+                title_he = 'מיקרון הפחיתה את תחזית ההכנסות לשנה הבאה בעקבות מגבלות יצוא חדשות'
+            elif source_only and ticker:
+                title = 'Micron wins a multi-year supply contract with a major chip customer $MU|FJ'
+                title_he = 'מיקרון זכתה בחוזה אספקה רב שנתי עם לקוח שבבים גדול'
             current = at or self.clock
             url = (f'https://finance.yahoo.com/news/gate-{index}.html' if provider == 'yahoo_priority'
                    else f'https://t.me/financialjuice/{500+index}')
@@ -51,7 +86,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             return news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                 dict(id=row['id'], title_he=title_he, summary_he='', interpretation_he='',
                      quality_version=PUBLIC_EDITORIAL_VERSION, related=True,
-                     _public_translation_only=ticker is None) for row in rows], at=current)
+                     _impact_review=hint, sentiment=None if source_only else 'positive', _public_translation_only=ticker is None) for row in rows], at=current)
 
         def dispatch(at):
             with (patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(at)),
@@ -59,6 +94,18 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                   patch('stock_scanner.settings',return_value={'telegram_enabled':True})):
                 clock.now.return_value = at
                 return scanner_engine.process_telegram_outbox()
+
+        if source_only:
+            # Exercise both digest formats for a material story normally sent directly.
+            from news_publication_gate import publication_decision
+            def digest_watch(*args, **kwargs):
+                verdict = publication_decision(*args, **kwargs)
+                if verdict and verdict.reason == 'watchlist_material_event':
+                    return verdict._replace(disposition='digest')
+                return verdict
+            override = patch('news_publication_gate.publication_decision', digest_watch)
+            override.start()
+            self.addCleanup(override.stop)
 
         with (patch.dict(os.environ,env),
               patch.object(scanner_engine,'now_z',return_value=news_pipeline._z(self.clock)),
@@ -90,6 +137,11 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                 self.assertEqual(dispatch(self.clock), {'sent': 5, 'failed': 0})
                 self.assertTrue(all('סיכום חדשות שעתי' not in c.args[0] for c in send.call_args_list))
                 self.assertEqual(sum(thread_id_for_event(c.args[2]) == 41 for c in send.call_args_list), 1)
+                if stock_impact:
+                    watch = next(c.args[0] for c in send.call_args_list if thread_id_for_event(c.args[2]) == 41)
+                    self.assertIn(label, watch)
+                    self.assertTrue(all('השפעה' not in c.args[0] for c in send.call_args_list
+                                        if thread_id_for_event(c.args[2]) != 41))
                 self.assertEqual(sum('חקירה' in c.args[0] for c in send.call_args_list), 1)
                 self.assertEqual(dispatch(self.clock), {'sent': 0, 'failed': 0})
                 return
@@ -106,6 +158,8 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertEqual(market.args[0].count('• '),3)
             self.assertEqual(watch.args[0].count('• '),1)
             self.assertIn('MU · מיקרון',watch.args[0])
+            if source_only:
+                self.assertIn(label, watch.args[0])
             self.assertEqual(dispatch(close),{'sent':0,'failed':0})
             self.assertEqual(send.call_count,3)
             self.assertTrue(any((row['last_error'] or '').startswith('publication_gate_review:')

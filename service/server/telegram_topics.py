@@ -98,13 +98,42 @@ def with_news_community_link(message: str, event_type: str | None) -> str:
     return message + suffix
 
 
+def stock_impact_enabled() -> bool:
+    return os.getenv("TELEGRAM_STOCK_IMPACT_LABELS_ENABLED", "").strip().lower() == "true"
+
+
+_STOCK_IMPACT_LABELS = {
+    "positive": "🟢 השפעה חיובית",
+    "negative": "🔴 השפעה שלילית",
+    "mixed": "⚪ השפעה מעורבת",
+    "neutral": "⚪ השפעה ניטרלית",
+    "unclear": "⚪ השפעה לא ברורה",
+}
+
+
+def with_stock_impact(message: str, impact: str | None) -> str:
+    if not stock_impact_enabled():
+        return message
+    lines = message.splitlines()
+    if not lines or any(_DISPLAY_CONTROLS.sub("", line) in _STOCK_IMPACT_LABELS.values() for line in lines):
+        return message
+    label = _STOCK_IMPACT_LABELS.get(impact if isinstance(impact, str) else None,
+                                     _STOCK_IMPACT_LABELS["unclear"])
+    lines.insert(1, label)
+    return "\n".join(lines)
+
+
 def thread_id_for_event(event_type: str | None, *, stock_direction: str | None = None) -> int | None:
     if event_type == 'community_discussion':
         return None  # General: omit message_thread_id, never trading fallback.
     if not event_type:
         return None
     from news_direction_routing import enabled
-    if event_type == 'stock_news' and enabled():
+    if stock_impact_enabled() and event_type == 'sec_intelligence':
+        return None  # Dedicated SEC research is retired from Telegram.
+    if stock_impact_enabled() and event_type == 'stock_news':
+        names = ("TELEGRAM_MARKET_NEWS_THREAD_ID",)
+    elif event_type == 'stock_news' and enabled():
         names = (("TELEGRAM_POSITIVE_STOCK_NEWS_THREAD_ID",) if stock_direction == 'positive' else
                  ("TELEGRAM_NEGATIVE_STOCK_NEWS_THREAD_ID",) if stock_direction == 'negative' else
                  ("TELEGRAM_MARKET_NEWS_THREAD_ID", "TELEGRAM_NEWS_THREAD_ID"))
