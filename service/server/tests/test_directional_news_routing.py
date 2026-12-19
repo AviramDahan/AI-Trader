@@ -362,7 +362,7 @@ def test_stock_impact_keeps_the_original_headline_and_one_label(monkeypatch):
     monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED','true')
     label = '🔴 השפעה שלילית'
     message = with_stock_impact('כותרת\nתיאור', 'negative')
-    assert message.splitlines() == ['כותרת', label, 'תיאור']
+    assert message.splitlines() == ['כותרת', label, '', 'תיאור']
     assert with_stock_impact(message, None) == message
 
 
@@ -379,3 +379,24 @@ def test_stock_impact_preserves_earnings_route_and_skips_general_market(dispatch
 
     assert stock_scanner.send_telegram('Synthetic market bulletin', config, 'market_news') == 'sent'
     assert 'השפעה' not in dispatch.post.call_args.kwargs['data']['text']
+
+
+@pytest.mark.parametrize('impact,label', [('positive', '🟢 השפעה חיובית'),
+                                          ('negative', '🔴 השפעה שלילית'),
+                                          ('unclear', '⚪ השפעה לא ברורה')])
+def test_stock_impact_spacing_at_delivery(dispatch, monkeypatch, impact, label):
+    import stock_scanner
+    from telegram_presentation import telegram_text
+    from telegram_topics import with_stock_impact
+
+    monkeypatch.setenv('TELEGRAM_STOCK_IMPACT_LABELS_ENABLED', 'true')
+    body = 'עדכון XYZ\n\nפסקה נוספת'
+    for gap in ('', '\n', '\n\n'):
+        assert stock_scanner.send_telegram('כותרת\n' + gap + body, {'telegram_enabled': True},
+                                           'stock_news', stock_direction=impact) == 'sent'
+        text = dispatch.post.call_args.kwargs['data']['text']
+        assert text.startswith(telegram_text(f'כותרת\n{label}\n\n{body}'))
+    assert with_stock_impact('כותרת', impact) == f'כותרת\n{label}'
+    marked = f'<b>כותרת</b>\n\u200f{label}\n\n<i>תיאור</i>'
+    assert with_stock_impact(marked, None) == marked
+    assert with_stock_impact(marked.replace('\n\n', '\n'), None) == marked
