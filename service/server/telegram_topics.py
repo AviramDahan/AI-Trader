@@ -129,11 +129,24 @@ def with_stock_impact(message: str, impact: str | None) -> str:
     if not stock_impact_enabled():
         return message
     lines = message.splitlines()
-    if not lines or any(_DISPLAY_CONTROLS.sub("", line) in _STOCK_IMPACT_LABELS.values() for line in lines):
+    if not lines:
         return message
-    label = _STOCK_IMPACT_LABELS.get(impact if isinstance(impact, str) else None,
-                                     _STOCK_IMPACT_LABELS["unclear"])
-    lines.insert(1, label)
+    for index, line in enumerate(lines):
+        label = _DISPLAY_CONTROLS.sub("", line)
+        if label in _STOCK_IMPACT_LABELS.values():
+            break
+    else:
+        label = _STOCK_IMPACT_LABELS.get(impact if isinstance(impact, str) else None,
+                                         _STOCK_IMPACT_LABELS["unclear"])
+        index = 1
+        lines.insert(index, label)
+
+    if label in (_STOCK_IMPACT_LABELS["positive"], _STOCK_IMPACT_LABELS["negative"],
+                 _STOCK_IMPACT_LABELS["unclear"]):
+        body = index + 1
+        while body < len(lines) and not _DISPLAY_CONTROLS.sub("", lines[body]).strip():
+            body += 1
+        lines[index + 1:body] = [""] if body < len(lines) else []
     return "\n".join(lines)
 
 
