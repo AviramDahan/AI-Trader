@@ -57,3 +57,37 @@ observation. Do not add another deployment, scanner or schedule to save waiting.
 This work prepares the next release process only. It does not merge/deploy this
 new branch or alter running services/flags. A scoped release still needs the
 human's explicit approval after the actual checks and changes are explained.
+
+
+One-time release while recurring backups are paused
+==================================================
+
+An operator may invoke the reviewed, installed pull controller with
+``--paused-release --sha <exact-main-sha>`` for one explicitly approved
+release. Install and validate the matching pull controller and deploy script
+together before using this command. Leave the deployed systemd condition,
+pause marker, timer and backup container in place. The timer does not select
+this mode. A normal poll or a manual request with the wrong source SHA or
+backup state is refused.
+
+The controller uses the existing deployment lock and exact main CI and Cloud
+Readiness checks. The journal pins the protected pause marker and the identity
+of the same stopped Compose backup, which can come from an earlier image than
+the running application. The current application and compatible rollback
+images must still pass the existing identity and compatibility checks.
+Missing or changed pause evidence stops the release. An unexpected active
+backup is never killed to make the paused check pass.
+
+The normal managed encrypted backup still runs once for this release attempt.
+It must pass the existing remote proof, format, freshness and identity gates.
+Retries join the original managed request under its existing lock. A stale,
+missing or incompatible proof cannot admit writer replacement. No backup
+lock is forced. Forward and rollback both verify that the pinned recurring
+backup remains stopped. The active-backup release path retains its existing
+daemon startup and health requirements, including its normal schedule.
+
+Verify the journal terminal state, exact image and application role health,
+and recurring backup absence after the command. A waiting, deferred or
+rollback result does not establish a completed rollout. Bootstrapping the
+updated controller and proving the procedure against the installed host
+artifacts are separate rollout gates.
