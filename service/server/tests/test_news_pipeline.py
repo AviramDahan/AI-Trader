@@ -470,7 +470,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         from news_quality import PUBLIC_EDITORIAL_VERSION
         from telegram_topics import thread_id_for_event
 
-        env = {'AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
+        env = {'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED':'true','AI_TRADER_OPERATION_MODE':'news_only','NEWS_EVENTS_RUNTIME':'false',
                'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true','STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
                'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true','TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
                'TELEGRAM_CHAT_ID':'-100123','TELEGRAM_MARKET_NEWS_THREAD_ID':'21',
@@ -502,6 +502,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             if send.call_args.kwargs.get('analyst_update'):
                 destination = 'analyst_update'
             self.assertEqual(thread_id_for_event(destination), 37)
+            self.assertIn('🔴 הורדת מחיר יעד', send.call_args.args[0])
 
     def test_qualitative_regulatory_finding_reaches_public_outbox(self):
         from news_public_facts import FLAG
