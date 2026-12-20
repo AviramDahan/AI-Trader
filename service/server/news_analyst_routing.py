@@ -81,10 +81,18 @@ def is_analyst_update(title, excerpt=''):
     if adjusted and adjusted['action'].lower().startswith('trim'):
         return (bool(adjusted['new_currency']) and adjusted['new_currency']==adjusted['old_currency']
                 and Decimal(adjusted['new'].replace(',',''))<Decimal(adjusted['old'].replace(',','')))
-    if adjusted and (adjusted['label'].lower()!='pt' or (adjusted['new_currency'] and adjusted['old_currency'])):
-        # PT is accepted only with explicit monetary to/from values. A static
-        # maintained rating may accompany a changed target, but is not a change.
-        if Decimal(adjusted['new'].replace(',',''))!=Decimal(adjusted['old'].replace(',','')):return True
+    if adjusted:
+        new_currency = adjusted['new_currency']
+        old_currency = adjusted['old_currency']
+        both_explicit = bool(new_currency and old_currency)
+        comparable = not both_explicit or new_currency.upper() == old_currency.upper()
+        # PT needs two explicit monetary values. Comparing unlike currencies
+        # does not establish a changed target. Independent ratings still count.
+        if comparable and (adjusted['label'].lower() != 'pt' or both_explicit):
+            new = Decimal(adjusted['new'].replace(',', ''))
+            old = Decimal(adjusted['old'].replace(',', ''))
+            if new != old:
+                return True
     target=r'(?:price[ -]targets?|מחיר(?:י)? ה?יעד)'
     change=r'(?:rais(?:e[sd]?|ing)|hikes?|boosts?|lift(?:s|ed)?|cut(?:s)?|lower(?:s|ed)?|reduc(?:e[sd]?|ing)|העל(?:ה|ו|תה)|הוריד(?:ה|ו)?|הפחית(?:ה|ו)?|הגדיל(?:ה|ו)?|מעלה|מוריד)'
     if re.search(change+r'.{0,100}'+target+'|'+target+r'.{0,35}(?:raised|cut|lowered|hiked|boosted|הועלה|הורד)',headline,re.I):
