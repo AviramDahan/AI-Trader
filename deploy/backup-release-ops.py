@@ -12,7 +12,7 @@ import subprocess
 import tempfile
 
 OLD = '84797059196cc0b9f5f3d7e2bd14d67bfea40732'
-REVIEWED = '0e700751bbf817cd66a11902f1dea79a03736850'
+REVIEWED = '18762920b760b6e8a2c1b376f300c4345a299f46'
 REPO = 'https://github.com/AviramDahan/AI-Trader.git'
 FILES = {
     'ai-trader-pull': ('deploy/hetzner-pull.py',
@@ -20,7 +20,7 @@ FILES = {
         'e0971e9fbe91173f834cc05ec26f54f7a220f666d2b570e8ac9b785c70c269f6'),
     'ai-trader-deploy': ('deploy/hetzner-deploy.sh',
         '7dbea8651390d19afbac71e50f5a2b171e0f416328192bb1c6e78e2b46c9ca16',
-        'd913ddaf5d458a5865a88fee4c39f48d91f5f08f32df78e58ecb87e91183807b'),
+        '49f525041a17371464fe1c70592a2583ae27b812eed88fdd8e8be56b18858454'),
 }
 IDENTITY_SHA = '8108cbff0c16c57e3179ced3c182f94601476730d30f13a8798d5af3c5abe2bb'
 BIN = Path('/usr/local/sbin')
