@@ -4,9 +4,11 @@ set -Eeuo pipefail
 umask 077
 sha=${1:-}
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || exit 64
+news_only=0
 backup_begin_args=()
 case "${2:-}" in
   '') ;;
+  --news-code-only) news_only=1; backup_begin_args=(--preserve-backup-pause --news-code-only) ;;
   --preserve-backup-pause) backup_begin_args=(--preserve-backup-pause) ;;
   *) exit 64 ;;
 esac
@@ -139,7 +141,7 @@ failed() {
     exit 70
   fi
   bounded 90 "${dc[@]}" stop scanner telegram monitor || { set_phase ROLLBACK_DEFERRED || true; exit 70; }
-  cp "$work/previous-compose.yml" deploy/compose.yml
+  if (( ! news_only )); then cp "$work/previous-compose.yml" deploy/compose.yml; fi
   export APP_IMAGE="${rollback:-$old}"
   start_healthy 180 api monitor scanner telegram || { set_phase ROLLBACK_DEFERRED || true; echo 'ROLLBACK FAILED: manual intervention required'; exit 70; }
   finish_backup_policy || { set_phase ROLLBACK_DEFERRED || true; echo 'ROLLBACK FAILED: backup not healthy; no valid backup killed'; exit 70; }
@@ -162,7 +164,16 @@ IFS=$'\t' read -r attempt work old new phase <<< "$begin"
 [[ "$attempt" =~ ^[0-9a-f]{32}$ && -d "$work" && "$old" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 76
 if [[ "$new" == '-' ]]; then
   set_phase BUILDING
-  bounded 120 curl --fail --silent --show-error --location --max-time 110 "$repo/archive/$sha.tar.gz" -o "$work/source.tar.gz"
+  if (( news_only )); then
+    bounded 15 git init -q --bare "$work/review.git"
+    review=(git --git-dir="$work/review.git")
+    bounded 120 "${review[@]}" fetch -q --no-tags --depth=1 "$repo.git" refs/heads/main
+    [[ $(bounded 15 "${review[@]}" rev-parse FETCH_HEAD) == "$sha" ]] || failed 65 0
+    [[ $(bounded 15 "${review[@]}" rev-parse "$sha^{tree}") == f445f480153158d8701f8d4857010519a1ab8c6f ]] || failed 65 0
+    bounded 60 "${review[@]}" archive --format=tar.gz -o "$work/source.tar.gz" "$sha"
+  else
+    bounded 120 curl --fail --silent --show-error --location --max-time 110 "$repo/archive/$sha.tar.gz" -o "$work/source.tar.gz"
+  fi
   mkdir "$work/source"
   bounded 60 tar xzf "$work/source.tar.gz" --strip-components=1 -C "$work/source"
   old_schema=$(bounded 30 docker exec ai-trader-cloud-api-1 python -c 'from cloud_runtime import SCHEMA_VERSION; print(SCHEMA_VERSION)')
@@ -192,22 +203,28 @@ if [[ "$certified_candidate" == 1 ]]; then
   else
     failed 67 0
   fi
+elif (( news_only )); then
+  bounded 360 "$controller" --check-rollback --sha "$sha" --image "$old" --new-image "$new" --request-id "$attempt"
 elif ! bounded 360 "$controller" --check-rollback --sha "$sha" --image "$old" --new-image "$new"; then
   # Explicit exit bypasses ERR traps; persist the genuine pre-writer failure.
   failed 67 0
 fi
 verify_backup_policy
 set_phase PREDEPLOY_PENDING
-wait=$(remaining 1800)
-if "$controller" --backup-only --sha "$sha" --image "$new" --request-id "$attempt" --wait-seconds "$wait"; then
-  set_phase PREDEPLOY_VERIFIED
+if (( news_only )); then
+  set_phase CODE_ONLY_VERIFIED
 else
-  code=$?
-  [[ "$code" != 75 ]] || set_phase DEFERRED_PREDEPLOY
-  failed "$code" 0
+  wait=$(remaining 1800)
+  if "$controller" --backup-only --sha "$sha" --image "$new" --request-id "$attempt" --wait-seconds "$wait"; then
+    set_phase PREDEPLOY_VERIFIED
+  else
+    code=$?
+    [[ "$code" != 75 ]] || set_phase DEFERRED_PREDEPLOY
+    failed "$code" 0
+  fi
 fi
 set_phase DRAIN_PENDING
-[[ -f "$work/previous-compose.yml" ]] || cp deploy/compose.yml "$work/previous-compose.yml"
+(( news_only )) || [[ -f "$work/previous-compose.yml" ]] || cp deploy/compose.yml "$work/previous-compose.yml"
 if drain_backup; then
   :
 else
@@ -222,9 +239,11 @@ verify_backup_policy
 set_phase REPLACING
 writers_stopped=1
 bounded 90 "${dc[@]}" stop scanner telegram monitor
-cp "$work/source/deploy/compose.yml" deploy/compose.yml
 export APP_IMAGE="$new"
-bounded 180 "${dc[@]}" run --rm -T --no-deps migrate
+if (( ! news_only )); then
+  cp "$work/source/deploy/compose.yml" deploy/compose.yml
+  bounded 180 "${dc[@]}" run --rm -T --no-deps migrate
+fi
 start_healthy 180 api
 start_healthy 180 monitor
 start_healthy 180 scanner telegram

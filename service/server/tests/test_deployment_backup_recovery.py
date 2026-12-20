@@ -273,10 +273,12 @@ def test_paused_release_requires_explicit_matching_sha(monkeypatch, requested, p
 
 
 @pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('bash'), reason='Linux deployment shell')
-@pytest.mark.parametrize('paused', [True, False])
+@pytest.mark.parametrize('paused', [True, False, 'news'])
 @pytest.mark.parametrize('failure', ['', 'backup', 'post_switch', 'drain'])
 def test_release_shell_preserves_backup_mode(tmp_path, paused, failure):
     """Run the real deployment entry point against disposable command shims."""
+    news = paused == 'news'
+    paused = bool(paused)
     bin_path = tmp_path / 'bin'
     work = tmp_path / 'work'
     deploy = tmp_path / 'deploy'
@@ -308,6 +310,8 @@ elif name == 'controller':
         print('1'*32, {str(work)!r}, {old!r}, {new!r}, 'STARTED', sep='\\t')
     elif first == '--verify-backup-policy':
         print({('paused' if paused else 'active')!r})
+    elif first == '--journal-update' and 'CODE_ONLY_VERIFIED' in args and {failure!r} == 'backup':
+        sys.exit(67)
     elif first == '--backup-only' and {failure!r} == 'backup':
         sys.exit(67)
     elif first == '--stop-backup-idle' and {failure!r} == 'drain' and not Path({str(switch)!r}).exists():
@@ -332,15 +336,95 @@ elif name == 'docker':
     env.pop('AI_TRADER_DEPLOY_LOCK_FD', None)
     args = ['bash', str(script), SHA]
     if paused:
-        args.append('--preserve-backup-pause')
+        args.append('--news-code-only' if news else '--preserve-backup-pause')
     result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
     calls = journal.read_text().splitlines()
-    assert sum(line.startswith('controller --backup-only ') for line in calls) == 1
+    assert sum(line.startswith('controller --backup-only ') for line in calls) == int(not news)
+    if news:
+        assert not any('PREDEPLOY_VERIFIED' in line or ' migrate' in line for line in calls)
+        assert any('--phase CODE_ONLY_VERIFIED' in line for line in calls)
+        if failure == 'post_switch':
+            assert any('docker tag ' + old in line for line in calls)
     starts = [line for line in calls if line.startswith('docker start ') or
               (line.startswith('docker compose ') and ' up ' in line and line.endswith(' backup'))]
     expected = 0 if paused or failure == 'backup' else 2 if failure == 'post_switch' else 1
     assert len(starts) == expected, (result.stdout, result.stderr, calls)
     assert any(line.startswith('controller --commit-release ') for line in calls) == (not failure)
     assert any('--phase ROLLED_BACK' in line for line in calls) == (failure in ('post_switch', 'drain'))
-    assert (deploy / 'compose.yml').read_text() == ('original' if failure else 'candidate')
+    assert (deploy / 'compose.yml').read_text() == ('original' if failure or news else 'candidate')
     assert (result.returncode == 0) == (not failure), (result.stdout, result.stderr)
+
+
+@pytest.mark.parametrize('bad', ['', 'tree', 'parent', 'new_main', 'ci', 'rollback', 'compose',
+                                  'pause', 'order', 'health', 'certificate', 'backup_phase'])
+def test_reviewed_news_boundary(tmp_path, monkeypatch, bad):
+    mod = load_file(ROOT/'deploy/hetzner-pull.py', '_news', monkeypatch)
+    monkeypatch.setattr(mod, 'ROOT', tmp_path)
+    if sys.platform == 'win32':
+        monkeypatch.setattr(mod, 'atomic_json', lambda p, v: p.write_text(json.dumps(v)))
+    old, new = 'sha256:' + 'b'*64, 'sha256:' + 'c'*64
+    state = dict(old_image=old, new_image=new, sha=SHA, attempt_id='a'*32, work=str(tmp_path),
+                 phase='PREDEPLOY_PENDING', news_tree=mod.NEWS_TREE, rollback_image=old,
+                 rollback_mode='ACTUAL_PREVIOUS', rollback_identity=old, backup_pause={'paused': True})
+    journal = tmp_path/'deployment-attempt.json'
+    journal.write_text(json.dumps(state))
+    monkeypatch.setattr(mod, 'backup_pause_proof', lambda: state['backup_pause'])
+    monkeypatch.setattr(mod, 'canonical_identity', lambda val: val)
+    monkeypatch.setattr(mod, 'image_identity', lambda image, sha: image)
+    monkeypatch.setattr(mod, 'healthy_roles', lambda *args: bad != 'health')
+    monkeypatch.setattr(mod, 'exact_checks', lambda sha: bad != 'ci')
+    monkeypatch.setattr(mod, 'news_compose_digest', lambda: '' if bad == 'compose' else mod.NEWS_COMPOSE)
+
+    def fake_git(args):
+        if args[1] == 'ls-remote':
+            return b'b'*40 if bad == 'new_main' else SHA.encode()
+        tree = SHA if bad == 'tree' else mod.NEWS_TREE
+        base = SHA if bad == 'parent' else mod.NEWS_BASE
+        return f'tree {tree}\nparent {base}\nparent {mod.NEWS_HEAD}\n\nmessage'.encode()
+
+    monkeypatch.setattr(mod, 'run', fake_git)
+
+    def advance():
+        if bad == 'certificate':
+            (tmp_path/mod.COMPATIBLE_CERTIFICATE).touch()
+        if bad != 'order':
+            mod.journal_update(SHA, 'a'*32, 'PREDEPLOY_VERIFIED' if bad == 'backup_phase'
+                               else 'CODE_ONLY_VERIFIED', new)
+        mod.journal_update(SHA, 'a'*32, 'DRAIN_PENDING', new)
+        if bad == 'pause':
+            monkeypatch.setattr(mod, 'backup_pause_proof', lambda: None)
+        if bad == 'rollback':
+            monkeypatch.setattr(mod, 'image_identity', lambda *args: 'changed')
+        mod.journal_update(SHA, 'a'*32, 'REPLACING', new)
+
+    if bad:
+        with pytest.raises(ValueError):
+            advance()
+        assert json.loads(journal.read_text())['phase'] != 'REPLACING'
+    else:
+        advance()
+        record = json.loads(journal.read_text())
+        assert record['phase'] == 'REPLACING'
+        assert 'verified_backup_record_sha256' not in record
+
+
+@pytest.mark.parametrize('case', ['switched', 'untouched', 'unhealthy', 'foreign'])
+def test_news_rollback_metadata(tmp_path, monkeypatch, case):
+    mod = load_file(ROOT/'deploy/hetzner-pull.py', '_rollback', monkeypatch)
+    old, new, prior = ['sha256:' + c*64 for c in 'bcd']
+    before = [mod.NEWS_BASE, old, prior]
+    now = [SHA, new, old]
+    seen = before if case == 'untouched' else [SHA, new, prior] if case == 'foreign' else now
+    writes = []
+    monkeypatch.setattr(mod, 'verify_backup_policy', lambda value: True)
+    monkeypatch.setattr(mod, 'healthy_roles', lambda *args: case != 'unhealthy')
+    monkeypatch.setattr(mod, 'protected_bytes', lambda *args: '\n'.join(seen).encode())
+    monkeypatch.setattr(mod, 'atomic', lambda path, raw: writes.append(raw.decode().splitlines()))
+    state = dict(old_image=old, new_image=new, prior_rollback=prior, sha=SHA,
+                 phase='ROLLING_BACK', news_tree=mod.NEWS_TREE)
+    if case in ('foreign', 'unhealthy'):
+        with pytest.raises(ValueError):
+            mod.news_boundary(state, 'ROLLED_BACK')
+    else:
+        mod.news_boundary(state, 'ROLLED_BACK')
+    assert writes == ([before] if case == 'switched' else [])
