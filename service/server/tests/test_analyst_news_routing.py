@@ -77,6 +77,20 @@ def test_sender_analyst_destination_and_missing_target_fail_closed(dispatch,monk
     dispatch.post.assert_not_called()
 
 
+@pytest.mark.parametrize('headline,topic', [
+    ('Citi Adjusts Microsoft PT to US$550 from C$500', 123),
+    ('Citi Adjusts Microsoft Price Target to $550 from EUR 500', 123),
+    ('Citi Adjusts Microsoft Price Target to $550 from €500', 123),
+    ('Citi Adjusts Microsoft PT to US$550 from US$500', 880),
+    ('Citi Upgrades Microsoft to Buy from Neutral and Adjusts PT to €550 from $500', 880),
+])
+def test_analyst_target_comparison_keeps_currency_context(dispatch, headline, topic):
+    import stock_scanner
+
+    assert stock_scanner.send_telegram(headline, {'telegram_enabled': True}, 'market_news') == 'sent'
+    assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == topic
+
+
 def test_reports_take_priority_and_personal_sec_trump_are_unchanged(dispatch):
     import stock_scanner
     for kind,text,expected in [('market_news','Synthetic reports Q3 revenue of 100 million; analyst raises price target',456),
