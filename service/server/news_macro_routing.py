@@ -69,10 +69,12 @@ def is_macro_story(row):
     if (_SERIES.search(title) or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
             or _FX.search(title) or _FORECAST.search(title)):
         return True
+    from news_events.macro_rules import reported_liquidity_operation
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
 
-    return bool(parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
+    return bool(reported_liquidity_operation(title)
+                or parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 
 
 def enabled():
