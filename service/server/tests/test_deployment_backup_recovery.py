@@ -428,3 +428,22 @@ def test_news_rollback_metadata(tmp_path, monkeypatch, case):
     else:
         mod.news_boundary(state, 'ROLLED_BACK')
     assert writes == ([before] if case == 'switched' else [])
+
+
+@pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('git'), reason='Linux source archive')
+def test_news_git_archive_preserves_server_path(tmp_path):
+    script = (ROOT/'deploy/hetzner-deploy.sh').read_text()
+    archive = next(line for line in script.splitlines() if ' archive --format=' in line)
+    extract = next(line for line in script.splitlines() if ' tar xzf ' in line)
+    repo = tmp_path/'fixture'
+    repo.mkdir()
+    module = repo/'service/server/cloud_runtime.py'
+    module.parent.mkdir(parents=True)
+    module.write_text('SCHEMA_VERSION = 7')
+    subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+    subprocess.run(['git', 'add', 'service'], cwd=repo, check=True)
+    tree = subprocess.check_output(['git', 'write-tree'], cwd=repo, text=True).strip()
+    (tmp_path/'source').mkdir()
+    subprocess.run(['bash', '-ec', 'bounded() { shift; "$@"; }\nreview=(git)\nwork=$1\nsha=$2\n'
+                    + archive + '\n' + extract, 'fixture', str(tmp_path), tree], cwd=repo, check=True)
+    assert (tmp_path/'source/service/server/cloud_runtime.py').read_bytes() == module.read_bytes()

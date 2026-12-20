@@ -170,7 +170,7 @@ if [[ "$new" == '-' ]]; then
     bounded 120 "${review[@]}" fetch -q --no-tags --depth=1 "$repo.git" refs/heads/main
     [[ $(bounded 15 "${review[@]}" rev-parse FETCH_HEAD) == "$sha" ]] || failed 65 0
     [[ $(bounded 15 "${review[@]}" rev-parse "$sha^{tree}") == f445f480153158d8701f8d4857010519a1ab8c6f ]] || failed 65 0
-    bounded 60 "${review[@]}" archive --format=tar.gz -o "$work/source.tar.gz" "$sha"
+    bounded 60 "${review[@]}" archive --format=tar.gz --prefix=source/ -o "$work/source.tar.gz" "$sha"
   else
     bounded 120 curl --fail --silent --show-error --location --max-time 110 "$repo/archive/$sha.tar.gz" -o "$work/source.tar.gz"
   fi
