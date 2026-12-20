@@ -71,6 +71,9 @@ def is_macro_story(row):
         return True
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
+    from news_events.macro_rules import reported_liquidity_operation
+    if reported_liquidity_operation(title):
+        return True
 
     return bool(parse(title, facts['source_excerpt']) or releases(title, facts['source_excerpt']))
 

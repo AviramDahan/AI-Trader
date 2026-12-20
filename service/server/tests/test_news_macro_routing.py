@@ -58,6 +58,28 @@ def test_durable_single_story_and_direct_route_bind_exact_source(monkeypatch):
     assert thread_id_for_event('macro_news') is None
 
 
+@pytest.mark.parametrize('title,expected', [
+    ('NY Fed Accepts $16.918 Bln Of $16.918 Bln Submitted To SRF', 'macro_news'),
+    ('Federal Reserve accepts $3.2 billion of $4 billion submitted to Standing Repo Facility', 'macro_news'),
+    ('19 Counterparties Takes $242 Mln At Fed Reverse Repo (prev $350 Mln, 1 Bid)', 'macro_news'),
+    ('NY Fed May Accept $16.918 Bln Of $16.918 Bln Submitted To SRF', 'market_news'),
+    ('NY Fed Opens SRF Window With A Maximum Size Of $100 Billion', 'market_news'),
+    ('Example Capital Accepts $4 Billion Of $4 Billion Submitted To Repo Facility', 'market_news'),
+    ('US Crude Oil Futures Settle At $82.40/Bbl, Down 68 Cents, 0.82 Pct', 'market_news'),
+])
+def test_repo_outcomes_use_original_source_for_macro_destination(monkeypatch, title, expected):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    row = {'title': title, 'content_hash': 'c' * 20, 'provider': 'telegram_channels'}
+    assert _route(row, 'market_news', 'Translated title without routing terms') == expected
+    assert _route(row, 'watchlist_news', 'Translated title without routing terms') == 'watchlist_news'
+
+    conn = Mock()
+    conn.execute.return_value.fetchone.return_value = row
+    notice = {'event_type': 'market_news', 'dedupe_key': 'market-news:13:' + 'c' * 20}
+    assert notice_is_macro(conn, notice) is (expected == 'macro_news')
+
+
 def test_macro_forecast_headline_requires_its_actual_forecast():
     from news_quality import public_headline_complete
 
