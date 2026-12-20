@@ -397,6 +397,9 @@ def stop_backup_idle(wait_seconds):
         if not current or current['Id'] != row['Id']:
             raise ValueError('standing_backup_changed_while_waiting')
         identity.verify_container(current, frozen_identity)
+        if backup_pause_proof() is not None:
+            emit('BACKUP_PAUSE_PRESERVED', container=name)
+            return
         if current['State']['Running']:
             run(['docker', 'stop', '--time', '30', name], 60)
         emit('BACKUP_STOPPED_WHILE_IDLE', container=name)
@@ -708,8 +711,10 @@ def check_rollback(sha, old, new, request_id=None):
     for image in (exact_image(old), exact_image(new)):
         image_proof = image_identity(image)
         if image == old:
-            for role in ('api', 'scanner', 'monitor', 'telegram', 'backup'):
+            for role in ('api', 'scanner', 'monitor', 'telegram'):
                 verify_role(role, old)
+            if backup_pause_proof() is None:
+                verify_role('backup', old)
         value = binary_capabilities(image)
         if value.get('build_sha') != image_proof['build_sha']:
             raise ValueError('rollback_embedded_source_mismatch')
@@ -740,20 +745,59 @@ def check_rollback(sha, old, new, request_id=None):
     return old
 
 
-def journal_begin(sha, old):
+BACKUP_PAUSE_MARKER = 'backups-paused-by-user-v1.json'
+
+
+def backup_pause_proof():
+    """Bind the operator pause to the untouched stopped Compose backup."""
+    marker = ROOT / BACKUP_PAUSE_MARKER
+    if not marker.exists() and not marker.is_symlink():
+        return None
+    raw = protected_bytes(marker, 65536)
+    guard = strict_json(raw)
+    if not isinstance(guard, dict) or guard.get('phase') != 'PAUSED':
+        raise ValueError('backup_pause_marker_invalid')
+    row = inspect('container', 'ai-trader-cloud-backup-1')
+    labels = (row or {}).get('Config', {}).get('Labels') or {}
+    state = (row or {}).get('State', {})
+    if (labels.get('com.docker.compose.project') != 'ai-trader-cloud'
+            or labels.get('com.docker.compose.service') != 'backup'
+            or state.get('Running') is not False or state.get('Restarting') is not False
+            or state.get('Paused') is not False or state.get('Status') != 'exited'
+            or not re.fullmatch('[0-9a-f]{64}', row.get('Id', ''))):
+        raise ValueError('recurring_backup_pause_not_verified')
+    return dict(marker_sha256=hashlib.sha256(raw).hexdigest(), container_id=row['Id'],
+                identity=canonical_identity(runtime_identity(row)))
+
+
+def verify_backup_policy(attempt):
+    proof = backup_pause_proof()
+    if proof != attempt.get('backup_pause'):
+        raise ValueError('release_backup_policy_changed')
+    return proof is not None
+
+
+def journal_begin(sha, old, preserve_backup_pause=False):
     exact_sha(sha)
     exact_image(old)
     old_identity = image_identity(old)
-    for role in ('api', 'scanner', 'monitor', 'telegram', 'backup'):
+    proof = backup_pause_proof()
+    if (proof is not None) != preserve_backup_pause:
+        raise ValueError('explicit_matching_backup_policy_required')
+    roles = ('api', 'scanner', 'monitor', 'telegram') if proof else ('api', 'scanner', 'monitor', 'telegram', 'backup')
+    for role in roles:
         identity.verify_container(inspect('container', 'ai-trader-cloud-' + role + '-1'), old_identity, require_healthy=True)
     path = ROOT / 'deployment-attempt.json'
     if path.exists():
         previous = json.loads(path.read_text())
+        if previous.get('phase') == 'COMPLETE' and previous.get('sha') == sha and previous.get('backup_pause'):
+            raise ValueError('completed_paused_release_requires_review')
         if previous.get('phase') not in ('COMPLETE', 'FAILED', 'ROLLED_BACK'):
             if previous.get('sha') == sha and previous.get('phase') in ('DEFERRED_PREDEPLOY', 'DEFERRED_DRAIN'):
                 if previous.get('old_image') != old:
                     raise ValueError('pending_release_old_runtime_changed')
-                for role in ('api', 'scanner', 'monitor', 'telegram', 'backup'):
+                verify_backup_policy(previous)
+                for role in roles:
                     verify_role(role, old)
                 if not Path(previous['work']).is_dir():
                     raise ValueError('pending_release_work_missing')
@@ -763,8 +807,36 @@ def journal_begin(sha, old):
     value = dict(version=1, attempt_id=os.urandom(16).hex(), sha=sha, old_image=old,
         new_image='', phase='STARTED', work=work, started_at=utc(), updated_at=utc())
     value['old_identity'] = old_identity
+    if proof:
+        value['backup_pause'] = proof
     atomic_json(path, value)
     return value
+
+
+def verified_paused_backup_record(attempt, image):
+    """Read and revalidate the exact durable managed proof before writer drain."""
+    spec = backup_spec(attempt['sha'], image, attempt['attempt_id'])
+    directory = ROOT / 'backup-requests'
+    raw = protected_bytes(directory / (spec['request_id'] + '.json'), 65536)
+    record = strict_json(raw)
+    expected = {**spec, 'image_identity': image_identity(image, spec['build_sha'])}
+    if record.get('state') != 'VERIFIED_COMPLETE' or record.get('spec') != expected:
+        raise ValueError('release_managed_backup_record_mismatch')
+    proof = record['proof']
+    managed = proof['managed_request']
+    if (managed.get('request_id') != spec['request_id']
+            or managed.get('build_sha') != spec['build_sha'] or managed.get('predeploy') is not True
+            or not re.fullmatch('[0-9a-f]{64}', proof.get('snapshot_id', ''))
+            or not re.fullmatch('[0-9a-f]{40}', managed.get('remote_commit', ''))
+            or type(proof.get('recovery_format')) is not int
+            or not 1 <= proof['recovery_format'] <= 10):
+        raise ValueError('release_managed_backup_proof_mismatch')
+    started, finished = aware(managed['started_at']), aware(managed['finished_at'])
+    now = datetime.now(timezone.utc)
+    if (not aware(attempt['started_at']) <= aware(record['requested_at']) <= started <= finished <= now
+            or (now - finished).total_seconds() > BACKUP_PROOF_MAX_AGE):
+        raise ValueError('release_managed_backup_expired_or_invalid')
+    return hashlib.sha256(raw).hexdigest()
 
 
 def journal_update(sha, attempt_id, phase, image):
@@ -774,18 +846,29 @@ def journal_update(sha, attempt_id, phase, image):
     value = json.loads(path.read_text())
     if value.get('sha') != exact_sha(sha) or value.get('attempt_id') != attempt_id:
         raise ValueError('release_attempt_changed')
+    if phase in ('PREDEPLOY_VERIFIED', 'REPLACING', 'ROLLED_BACK'):
+        verify_backup_policy(value)
     if image:
         exact_image(image)
         if value.get('new_image') and value['new_image'] != image:
             raise ValueError('release_image_changed')
         value['new_image'] = image
+    if value.get('backup_pause') and phase in ('PREDEPLOY_VERIFIED', 'REPLACING'):
+        proof_digest = verified_paused_backup_record(value, value['new_image'])
+        if phase == 'PREDEPLOY_VERIFIED':
+            value['verified_backup_record_sha256'] = proof_digest
+        elif proof_digest != value.get('verified_backup_record_sha256'):
+            raise ValueError('release_managed_backup_record_changed')
     value.update(phase=phase, updated_at=utc())
     atomic_json(path, value)
 
 
-def healthy_roles(sha, image):
+def healthy_roles(sha, image, backup_paused=False):
     value = image_identity(image, sha)
-    for role in ('api', 'scanner', 'monitor', 'telegram', 'backup'):
+    roles = ('api', 'scanner', 'monitor', 'telegram')
+    if not backup_paused:
+        roles += ('backup',)
+    for role in roles:
         row = inspect('container', 'ai-trader-cloud-' + role + '-1')
         try:
             identity.verify_container(row, value, require_healthy=True)
@@ -877,7 +960,7 @@ def completed(sha, *, allow_committing=False):
     if (value.get('sha') != sha or value.get('phase') not in phases
             or value.get('new_image') != image or value.get('rollback_image') == image):
         return False
-    if not healthy_roles(sha, image):
+    if not healthy_roles(sha, image, verify_backup_policy(value)):
         return False
     marker = run(['docker', 'exec', 'ai-trader-cloud-api-1', 'python', '-c',
         'from pathlib import Path; print(Path("/app/.runtime/deployed-release").read_text())'], 20).decode().strip()
@@ -891,7 +974,7 @@ def commit_release(sha, image, old, attempt_id):
     value = json.loads((ROOT / 'deployment-attempt.json').read_text())
     if value.get('sha') != sha or value.get('attempt_id') != attempt_id or value.get('phase') != 'COMMITTING' or value.get('new_image') != image or value.get('old_image') != old:
         raise ValueError('release_commit_attempt_mismatch')
-    if not healthy_roles(sha, image):
+    if not healthy_roles(sha, image, verify_backup_policy(value)):
         raise ValueError('release_commit_roles_not_ready')
     rollback = value.get('rollback_image', old)
     if rollback != old:
@@ -945,7 +1028,7 @@ def record_bridge_rollback(sha, image, old, attempt_id):
     frozen = value['rollback_identity']
     if canonical_identity(image_identity(image, frozen['build_sha'])) != frozen:
         raise ValueError('bridge_rollback_identity_changed')
-    if not healthy_roles(frozen['build_sha'], image): raise ValueError('bridge_rollback_not_ready')
+    if not healthy_roles(frozen['build_sha'], image, verify_backup_policy(value)): raise ValueError('bridge_rollback_not_ready')
     # Do not reapply certificate expiry: this is the already-needed, frozen
     # supported rollback. It must remain available after a long forward failure.
     pause = paused_entry_proof()
@@ -967,9 +1050,10 @@ def record_bridge_rollback(sha, image, old, attempt_id):
          observed_old_image=old, candidate_release_complete=False)
 
 
-def launch_deploy(sha, descriptor):
+def launch_deploy(sha, descriptor, preserve_backup_pause=False):
     global _child
-    _child = subprocess.Popen(['/usr/local/sbin/ai-trader-deploy', sha],
+    _child = subprocess.Popen(['/usr/local/sbin/ai-trader-deploy', sha] +
+        (['--preserve-backup-pause'] if preserve_backup_pause else []),
         pass_fds=(descriptor,), start_new_session=True,
         env=dict(os.environ, AI_TRADER_DEPLOY_LOCK_FD=str(descriptor)))
     try:
@@ -978,9 +1062,13 @@ def launch_deploy(sha, descriptor):
         _child = None
 
 
-def poll(descriptor):
+def poll(descriptor, paused_sha=None):
     sha = exact_sha(subprocess.check_output(['git', 'ls-remote',
         f'https://github.com/{REPO}.git', 'refs/heads/main'], text=True, timeout=30).split()[0])
+    if paused_sha is not None and exact_sha(paused_sha) != sha:
+        raise ValueError('paused_release_main_changed')
+    if (backup_pause_proof() is not None) != (paused_sha is not None):
+        raise ValueError('explicit_matching_backup_policy_required')
     if completed(sha):
         emit('ALREADY_VERIFIED_COMPLETE', build_sha=sha)
         return
@@ -1001,7 +1089,7 @@ def poll(descriptor):
     if any(selected.get(name) != 'success' for name in ('CI', 'Cloud readiness (no deployment)')):
         emit('WAITING_FOR_EXACT_CHECKS', build_sha=sha)
         return
-    code = launch_deploy(sha, descriptor)
+    code = launch_deploy(sha, descriptor, True) if paused_sha else launch_deploy(sha, descriptor)
     if code == 75:
         emit('DEFERRED', build_sha=sha, reason='release_or_backup_busy')
         raise SystemExit(75)
@@ -1034,6 +1122,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--backup-only', action='store_true')
+    modes.add_argument('--paused-release', action='store_true')
+    modes.add_argument('--verify-backup-policy', action='store_true')
     modes.add_argument('--stop-backup-idle', action='store_true')
     modes.add_argument('--journal-begin', action='store_true')
     modes.add_argument('--journal-update', action='store_true')
@@ -1055,16 +1145,26 @@ def main(argv=None):
     parser.add_argument('--role', choices=('api', 'scanner', 'monitor', 'telegram', 'backup'))
     parser.add_argument('--print-ref', action='store_true')
     parser.add_argument('--allow-stopped', action='store_true')
+    parser.add_argument('--preserve-backup-pause', action='store_true')
     args = parser.parse_args([] if argv is None else argv)
+    if args.preserve_backup_pause and not args.journal_begin:
+        parser.error('--preserve-backup-pause requires --journal-begin')
     old_handlers = {s: signal.signal(s, cancelled) for s in (signal.SIGTERM, signal.SIGINT)}
     try:
         with deployment_lock() as descriptor:
-            if args.backup_only:
+            if args.paused_release:
+                poll(descriptor, paused_sha=exact_sha(args.sha))
+            elif args.verify_backup_policy:
+                value = strict_json(protected_bytes(ROOT/'deployment-attempt.json', 32768))
+                if value.get('sha') != exact_sha(args.sha) or value.get('attempt_id') != args.request_id:
+                    raise ValueError('release_attempt_changed')
+                print('paused' if verify_backup_policy(value) else 'active')
+            elif args.backup_only:
                 managed_backup(args.sha, args.image, args.request_id, args.wait_seconds)
             elif args.stop_backup_idle:
                 stop_backup_idle(args.wait_seconds)
             elif args.journal_begin:
-                value = journal_begin(args.sha, args.image)
+                value = journal_begin(args.sha, args.image, args.preserve_backup_pause)
                 print('\t'.join(str(value[key]) or '-' for key in ('attempt_id', 'work', 'old_image', 'new_image', 'phase')))
             elif args.journal_update:
                 journal_update(args.sha, args.request_id, args.phase, args.image or '')

@@ -3,6 +3,10 @@ import importlib.util
 from contextlib import nullcontext
 import io
 import json
+import os
+import shlex
+import shutil
+import subprocess
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -162,3 +166,181 @@ def test_actual_old_binary_not_schema_or_last_release_marker_controls_rollback(m
             release.check_rollback(SHA, old, new)
     assert len(commands) == 2
     assert all(command[command.index('--network') + 1] == 'none' and '--read-only' in command for command in commands)
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Durable journal requires Linux directory fsync')
+@pytest.mark.parametrize('paused', [False, True])
+def test_release_journal_pins_recurring_backup_policy(tmp_path, monkeypatch, paused):
+    release = load_file(ROOT / 'deploy/hetzner-pull.py', '_backup_policy_release', monkeypatch)
+    monkeypatch.setattr(release, 'ROOT', tmp_path)
+    monkeypatch.setattr(release, 'WORK_PARENT', tmp_path)
+    monkeypatch.setattr(release, 'protected_bytes', lambda path, limit: path.read_bytes())
+    image = 'sha256:' + 'f' * 64
+    monkeypatch.setattr(release, 'image_identity', lambda *args: {'runnable_ref': image})
+    monkeypatch.setattr(release, 'canonical_identity', lambda value: value)
+    monkeypatch.setattr(release, 'runtime_identity', lambda row: {'runnable_ref': row['Image']})
+    backup = dict(Id='1' * 64, Image='sha256:' + 'b' * 64,
+                  Config={'Labels': {'com.docker.compose.project': 'ai-trader-cloud',
+                                     'com.docker.compose.service': 'backup'}},
+                  State=dict(Running=False, Restarting=False, Paused=False, Status='exited'))
+    monkeypatch.setattr(release, 'inspect', lambda kind, name: backup if name.endswith('-backup-1') else {})
+    verified = []
+
+    def verify(row, value, *, require_healthy):
+        assert require_healthy is True
+        verified.append(row is backup)
+
+    monkeypatch.setattr(release.identity, 'verify_container', verify)
+    marker = tmp_path / release.BACKUP_PAUSE_MARKER
+    if paused:
+        marker.write_text('{"phase":"PAUSED"}')
+        with pytest.raises(ValueError, match='explicit_matching_backup_policy_required'):
+            release.journal_begin(SHA, image)
+    attempt = release.journal_begin(SHA, image, paused)
+    assert release.verify_backup_policy(attempt) is paused
+    assert verified == [False] * 4 + ([] if paused else [True])
+    if paused:
+        assert attempt['backup_pause']['identity']['runnable_ref'] == backup['Image']
+        backup['State']['Running'] = True
+        with pytest.raises(ValueError, match='recurring_backup_pause_not_verified'):
+            release.verify_backup_policy(attempt)
+        backup['State']['Running'] = False
+        backup['Id'] = '2' * 64
+        with pytest.raises(ValueError, match='release_backup_policy_changed'):
+            release.verify_backup_policy(attempt)
+    else:
+        marker.write_text('{"phase":"PAUSED"}')
+        with pytest.raises(ValueError, match='release_backup_policy_changed'):
+            release.verify_backup_policy(attempt)
+
+
+@pytest.mark.skipif(sys.platform == 'win32', reason='Durable journal requires Linux directory fsync')
+@pytest.mark.parametrize('change', ['none', 'stale', 'other_image', 'other_request', 'modified'])
+def test_paused_release_rechecks_exact_backup_at_writer_boundary(tmp_path, monkeypatch, change):
+    from datetime import datetime, timedelta, timezone
+
+    release = load_file(ROOT / 'deploy/hetzner-pull.py', '_delivery_proof_release', monkeypatch)
+    monkeypatch.setattr(release, 'ROOT', tmp_path)
+    monkeypatch.setattr(release, 'protected_bytes', lambda path, limit: path.read_bytes())
+    monkeypatch.setattr(release, 'backup_pause_proof', lambda: {'test': 'paused'})
+    monkeypatch.setattr(release, 'image_identity', lambda image, sha: {'test': image})
+    attempt = '1' * 32
+    image = 'sha256:' + 'f' * 64
+    now = datetime.now(timezone.utc)
+    stamp = lambda seconds: (now - timedelta(seconds=seconds)).isoformat()
+    journal = tmp_path / 'deployment-attempt.json'
+    journal.write_text(json.dumps(dict(attempt_id=attempt, sha=SHA, backup_pause={'test': 'paused'},
+        started_at=stamp(4000), new_image=image, phase='PREDEPLOY_PENDING')))
+    requests = tmp_path / 'backup-requests'
+    requests.mkdir()
+    record_path = requests / (attempt + '.json')
+    record = dict(state='VERIFIED_COMPLETE', requested_at=stamp(3990),
+        spec={**release.backup_spec(SHA, image, attempt), 'image_identity': {'test': image}},
+        proof=dict(snapshot_id='a' * 64, recovery_format=7, managed_request=dict(
+            request_id=attempt, build_sha=SHA, predeploy=True, remote_commit='b' * 40,
+            started_at=stamp(3980), finished_at=stamp(1))))
+    record_path.write_text(json.dumps(record))
+    release.journal_update(SHA, attempt, 'PREDEPLOY_VERIFIED', image)
+    if change == 'stale':
+        record['proof']['managed_request']['finished_at'] = stamp(1801)
+    elif change == 'other_image':
+        record['spec']['image_id'] = 'sha256:' + 'a' * 64
+    elif change == 'other_request':
+        record['proof']['managed_request']['request_id'] = '2' * 32
+    elif change == 'modified':
+        record['proof']['managed_request']['remote_commit'] = 'c' * 40
+    record_path.write_text(json.dumps(record))
+    if change == 'none':
+        release.journal_update(SHA, attempt, 'REPLACING', image)
+        assert json.loads(journal.read_text())['phase'] == 'REPLACING'
+    else:
+        with pytest.raises(ValueError, match='release_managed_backup_'):
+            release.journal_update(SHA, attempt, 'REPLACING', image)
+        assert json.loads(journal.read_text())['phase'] == 'PREDEPLOY_VERIFIED'
+
+
+@pytest.mark.parametrize('requested,problem', [
+    (None, 'explicit_matching_backup_policy_required'),
+    ('b' * 40, 'paused_release_main_changed'),
+])
+def test_paused_release_requires_explicit_matching_sha(monkeypatch, requested, problem):
+    release = load_file(ROOT / 'deploy/hetzner-pull.py', '_paused_poll_gate', monkeypatch)
+    monkeypatch.setattr(release, 'backup_pause_proof', lambda: {'mock': True})
+    monkeypatch.setattr(release.subprocess, 'check_output', lambda *a, **kw: f'{SHA} refs/heads/main')
+    monkeypatch.setattr(release.urllib.request, 'urlopen', lambda *a, **kw: pytest.fail('must stop before CI lookup'))
+    monkeypatch.setattr(release, 'launch_deploy', lambda *a: pytest.fail('cannot start deployment'))
+    with pytest.raises(ValueError, match=problem):
+        release.poll(9, paused_sha=requested)
+
+
+@pytest.mark.skipif(sys.platform != 'linux' or not shutil.which('bash'), reason='Linux deployment shell')
+@pytest.mark.parametrize('paused', [True, False])
+@pytest.mark.parametrize('failure', ['', 'backup', 'post_switch', 'drain'])
+def test_release_shell_preserves_backup_mode(tmp_path, paused, failure):
+    """Run the real deployment entry point against disposable command shims."""
+    bin_path = tmp_path / 'bin'
+    work = tmp_path / 'work'
+    deploy = tmp_path / 'deploy'
+    for path in (bin_path, work, deploy):
+        path.mkdir()
+    (deploy / 'compose.yml').write_text('original')
+    source = work / 'source' / 'deploy'
+    source.mkdir(parents=True)
+    (source / 'compose.yml').write_text('candidate')
+    journal = tmp_path / 'calls'
+    switch = tmp_path / 'switched'
+    old, new = 'sha256:' + 'b' * 64, 'sha256:' + 'c' * 64
+    program = bin_path / 'command'
+    program.write_text('#!' + sys.executable + '\n' + f"""
+import sys
+from pathlib import Path
+name=Path(sys.argv[0]).name
+args=sys.argv[1:]
+first=args[0]
+with open({str(journal)!r}, 'a') as stream:
+    print(name, *args, file=stream)
+if name == 'git':
+    print({SHA!r}, 'refs/heads/main', sep='\\t')
+elif name == 'controller':
+    if first == '--resolve-running':
+        print({old!r})
+    elif first == '--journal-begin':
+        assert ('--preserve-backup-pause' in args) == {paused!r}
+        print('1'*32, {str(work)!r}, {old!r}, {new!r}, 'STARTED', sep='\\t')
+    elif first == '--verify-backup-policy':
+        print({('paused' if paused else 'active')!r})
+    elif first == '--backup-only' and {failure!r} == 'backup':
+        sys.exit(67)
+    elif first == '--stop-backup-idle' and {failure!r} == 'drain' and not Path({str(switch)!r}).exists():
+        sys.exit(67)
+elif name == 'curl' and {failure!r} == 'post_switch':
+    sys.exit(67)
+elif name == 'docker':
+    if first == 'inspect':
+        print('false')
+    if first == 'compose' and 'migrate' in args:
+        Path({str(switch)!r}).touch()
+""")
+    program.chmod(0o755)
+    for name in ('controller', 'docker', 'git', 'curl'):
+        (bin_path / name).symlink_to(program)
+    script = tmp_path / 'deploy.sh'
+    script.write_text((ROOT / 'deploy/hetzner-deploy.sh').read_text().replace(
+        'root=/opt/ai-trader-staging', 'root=' + shlex.quote(str(tmp_path))).replace(
+        'controller=/usr/local/sbin/ai-trader-pull', 'controller=' + shlex.quote(str(bin_path/'controller'))).replace(
+        'lock=/run/lock/ai-trader-deploy.lock', 'lock=' + shlex.quote(str(tmp_path/'release.lock'))))
+    env = dict(os.environ, PATH=str(bin_path) + os.pathsep + os.environ['PATH'])
+    env.pop('AI_TRADER_DEPLOY_LOCK_FD', None)
+    args = ['bash', str(script), SHA]
+    if paused:
+        args.append('--preserve-backup-pause')
+    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+    calls = journal.read_text().splitlines()
+    assert sum(line.startswith('controller --backup-only ') for line in calls) == 1
+    starts = [line for line in calls if line.startswith('docker start ') or
+              (line.startswith('docker compose ') and ' up ' in line and line.endswith(' backup'))]
+    expected = 0 if paused or failure == 'backup' else 2 if failure == 'post_switch' else 1
+    assert len(starts) == expected, (result.stdout, result.stderr, calls)
+    assert any(line.startswith('controller --commit-release ') for line in calls) == (not failure)
+    assert any('--phase ROLLED_BACK' in line for line in calls) == (failure in ('post_switch', 'drain'))
+    assert (deploy / 'compose.yml').read_text() == ('original' if failure else 'candidate')
+    assert (result.returncode == 0) == (not failure), (result.stdout, result.stderr)

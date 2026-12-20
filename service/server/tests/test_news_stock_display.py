@@ -149,3 +149,63 @@ def test_missing_optional_hint_never_rejects_translation(monkeypatch, enabled, e
     result = news_quality.translate_public_news(dict(story('XYZ opens a factory'), id=12), explain=True)
     assert ('impact_review' in model.call_args.kwargs['schema']['properties']) == expect_field
     assert model.call_count == 1 and '_impact_review' not in result
+
+
+@pytest.mark.parametrize('title,expected', [
+    ('Firm Adjusts Price Target on XYZ to $82.50 From $88, Maintains Buy Rating', 'target_down'),
+    ('Firm Adjusts XYZ PT to $125 From $100, Keeps Sell Rating', 'target_up'),
+    ('Firm Raises XYZ Price Target From $20 To $21', 'target_up'),
+    ('Firm Downgrades XYZ to Neutral From Buy, Price Target is $40', 'rating_down'),
+    ('Firm Upgrades XYZ to Buy From Neutral, Cuts Price Target to $40 From $45', 'analyst_mixed'),
+    ('Firm Upgrades XYZ to Buy From Neutral, Raises Price Target to $46 From $45', 'both_up'),
+    ('Firm Initiates XYZ at Buy With $55 Price Target', 'initial_up'),
+    ('Firm Adjusts XYZ PT to €45 From $40', 'unclear'),
+    ('Firm Raises Price Target on XYZ to $40 From $45', 'unclear'),
+    ('Firm May Raise XYZ Price Target to $45 From $40', 'unclear'),
+    ('Firm Adjusts Price Target on Other (ABC) to $86 From $80', 'unclear'),
+    ('Firm Adjusts Price Target on XYZ to $86 From $80 and Raises ABC Price Target', 'unclear'),
+    ('XYZ upgrades its software', 'unclear'),
+    ('Bank (XYZ) Adjusts Price Target on Other to $10 From $12', 'unclear'),
+    ('Firm Downgrades XYZ to Buy From Sell', 'unclear'),
+    ('Firm Downgrades XYZ to Outperform From Underperform', 'unclear'),
+    ('Firm Upgrades XYZ to Underweight From Overweight', 'unclear'),
+    ('Firm Downgrades XYZ From Sell To Strong Buy', 'unclear'),
+    ('Firm Upgrades XYZ From Equal-Weight To Overweight', 'rating_up'),
+    ('Firm Downgrades XYZ to Underperform From Neutral', 'rating_down'),
+    ('Firm Upgrades XYZ to Neutral From Overweight', 'unclear'),
+    ('Firm Downgrades XYZ to Market Perform From Outperform', 'rating_down'),
+    ('Bank (xyz) Adjusts Price Target on Other to $10 From $12', 'unclear'),
+    ('Firm Adjusts Price Target on Other ($abc) to $12 From $10', 'unclear'),
+])
+def test_analyst_source_actions(title, expected):
+    assert display_impact(story(title), {'XYZ'}, 'unclear') == expected
+
+
+def test_analyst_no_second_label_or_model_hint():
+    from news_stock_display import review_symbol
+    from telegram_topics import with_stock_impact
+    row = story('Firm Adjusts XYZ PT to $30 From $40')
+    assert review_symbol(row) is None
+    text = _stock_broadcast_alert_message(row)
+    assert text.count('🔴 הורדת מחיר יעד') == 1
+    assert with_stock_impact(text, None) == text
+    assert display_impact(dict(row, verified_tickers_json='["XYZ","AAA"]'), {'XYZ'}, None) is None
+
+
+def test_relay_tag_is_not_actor_evidence():
+    row = dict(story('XYZ secures a patent $XYZ|FJ'), _impact_review='positive|secures a patent')
+    assert display_impact(row, {'XYZ'}, None) == 'positive'
+    assert display_impact(dict(row,title='Other secures a patent $XYZ|FJ'), {'XYZ'}, None) is None
+    assert display_impact(dict(row,title='XYZ secures a patent $ABC|FJ'), {'XYZ'}, None) is None
+
+
+def test_report_trend_uses_same_period_operations_only():
+    from sec_intelligence import _report_direction
+    a = dict(start='2026-01-01', end='2026-03-31', value=125,
+             previous=dict(start='2025-01-01', end='2025-03-31', value=100))
+    b = dict(a, value=80)
+    assert _report_direction(dict(revenue=a, operating_income=a)) == 'report_up'
+    assert _report_direction(dict(revenue=a, operating_income=b)) == 'report_mixed'
+    assert _report_direction(dict(revenue=b, operating_income=b, cash=a)) == 'report_down'
+    assert _report_direction(dict(revenue=a, current_debt=b)) is None
+    assert _report_direction(dict(revenue=a, operating_income=dict(b,start='2025-10-01'))) is None
