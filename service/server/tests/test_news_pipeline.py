@@ -19,6 +19,55 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_joint_bid_first(self):
+        self._bid_dispatch(False)
+
+    def test_partial_bid_first(self):
+        self._bid_dispatch(True)
+
+    def _bid_dispatch(self, reverse):
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        from telegram_topics import thread_id_for_event
+        pair = [
+            ('Altria and Japan Tobacco raise Imperial Brands bid before Christmas deadline',
+             'אלטריה וג׳פן טאבקו מעלות את הצעת הרכישה עבור אימפריאל ברנדס לפני חג המולד', 'Euronews', 0),
+            ('Altria Raises Imperial Brands Takeover Bid to Around $49.14 a Share',
+             'אלטריה מעלה את הצעת ההשתלטות על אימפריאל ברנדס לכ-49.14 דולר למניה', 'MT Newswires', 59)]
+        translations = {item[0]: item[1] for item in pair}
+        items = [dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/offer-{age}.html', 'MO'),
+                      title=title, publisher=publisher, source_excerpt='',
+                      published_at=(self.clock-timedelta(minutes=age)).isoformat())
+                 for title, _, publisher, age in pair[::(-1 if reverse else 1)]]
+        env = {'AI_TRADER_OPERATION_MODE':'news_only', 'NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID':'21', FLAG:'true',
+               'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED':'true', 'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED':'true'}
+        with (patch.object(news_pipeline, '_company_for_ticker', return_value='Altria Group'),
+              patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
+              patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)),
+              patch.object(scanner_engine, 'datetime', wraps=datetime) as clock,
+              patch('stock_scanner.settings', return_value={'telegram_enabled':True})):
+            clock.now.return_value = self.clock
+            news_pipeline.ingest_items(items, self.clock)
+            def translate(rows):
+                return [dict(id=row['id'], title_he=translations[row['title']], related=True,
+                             summary_he='', interpretation_he='', quality_version=PUBLIC_EDITORIAL_VERSION,
+                             sentiment=None) for row in rows]
+            for _ in pair:
+                news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock, limit=1)
+                scanner_engine.process_telegram_outbox()
+            self.assertEqual(send.call_count, 1, self.rows('SELECT status,last_error FROM scanner_news_jobs'))
+            text = send.call_args.args[0]
+            self.assertEqual(thread_id_for_event(send.call_args.args[2]), 21)
+            self.assertIn('MO', text)
+            self.assertIn(pair[0][1], text)
+            self.assertNotIn('49.14', text)
+            self.assertNotIn('דולר', text)
+
+
     def test_publication_gate_dispatches_by_evidence_with_mock_telegram(self):
         self._check_publication_gate_dispatch(single=False)
 

@@ -2212,7 +2212,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _retire_market_jobs_without_publishing_evidence(cur, stamp, public_cutoff)
     else:
         catchup_start = stamp
-    screen = bool(public_cutoff and analyzer is None and publication_gate_enabled())
+    prioritize_bids = bool(public_cutoff and publication_gate_enabled())
+    screen = prioritize_bids and analyzer is None
     screened = 0
     if screen:
         screened, next_job = _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start)
@@ -2233,14 +2234,17 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
           + CASE WHEN (n.scope='market' OR (? AND n.scope IN ('watchlist','universe'))) AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
           j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
-                            screen, fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
+                            screen, fresh_cutoff, catchup_slot, fresh_cutoff, max(24, limit) if prioritize_bids else limit))
     rows = [dict(row) for row in cur.fetchall()]
     if screen:
         kept = _screen_public_queue(cur, rows, stamp)
         screened += len(rows) - len(kept)
-        rows = _prefer_fresh_public(cur, kept, fresh_cutoff, catchup_slot)[:limit]
+        rows = _prefer_fresh_public(cur, kept, fresh_cutoff, catchup_slot)
         conn.commit()
         _public_queue_after_job = next_job
+    if prioritize_bids:
+        from news_bid_headlines import prefer_joint
+        rows = prefer_joint(rows)[:limit]
     conn.close()
     if not rows:
         if screened:

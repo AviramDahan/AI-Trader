@@ -482,5 +482,10 @@ def decide(row, topic, *, watched=()):
         if topic in BROAD_TYPES and (evidence := review_evidence(title)):
             reason, status = evidence
             return decision('digest', reason, title, status)
+    if topic == 'stock_news' and not excerpt and not _UNCERTAINTY.search(title):
+        from news_bid_headlines import raised_bid
+        increase = raised_bid(title)
+        if increase and increase['partner']:
+            return decision('digest', 'reported_joint_bid_increase', title)
     return Decision('review', topic, watch_reason or ('unconfirmed_development' if _UNCERTAINTY.search(title)
                                                    else 'material_change_not_established'))
