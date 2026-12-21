@@ -2,7 +2,7 @@
 from decimal import Decimal
 import re
 
-from news_analyst_routing import CONTROLS
+from news_analyst_routing import CONTROLS, RATING
 from news_copy import complementary_text
 
 _AMOUNT = r'\d[\d,]*(?:\.\d+)?'
@@ -79,6 +79,40 @@ def _consistent_grades(title, rating, pattern):
     return False
 
 
+# Multi-symbol feed metadata often contains the broker. Name the rated
+# company verbatim and describe only the action, never either ticker's return.
+_NAME = r"[A-Z][A-Za-z0-9.-]*(?: (?:[A-Z][A-Za-z0-9.-]*|of)){0,5}"
+_NAMED = re.compile(
+    rf"(?P<broker>{_NAME}) (?:"
+    rf"(?:Adjusts|Raises|Lowers|Cuts) (?:Price Target on (?P<on>{_NAME})|(?P<pre>{_NAME}) Price Target)"
+    rf" (?:to|from) [$€£]{_NUMBER}(?: (?:From|To|from|to) [$€£]{_NUMBER}| on [A-Za-z -]{{2,50}})?|"
+    rf"Initiates (?P<initial>{_NAME}) at (?i:{RATING}) With [$€£]{_NUMBER} Price Target|"
+    rf"(?:Upgrades|Downgrades) (?P<rated>{_NAME}) to (?i:{RATING}) From (?i:{RATING})"
+    rf"(?:, Price Target is [$€£]{_NUMBER})?|"
+    rf"(?i:cuts|raises|lowers) (?P<percent>{_NAME}) (?i:price target) "
+    rf"(?P<pct>[1-9]\d?(?:\.\d+)?)%(?i: ahead of earnings)?)")
+
+
+def named_analyst_change(title):
+    if len(title) > 240 or re.search(
+            r'\b(?:and|or|but|not|may|could|might|expects?|rumou?r|plans?|reportedly|seeks?|'
+            r'pending|despite|denies|unless|while|without|considers?|if)\b', title, re.I):
+        return None
+    match = _NAMED.fullmatch(title)
+    if not match:
+        return None
+    subject = match['on'] or match['pre'] or match['initial'] or match['rated'] or match['percent']
+    if (subject.casefold() == match['broker'].casefold() or len(subject) > 90
+            or re.search(r'\b(?:analysts?|price target|targets?|rating|upgrades?|downgrades?|'
+                         r'cuts?|raises?|lowers?|reduces?|trims?|adjusts?|lifts?|boosts?)\b', subject, re.I)
+            or re.search(r'\bon\b.*\b(?:cuts?|raises?|lowers?|upgrades?|downgrades?)\b', title, re.I)):
+        return None
+    direction = analyst_change(title, None)
+    if direction and direction != 'unclear':
+        return direction, subject
+    return None
+
+
 def analyst_change(title, ticker):
     """Return a display key only for an explicit equity research event."""
     from news_analyst_routing import RATING, is_analyst_update
@@ -92,7 +126,7 @@ def analyst_change(title, ticker):
         return 'unclear'
     actor = re.split(r'\b(?:raises?|cuts?|downgrades?|upgrades?|adjusts?|initiates?|trims?|lowers?)\b',
                      title, maxsplit=1, flags=re.I)
-    if len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0], re.I):
+    if ticker and len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0], re.I):
         return 'unclear'  # The ticker may identify the broker.
     ratings = re.findall(rf'\b(upgrad(?:es?|ed)|downgrad(?:es?|ed))\b.{{1,110}}?\bto\s+{RATING}\b', title, re.I)
     if re.search(r'\b(?:upgrades?|downgrades?|upgraded|downgraded)\b', title, re.I) and not ratings:

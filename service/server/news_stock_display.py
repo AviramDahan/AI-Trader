@@ -10,7 +10,7 @@ _UNCERTAIN = re.compile(
 _OUTLOOK = (r"(?:its |our )?(?:(?:annual|quarterly|full[- ]year|fy\d{0,4}|q[1-4]|202\d) )?"
             r"(?:(?:earnings|eps|revenue|sales|profit|growth) )?(?:guidance|outlook|forecast)")
 _TRIAL = r"(?:phase (?:[123]|i{1,3})[ab]? (?:clinical )?(?:trial |study )?|clinical trial )results"
-_COURT = r"(?:(?:us|uk|eu|federal|supreme|high) )*(?:court challenge|appeal|lawsuit|patent case)"
+_COURT = r"(?:(?:us|uk|eu|federal|supreme|high) )*(?:court challenge|court fight|appeal|lawsuit|patent case)"
 _POSITIVE = re.compile(
     rf"\b(?:(?:reports?|announces?|reported|announced) positive {_TRIAL}|"
     rf"(?:raises?|raised|boosts?|boosted) {_OUTLOOK}|"
@@ -108,6 +108,10 @@ def _actor(row, ticker, lead):
         aliases.add(ticker)
     if company and company.casefold() != ticker.casefold():
         aliases.add(company)
+    if company:
+        base = re.sub(r",? (?:Inc|Corp|Corporation|Ltd|plc|Incorporated)\.?$", "", company, flags=re.I)
+        if len(base) >= 4 and base.upper() not in AMBIGUOUS_TICKER_WORDS:
+            aliases.add(base)
     named = bool(lead) and any(_normal_title(lead) == _normal_title(alias) for alias in aliases)
     return bool((explicit or named) and not re.search(r'[;:&,]|\b(?:and|after|as|says|vs|on|for)\b', lead, re.I))
 
@@ -144,6 +148,52 @@ def _review_direction(row, title, ticker):
     return direction
 
 
+# Whole single-event headlines. Do not infer a buyer's direction from an
+# acquisition, or substitute a market move for an operating result.
+_EVENT = re.compile(
+    r"^(?:Update: )?(?P<lead>.{1,95}?) (?:"
+    r"(?P<record>Reports Record (?:Results|Earnings|Revenue|Sales|Profit) for "
+    r"(?:the )?(?:(?:First|Second|Third|Fourth) Quarter|Q[1-4])(?: of)?(?: Fiscal)? 20\d\d)|"
+    r"(?P<mixed>Faces (?:Export Control|Regulatory|Supply Chain|Demand|Tariff) Risks, "
+    r"Favorable (?:Supply-Demand Dynamics|Demand|Pricing|Outlook)(?:, [\w .-]{2,40} Says)?)|"
+    r"(?P<settles>to Pay \$\d+(?:\.\d+)? (?:Million|Billion)(?:, [\w -]{3,70})? "
+    r"in (?:FTC|SEC|DOJ|FCC|Antitrust|Class Action|Regulatory) Settlement)|"
+    r"(?P<award>(?:Unit )?Wins (?:Up to )?\$\d+(?:\.\d+)? (?:Million|Billion) "
+    r"(?:US |U\.S\. )?(?:Army|Navy|Air Force|Defense Department|Government) Contract"
+    r"(?: (?:for|to) [\w -]{2,85})?)|"
+    r"(?P<approval>(?:wins|receives|gets) FDA Clearance for [\w -]{2,90})|"
+    r"Announces (?P<move>Increase|Decrease) in (?:Quarterly |Cash |Annual )?Dividend|"
+    r"(?P<div>Raises|Cuts) (?:Regular )?(?:Quarterly |Annual |Cash )?Dividend (?P<pct>\d{1,5}(?:\.\d+)?)%|"
+    r"Q[1-4] 20\d\d Earnings Call: Revenue (?P<revenue>Up|Down) (?P<delta>\d{1,3}(?:\.\d+)?)%|"
+    r"(?P<payment>to Pay \$\d+(?:\.\d+)? (?:Million|Billion) to Settle (?:Allegations|[A-Z]+ [\w -]+ Probe)\b[\w -]{0,75})"
+    r")\.?$", re.I)
+
+
+def _confirmed_event(row, ticker, title):
+    event = _EVENT.fullmatch(title)
+    if not event:
+        return None
+    lead = re.sub(r',? (?:Inc|Corp|Ltd|plc|Incorporated)\.?$', '', event['lead'], flags=re.I)
+    if not _actor(row, ticker, lead) and not _actor(row, ticker, event['lead']):
+        return None
+    tail = title[event.end('lead'):]
+    if re.search(r'\b(?:and|or|yet|after|except|unless|pending|conditional|suspended|denied|'
+                 r'loss|misses|cuts guidance|withdrawn|fails|loses|rejects|rejection|appeal|bid|protest)\b', tail, re.I):
+        return None
+    if event['mixed']:
+        return 'mixed'
+    if event['payment'] or event['settles']:
+        return 'negative'
+    if event['approval'] or event['award'] or event['record']:
+        return 'positive'
+    if event['pct'] or event['delta']:
+        amount = float(event['pct'] or event['delta'])
+        if not amount or (amount > 100 and (event['div'] or event['revenue']).lower() in ('cuts', 'down')):
+            return None
+    change = (event['move'] or event['div'] or event['revenue']).lower()
+    return 'positive' if change in ('increase', 'raises', 'up') else 'negative'
+
+
 def display_impact(row, shown, stored):
     """Never persist this label or use it for routing, publication or trading."""
     from news_direction_routing import _tickers
@@ -163,6 +213,9 @@ def display_impact(row, shown, stored):
     change = analyst_change(title, ticker)
     if change:
         return change
+    direct = _confirmed_event(row, ticker, title)
+    if direct:
+        return direct
     if re.search(r'\bdividends?\b', title, re.I):
         match = _DIVIDEND.search(title)
         if not match or not _actor(row, ticker, title[:match.start()].strip(' :*-')):

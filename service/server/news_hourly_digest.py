@@ -107,12 +107,35 @@ def closed_hour(at):
     return utc.replace(minute=0, second=0, microsecond=0) + timedelta(hours=1)
 
 
+def _impact_article(n, article, destination, increment, company):
+    from news_direction_routing import _tickers
+    from news_pipeline import _loads
+    from news_quality import unvetoed_public_flow
+    from news_stock_display import display_impact
+
+    shown = _tickers(article['tickers'])
+    verified = _tickers(_loads(n.get('verified_tickers_json'), []))
+    analyzed = n['analysis_status'] == 'analyzed'
+    sentiment = n.get('sentiment') if len(shown) == 1 and shown <= verified and analyzed else None
+    if analyzed and not increment and shown == verified and n.get('sentiment') in (None, 'unclear'):
+        if len(shown) == 1:
+            sentiment = display_impact({**n, 'company': company,
+                                        '_impact_review': article.get('impact_review')}, shown, sentiment)
+        elif (len(shown) == 2 and destination == 'analyst_update' and unvetoed_public_flow()
+              and n.get('scope') in ('universe', 'watchlist')):
+            from news_analyst_presentation import named_analyst_change
+            named = named_analyst_change(n.get('title') or '')
+            if named:
+                return {**article, 'display_stock_impact': named[0], 'impact_subject': named[1]}
+    return {**article, 'display_stock_impact': sentiment}
+
+
 def _render_article_impact(text, article):
     if 'display_stock_impact' not in article:
         return text
     from telegram_topics import with_stock_impact
 
-    return with_stock_impact(text, article['display_stock_impact'])
+    return with_stock_impact(text, article['display_stock_impact'], subject=article.get('impact_subject'))
 
 
 def render(group, close, articles, *, compact=False, single=False):
@@ -745,23 +768,13 @@ def _delivery_content(conn, row, now):
         if destination != 'macro_news' and (article['tickers'] or origin in {'stock_news', 'watchlist_news'}
                                              or destination in {'watchlist_news', 'analyst_update'}):
             from news_direction_routing import _tickers
-            from news_pipeline import _loads
             from telegram_topics import stock_impact_enabled
 
             if stock_impact_enabled():
                 shown = _tickers(article['tickers'])
-                verified = _tickers(_loads(n.get('verified_tickers_json'), []))
-                sentiment = (n.get('sentiment') if len(shown) == 1 and shown <= verified
-                             and n['analysis_status'] == 'analyzed' else None)
-                if (sentiment in (None, 'unclear') and len(shown) == 1 and shown == verified
-                        and n['analysis_status'] == 'analyzed' and not increment):
-                    from news_stock_display import display_impact
-
-                    symbol = next(iter(shown))
-                    company = watched.get(symbol) or companies.get(symbol)
-                    sentiment = display_impact({**n, 'company': company,
-                                                '_impact_review': article.get('impact_review')}, shown, sentiment)
-                article = {**article, 'display_stock_impact': sentiment}
+                symbol = next(iter(shown)) if len(shown) == 1 else None
+                company = watched.get(symbol) or companies.get(symbol)
+                article = _impact_article(n, article, destination, increment, company)
         proof = evidence(n,article['title'],destination,article['tickers'],mode['epoch']) if track_receipts else None
         if duplicate(proof,confirmed) or (not briefing and duplicate(proof,page_receipts)):
             continue
