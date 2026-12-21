@@ -41,6 +41,27 @@ def test_no_hebrew_title_uses_existing_summary_without_new_translation_or_extrac
     assert compact_parts(None, 'רקע כללי. UBS העלה מחיר יעד ל־120 דולר.')[0] == '📊 רקע כללי. UBS העלה מחיר יעד ל־120 דולר.'
 
 
+def test_coverage_initiation_in_news_only_rendering(monkeypatch):
+    from news_events.runtime import message
+    from news_only_editorial import qualified_copy
+
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED', 'true')
+    source = 'Truist Initiates Thermo Fisher Scientific at Buy With $825 Price Target'
+    broken = 'טרואיסט (Truist) מפרה את מניית Thermo Fisher Scientific לדירוג "קנייה" עם מחיר יעד של 825 דולר'
+    expected = 'טרואיסט (Truist) מתחילה לסקר את מניית Thermo Fisher Scientific בדירוג "קנייה" עם מחיר יעד של 825 דולר'
+    event = {'title':source, 'sources':[{'title':source}], 'published_at':'2026-12-21T13:00:00Z'}
+    text = message(event, {'title_he':broken, 'summary_he':'', 'interpretation_he':''}, 'important_stock_news', ['TMO'])
+    from news_analyst_routing import CONTROLS
+    assert expected in CONTROLS.sub('', text)
+    assert text.count('825') == 1
+    assert qualified_copy(source, expected, 'detail') == (expected, 'detail')
+    for action in ('Upgrades', 'May Initiate', 'Does Not Initiate', 'Maintains'):
+        assert qualified_copy(source.replace('Initiates', action), broken, '') == (broken, '')
+    assert qualified_copy('Broker initiates coverage of Example at Hold',
+                          'הבנק מפר את מניית דוגמה בדירוג החזק', '')[0] == 'הבנק מתחיל לסקר את מניית דוגמה בדירוג החזק'
+
+
 def event_and_result():
     event = {'title':'UBS raises Synthetic price target to $250 from $220',
              'published_at':'2026-11-06T14:00:00+00:00',
