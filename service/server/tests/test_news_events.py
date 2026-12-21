@@ -505,6 +505,36 @@ def test_quality_review_retained_one_job_per_event_no_nested_retry(env):
     r=report(s,NOW);assert r['billable_calls']==2;assert r['known_cost']==pytest.approx(.0019)
 
 
+def test_busy_canonical_admission_releases_claim_without_delivery(env):
+    from ai_routing import LocalBusy
+
+    p, store, _ = env
+    event_id = p.ingest(source(), NOW)
+    client = Mock(side_effect=[LocalBusy('local_inference_busy'), (RESULT, {}), (REVIEW, {})])
+    analyzer = CanonicalAnalyzer(client)
+
+    assert p.analyze(event_id, analyzer, NOW) == 'admission_deferred'
+    assert store.event(event_id)['status'] == 'pending'
+    assert not rows(store, 'SELECT * FROM ne_analysis')
+    assert not rows(store, 'SELECT * FROM ne_delivery')
+    assert p.analyze(event_id, analyzer, NOW) == 'done'
+    assert client.call_count == 3
+
+
+def test_busy_canonical_review_does_not_replay_a_completed_stage(env):
+    from ai_routing import LocalBusy
+
+    p, store, _ = env
+    event_id = p.ingest(source(), NOW)
+    client = Mock(side_effect=[(RESULT, {}), LocalBusy('local_inference_busy')])
+    analyzer = CanonicalAnalyzer(client)
+
+    assert p.analyze(event_id, analyzer, NOW) == 'failed'
+    assert store.event(event_id)['reason'] == 'completion_busy_after_prior_attempt'
+    assert p.analyze(event_id, analyzer, NOW) == 'quality_failed'
+    assert client.call_count == 2
+
+
 def test_terminal_quality_rejection_not_repeated_on_same_content(env):
     p,s,_=env;eid=p.ingest(source(),NOW)
     bad={**REVIEW,'faithful':False}

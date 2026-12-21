@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
+from news_bid_headlines import Bid, bid, same_raise
 from news_central_bank_briefing import Projection, briefing_key, briefing_label, distinct_members, projection
 from news_publication_review import ReleaseComparison, release_comparison
 
@@ -439,6 +440,7 @@ class _Story(NamedTuple):
     projection: Projection | None = None
     market_identity: tuple[str, ...] = ()
     market_figures: frozenset[str] = frozenset()
+    increase: Bid | None = None
 
 
 def _story(row):
@@ -467,7 +469,7 @@ def _story(row):
     figures = frozenset(re.findall(r'(?<![\d.])\d+(?:[.,]\d+)*', headline)) if identity else frozenset()
     return _Story(headline, day, url if strong_reference(url) else '', passages, comparison,
                   _published_time(row['published_at']) if (comparison or identity) else None,
-                  details, projection(row), identity, figures)
+                  details, projection(row), identity, figures, bid(row) if not excerpt else None)
 
 
 def _same_story(left, right):
@@ -521,7 +523,7 @@ def _sent_digest_articles(conn, row, payload, now):
     ids = list(dict.fromkeys(article['news_id'] for article in sent))
     slots = ','.join('?' for _ in ids)
     sources = {source['id']:dict(source) for source in conn.execute(
-        f'SELECT id,title,source_facts_json,published_at,content_hash,url FROM scanner_news WHERE id IN ({slots})', ids)}
+        f'SELECT id,title,source_facts_json,published_at,fetched_at,content_hash,url FROM scanner_news WHERE id IN ({slots})', ids)}
     return [(_story(sources[article['news_id']]), article) for article in sent
             if article['news_id'] in sources and
             (sources[article['news_id']]['content_hash'] or 'v1') == article.get('version')]
@@ -531,6 +533,10 @@ def _fold_story(story, article, prior, detail):
     from news_copy import complementary_text
 
     article_tickers = set(article['tickers'])
+    if story.increase and article_tickers:
+        for other, shown in prior:
+            if article_tickers == set(shown['tickers']) and same_raise(story.increase, other.increase):
+                return shown, ''
     if story.market_identity and story.published_at:
         for other, shown in prior:
             if (other.market_identity == story.market_identity and other.day == story.day

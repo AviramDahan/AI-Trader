@@ -34,10 +34,46 @@ jobs:
         timeout-minutes: 113
         env:
           SHA: ${{ github.event.workflow_run.head_sha }}
+          READINESS_ID: ${{ github.event.workflow_run.id }}
+          READINESS_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          APP_ONLY_RECEIPTS: ${{ vars.AI_TRADER_APP_ONLY_RECEIPTS }}
         run: |
           python - <<'PY'
           import os,json,time,urllib.request
           sha=os.environ['SHA']
+          endpoint='https://2-28-100-77.sslip.io/health'
+          # Do not trust an app-only field until the trusted producer is commissioned.
+          def unique(pairs):
+              row=dict(pairs)
+              if len(row)!=len(pairs):
+                  raise ValueError('duplicate field')
+              return row
+
+          def invalid_constant(_):
+              raise ValueError('invalid JSON number')
+
+          def exact_hex(value, size):
+              return (type(value) is str and len(value)==size
+                      and all(c in '0123456789abcdef' for c in value))
+
+          def app_only(data):
+              proof=data['app_only_release']
+              fields={'version','phase','build_sha','backups_paused','readiness_run_id',
+                      'readiness_run_attempt','current_attempt_sha256','completed_attempt_sha256',
+                      'observed_at'}
+              if (os.environ.get('APP_ONLY_RECEIPTS')!='v1' or data.get('status')!='ok'
+                      or not exact_hex(sha,40) or data.get('build_sha')!=sha
+                      or not exact_hex(data.get('deployed_sha'),40) or data['deployed_sha']==sha
+                      or type(proof) is not dict or set(proof)!=fields):
+                  return False
+              for key,env in [('readiness_run_id','READINESS_ID'),('readiness_run_attempt','READINESS_ATTEMPT')]:
+                  if type(proof[key]) is not int or proof[key]<=0 or str(proof[key])!=os.environ.get(env):
+                      return False
+              return (type(proof['version']) is int and proof['version']==1 and proof['build_sha']==sha
+                      and proof['phase']=='APP_COMPLETE_BACKUP_PAUSED' and proof['backups_paused'] is True
+                      and exact_hex(proof['current_attempt_sha256'],64)
+                      and proof['current_attempt_sha256']==proof['completed_attempt_sha256']
+                      and type(proof['observed_at']) is int and 0<=time.time()-proof['observed_at']<=60)
           # Polling deadline, not a hard DNS/TLS whole-call deadline. The step
           # timeout is the backstop. Include 5m timer + 85m start budget,
           # the 20m TERM/rollback backstop, and 2m observation margin.
@@ -49,14 +85,21 @@ jobs:
               if remaining<=0:
                   break
               try:
-                  with urllib.request.urlopen('https://2-28-100-77.sslip.io/health',timeout=min(10,remaining)) as r:
+                  with urllib.request.urlopen(endpoint,timeout=min(10,remaining)) as r:
                       status=r.status
+                      origin=r.geturl()
                       raw=r.read(max_body_bytes+1)
                   if time.monotonic()>=deadline:
                       break
-                  if status==200 and len(raw)<=max_body_bytes:
-                      data=json.loads(raw)
-                      if (isinstance(data,dict) and data.get('build_sha')==sha
+                  if status==200 and origin==endpoint and len(raw)<=max_body_bytes:
+                      data=json.loads(raw,object_pairs_hook=unique,parse_constant=invalid_constant)
+                      if isinstance(data,dict) and 'app_only_release' in data:
+                          # Never green on an ambiguous, contradictory or degraded receipt.
+                          if app_only(data) and time.monotonic()<deadline:
+                              print('::error title=Application updated, backups paused::Full deployment not verified.')
+                              raise SystemExit('Application updated, backups paused. Full deployment not verified.')
+                      elif (isinstance(data,dict) and data.get('status','ok')=='ok'
+                              and exact_hex(sha,40) and data.get('build_sha')==sha
                               and data.get('deployed_sha')==sha and time.monotonic()<deadline):
                           verified=True
                           print('Backend deployment and all-role readiness PASS:',sha)

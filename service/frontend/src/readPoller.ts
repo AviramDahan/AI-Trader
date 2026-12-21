@@ -50,7 +50,8 @@ export function createReadPoller<T>(options: {
       stopped = false
       document.addEventListener('visibilitychange', visible)
       interval = setInterval(() => void refresh(), options.intervalMs)
-      void refresh()
+      // A previous start's aborted request may still be settling.
+      void refresh(true)
     },
     stop() {
       stopped = true; pending = false; controller?.abort()

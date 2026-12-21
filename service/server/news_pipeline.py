@@ -186,6 +186,10 @@ def _canonical_url(value: str) -> str:
 
 
 def _normal_title(value: str) -> str:
+    if '%' in value and 'eurozone' in value.lower() and ('-' in value or '−' in value):
+        from news_eurozone_cpi import signed_identity
+
+        value = signed_identity(value)
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
@@ -251,6 +255,15 @@ def _source_key(item: dict[str, Any]) -> str:
     return _sha("|".join((item["provider"], _canonical_url(item["url"]))))
 
 
+def _article_title(value: str) -> str:
+    # Do not add currency tokens to company/ticker matching.
+    if '£' in value or '€' in value:
+        from news_takeover_rejection import currency_identity
+
+        value = currency_identity(value)
+    return _normal_title(value)
+
+
 def _canonical_key(item: dict[str, Any]) -> str:
     explicit_accession = str(item.get("accession_number") or "").strip()
     if re.fullmatch(r"\d{10}-\d{2}-\d{6}", explicit_accession):
@@ -265,15 +278,15 @@ def _canonical_key(item: dict[str, Any]) -> str:
     # merges exact syndication while avoiding similarity-based false joins.
     # Relay suffixes identify a provider, not a new reported fact.
     title = re.sub(r'\s*\|FJ\s*$', '', item['title'], flags=re.I)
-    return "event:" + _sha(f"{_normal_title(title)}|{tickers}|{day}")
+    return "event:" + _sha(f"{_article_title(title)}|{tickers}|{day}")
 
 
 def _event_version(item: dict[str, Any]) -> str:
     # Provider feeds routinely correct publication timestamps without changing
     # the story.  A timestamp-only change must not create another Telegram
     # alert for the same article.
-    return _sha("|".join((_normal_title(item["title"]),
-                          _normal_title(str(item.get("source_excerpt") or "")))))[:20]
+    return _sha("|".join((_article_title(item["title"]),
+                          _article_title(str(item.get("source_excerpt") or "")))))[:20]
 
 
 def _request(url: str, state: dict[str, Any], user_agent: str) -> tuple[bytes | None, dict[str, Any]]:
@@ -1127,20 +1140,20 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             # only when the published facts have actually changed.
             old_facts = _loads(existing["source_facts_json"], {})
             same_published_content = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
-                and _normal_title(str(old_facts.get("source_excerpt") or "")) ==
-                _normal_title(str(item.get("source_excerpt") or ""))
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
+                and _article_title(str(old_facts.get("source_excerpt") or "")) ==
+                _article_title(str(item.get("source_excerpt") or ""))
             )
             # Missing excerpt in a refresh is not a correction of known facts.
             # Changed titles and nonempty corrections still create revisions.
             excerpt_missing_on_refresh = (
-                _normal_title(str(old_facts.get("title") or existing["title"] or "")) == _normal_title(item["title"])
+                _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
                 and bool(str(old_facts.get("source_excerpt") or "").strip())
                 and not str(item.get("source_excerpt") or "").strip()
             )
             wire_missing_on_refresh = (old_facts.get("content_available") == WIRE_RELEASE
                                        and content_available != WIRE_RELEASE
-                                       and _normal_title(existing["title"]) == _normal_title(item["title"]))
+                                       and _article_title(existing["title"]) == _article_title(item["title"]))
             retained_finding_missing_on_refresh = (old_facts.get('excerpt_from_retained_release') is True
                 and item['title'] == existing['title'] and item['published_at'] == existing['published_at']
                 and source_reason({'title': item['title'], 'source_facts_json': _json({
@@ -1149,6 +1162,10 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
                     and not excerpt_missing_on_refresh and not wire_missing_on_refresh
                     and not retained_finding_missing_on_refresh
                     and _canonical_url(existing["url"]) == item["url"]):
+                if existing["provider"] == "telegram_channels" and "eurozone" in existing["title"].lower():
+                    from news_eurozone_cpi import split_before_edit
+
+                    split_before_edit(cur, existing)
                 facts = {"title": item["title"], "source_excerpt": item.get("source_excerpt") or "",
                          "publisher": item["publisher"], "published_at": item["published_at"],
                          "ticker_evidence": item.get('ticker_evidence', {}),
@@ -1524,9 +1541,18 @@ def run_feed_cycle(provider_fetchers: dict[str, Callable[[dict[str, Any], dateti
     return summary
 
 
+def _local_admission_busy(exc: Exception) -> bool:
+    from ai_routing import LocalBusy
+
+    return isinstance(exc, LocalBusy)
+
+
 def _local_outage(exc: Exception) -> bool:
     from ai_routing import LocalUnavailable
     from operation_mode import news_only
+
+    if _local_admission_busy(exc):
+        return True
 
     return (news_only() and isinstance(exc, LocalUnavailable)
             and exc.local_failure_reason != 'local_context_capacity')
@@ -1555,6 +1581,7 @@ def _default_analyzer(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except Exception as exc:
             if _local_outage(exc):
                 output.append({'id': row['id'], '_local_outage': True,
+                               '_admission_busy': _local_admission_busy(exc),
                                '_completion_503': getattr(exc, 'local_completion_503', False) is True})
                 break
             # One malformed response must never poison every item in a batch.
@@ -1809,6 +1836,10 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         if queued:
             cur.execute("UPDATE scanner_telegram_outbox SET next_attempt_at=? WHERE dedupe_key=? AND status='pending'",
                         (_z(current + COLLECT_FOR), key))
+            import news_eurozone_cpi as euro_cpi
+
+            if release.family == euro_cpi.FAMILY:
+                return euro_cpi.coalesce(cur, row, key, current)
         return queued
     if result.get("_official_macro") is True:
         from scanner_engine import enqueue_telegram
@@ -1878,8 +1909,14 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
     message = _notice_importance("\n\n".join(parts), row, report=report, analyst=compact_analyst)
     from news_hourly_digest import queue_or_send
 
-    return queue_or_send(cur,row,f"market-news:{row['id']}:{version}","market_news",message,current,
-                         title=title,detail=summary)
+    key = f"market-news:{row['id']}:{version}"
+    queued = queue_or_send(cur, row, key, "market_news", message, current, title=title, detail=summary)
+    if (queued and translation_only and telegram_post and row.get('provider') == 'telegram_channels'
+            and unvetoed_public_flow()):
+        from news_swiss_forecast import coalesce
+
+        return coalesce(cur, row, key, message, current)
+    return queued
 
 
 def _company_for_ticker(cur, ticker: str) -> str:
@@ -2188,6 +2225,14 @@ def _prefer_fresh_public(cur, rows, fresh_cutoff, catchup_slot):
     return sorted(rows, key=rank, reverse=True)
 
 
+def _reviewed_job_current(cur, row):
+    current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
+        FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
+        WHERE n.id=? AND j.id=?""", (row['id'], row['job_id'])).fetchone()
+    return (current_job is not None and current_job['status'] in {'pending', 'retry'}
+            and all(current_job[key] == row[key] for key in ('content_hash', 'published_at', 'attempts')))
+
+
 def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     global _public_queue_after_job
     current, stamp = _now(at), _z(at)
@@ -2212,7 +2257,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _retire_market_jobs_without_publishing_evidence(cur, stamp, public_cutoff)
     else:
         catchup_start = stamp
-    screen = bool(public_cutoff and analyzer is None and publication_gate_enabled())
+    prioritize_bids = bool(public_cutoff and publication_gate_enabled())
+    screen = prioritize_bids and analyzer is None
     screened = 0
     if screen:
         screened, next_job = _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start)
@@ -2233,14 +2279,17 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
           + CASE WHEN (n.scope='market' OR (? AND n.scope IN ('watchlist','universe'))) AND n.published_at>=? THEN 100 ELSE 0 END
           + CASE WHEN ? AND j.created_at<? THEN 300 ELSE 0 END) DESC,
           j.id LIMIT ?""", (stamp, public_cutoff, CATCHUP_VERSION, catchup_start, stamp,
-                            screen, fresh_cutoff, catchup_slot, fresh_cutoff, 24 if screen else limit))
+                            screen, fresh_cutoff, catchup_slot, fresh_cutoff, max(24, limit) if prioritize_bids else limit))
     rows = [dict(row) for row in cur.fetchall()]
     if screen:
         kept = _screen_public_queue(cur, rows, stamp)
         screened += len(rows) - len(kept)
-        rows = _prefer_fresh_public(cur, kept, fresh_cutoff, catchup_slot)[:limit]
+        rows = _prefer_fresh_public(cur, kept, fresh_cutoff, catchup_slot)
         conn.commit()
         _public_queue_after_job = next_job
+    if prioritize_bids:
+        from news_bid_headlines import prefer_joint
+        rows = prefer_joint(rows)[:limit]
     conn.close()
     if not rows:
         if screened:
@@ -2295,20 +2344,29 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
     try:
         results = (analyzer or _default_analyzer)(rows)
     except Exception as exc:
+        if _local_admission_busy(exc):
+            return _defer_news_for_local_admission()
         if _local_outage(exc):
             if getattr(exc, 'local_completion_503', False) is True:
                 _defer_rejected_article(rows[:1], current, stamp)
             return _defer_news_for_local_outage()
-        conn = get_db_connection(); cur = conn.cursor()
-        for row in rows:
-            attempts = int(row["attempts"]) + 1
-            due = _z(current + timedelta(seconds=min(3600, 30 * (2 ** min(attempts, 7)))))
-            state = 'failed' if attempts >= _int_env('STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS', 6, 1, 20) else 'retry'
-            cur.execute("UPDATE scanner_news_jobs SET status=?,attempts=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?",
-                        (state, attempts, due, type(exc).__name__, stamp, row["job_id"]))
-            cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error=?,updated_at=? WHERE id=?",
-                        (type(exc).__name__, stamp, row["id"]))
-        conn.commit(); conn.close()
+        affected = 0
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _begin_news_ingestion(cur)
+            for row in rows:
+                if not _reviewed_job_current(cur, row):
+                    continue
+                attempts = int(row["attempts"]) + 1
+                due = _z(current + timedelta(seconds=min(3600, 30 * (2 ** min(attempts, 7)))))
+                state = 'failed' if attempts >= _int_env('STOCK_SCANNER_NEWS_ANALYSIS_MAX_ATTEMPTS', 6, 1, 20) else 'retry'
+                cur.execute("UPDATE scanner_news_jobs SET status=?,attempts=?,next_attempt_at=?,last_error=?,updated_at=? WHERE id=?",
+                            (state, attempts, due, type(exc).__name__, stamp, row["job_id"]))
+                cur.execute("UPDATE scanner_news SET analysis_status='analysis_error',analysis_error=?,updated_at=? WHERE id=?",
+                            (type(exc).__name__, stamp, row["id"]))
+                affected += 1
+        if not affected:
+            return {"analyzed": 0, "alerts": 0, "errors": []}
         from scanner_engine import set_service_status
         set_service_status("news_ai", "error", type(exc).__name__)
         return {"analyzed": 0, "alerts": 0, "errors": [type(exc).__name__]}
@@ -2323,14 +2381,18 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         completed = {result['id'] for result in results if isinstance(result, dict)
                      and 'id' in result and not result.get('_local_outage')}
         rows = [row for row in rows if row['id'] in completed]
-    if outage and not rows:
-        return _defer_news_for_local_outage()
+    if outage:
+        deferred = (_defer_news_for_local_admission
+                    if any(result.get('_admission_busy') for result in results if isinstance(result, dict))
+                    else _defer_news_for_local_outage)
+        if not rows:
+            return deferred()
     with get_db_connection() as conn:
         cur = conn.cursor()
         _begin_news_ingestion(cur)
         analyzed, alerts, errors = _persist_news_analysis(cur, rows, results, current, stamp, at)
     if outage:
-        return _defer_news_for_local_outage(analyzed, alerts, errors)
+        return deferred(analyzed, alerts, errors)
     from scanner_engine import set_service_status
     conn = get_db_connection()
     unresolved = conn.execute("SELECT COUNT(*) n FROM scanner_news_jobs WHERE status='retry'").fetchone()['n']
@@ -2372,6 +2434,10 @@ def _ready_public_release(row, current, stamp):
     return None
 
 
+def _defer_news_for_local_admission(analyzed=0, alerts=0, errors=()):
+    return dict(analyzed=analyzed, alerts=alerts, errors=list(errors), deferred=True)
+
+
 def _defer_news_for_local_outage(analyzed=0, alerts=0, errors=()):
     from news_local_backoff import failed, remaining
     from scanner_engine import set_service_status
@@ -2400,11 +2466,7 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
     news_editorial = unvetoed_public_flow()
     publication_gate = publication_gate_enabled()
     for row in rows:
-        current_job = cur.execute("""SELECT n.content_hash,n.published_at,j.status,j.attempts
-            FROM scanner_news n JOIN scanner_news_jobs j ON j.news_id=n.id
-            WHERE n.id=? AND j.id=?""", (row['id'], row['job_id'])).fetchone()
-        if (not current_job or current_job['status'] not in {'pending', 'retry'}
-                or any(current_job[key] != row[key] for key in ('content_hash', 'published_at', 'attempts'))):
+        if not _reviewed_job_current(cur, row):
             continue
         alerts_before = alerts
         source_version = row.get("content_hash")

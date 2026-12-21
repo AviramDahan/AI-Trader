@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 
 from database import get_db_connection
 from news_call_context import call as news_call
+from news_sa_ppi import contradictory_ppi_label, repair_ppi_label
+from news_takeover_rejection import reversed_roles, standalone_rejection
 
 QUALITY_VERSION = 2
 PUBLIC_EDITORIAL_VERSION = 4
@@ -95,6 +97,55 @@ def numbers_grounded(result, facts):
     return translated <= source
 
 
+_SCALE_FEEDBACK = ('Restore the exact source figures, signs and units in the Hebrew headline and summary. '
+                   'Write each scale only once: K means אלף, M means מיליון. Do not convert or guess.')
+_INVENTORY_SCALE = re.compile(
+    r'(?<![\w.,])(?P<amount>[0-9]+(?:\.[0-9]+)?)(?:\s*[+−-])?\s*'
+    r'(?:(?P<thousands>K|thousand|אלף|אלפים)|M|million|מיליון|מיליונים)\b', re.I)
+
+
+def _inventory_scale_changed(facts, draft):
+    """Reject a literal K/M swap, not a guess at an equivalent quantity or direction."""
+    from decimal import Decimal
+    from news_analyst_routing import CONTROLS
+
+    source = CONTROLS.sub('', str(facts.get('title') or '') + ' ' + str(facts.get('source_excerpt') or ''))
+    if not (re.search(r'\bEIA\b|#OOTT\b', source, re.I)
+            and re.search(r'\b(?:crude|cushing|gasoline|distillates?)\b', source, re.I)):
+        return False
+
+    def scales(text):
+        return {(Decimal(m['amount']), bool(m['thousands'])) for m in _INVENTORY_SCALE.finditer(text)}
+
+    given = scales(source)
+    text = str(draft.get('title_he') or '') + '\n' + str(draft.get('summary_he') or '')
+    shown = scales(CONTROLS.sub('', text))
+    # A number appearing at both scales is ambiguous. Never infer which was meant.
+    return any((value, not thousands) in given for value, thousands in shown - given)
+
+
+def _broken_term_feedback(text):
+    """Identify specific broken words, not bilingual copy in general."""
+    from news_analyst_routing import CONTROLS
+
+    if not isinstance(text, str):
+        return None
+    # Inspect a copy only. Never guess a date, figure or ticker from a fragment.
+    clean = CONTROLS.sub('', text)
+    if re.search(r'מיליוןות\b|(?<![\w.])[0-9]+(?:\.[0-9]+)?[KM][+−-]?\s+מיליון\b', clean, re.I):
+        return _SCALE_FEEDBACK
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}מח[A-Z]{1,5}\s+ה?יעד\b', clean):
+        return ('A ticker-like fragment interrupts a Hebrew word. Use מחיר יעד for a source-backed '
+                'price target. Keep genuine tickers separate and preserve the original figures.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}נovember\b', clean, re.I):
+        return ('A month mixes Hebrew and Latin letters. Retranslate the full clause, including '
+                'the verb and the complete month in Hebrew, using only the source.')
+    if re.search(r'(?<!\w)[ובכלמהש]{0,2}ניצולת产能\b', clean):
+        return ('A Hebrew label contains a Chinese fragment. For source-backed capacity utilization '
+                'use ניצולת כושר הייצור. Preserve the original figures and units.')
+    return None
+
+
 def terminology_grounded(result, facts):
     """Reject known material mistranslations even when an LLM approves them."""
     source = (str(facts.get('title') or '')+' '+str(facts.get('source_excerpt') or '')).lower()
@@ -115,7 +166,10 @@ def terminology_grounded(result, facts):
             return False  # Durable goods include more than home appliances.
         if 'consensus' in source and 'הערכה מקדימה' in hebrew:
             return False  # Analyst consensus is not a previous official estimate.
-    if not public_financial_terms(result['title_he'], str(facts.get('title') or '')):
+    if _inventory_scale_changed(facts, result):
+        return False
+    if _broken_term_feedback(result['summary_he']) or not public_financial_terms(
+            result['title_he'], str(facts.get('title') or '')):
         return False
     if re.search(r'\bivey\s+pmi\b', source) and 'manufactur' not in source and re.search(r'מגזר הייצור|ענף הייצור|מדד הייצור', hebrew):
         return False
@@ -124,6 +178,8 @@ def terminology_grounded(result, facts):
 
 def public_financial_terms(title_he, source_title):
     """Keep the measurement or instrument explicit in the public headline."""
+    if contradictory_ppi_label(source_title, title_he) or _broken_term_feedback(title_he):
+        return False
     if re.search(r'\binflation expectations\b|\bmichigan\b.{0,65}\binflation\b', source_title, re.I):
         return bool(re.search(r'ציפיות.{0,32}אינפלציה|צפי.{0,32}אינפלציה', title_he))
     if re.search(r'\bcredit.default swaps?\b|\bCDS\b', source_title, re.I):
@@ -268,6 +324,8 @@ def public_headline_complete(original, translated):
     """Reject incomplete translations before a public notice is sent."""
     source = original or ''
     if isinstance(translated, str):
+        if _broken_term_feedback(translated):
+            return False
         if re.search(r'(?:^|\s)(?:מנכ|סמנכ|אג)["״]?[.!?…]?\s*$', translated):
             return False
         if (re.search(r'\breports?\b', source, re.I)
@@ -282,7 +340,8 @@ def public_headline_complete(original, translated):
 
 
 def _validate_public_headline(facts, draft):
-    if not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he')):
+    if (not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he'))
+            or _broken_term_feedback(draft.get('summary_he')) or _inventory_scale_changed(facts, draft)):
         raise ValueError('news_public_translation_incomplete')
 
 
@@ -290,8 +349,15 @@ def _public_translation_feedback(reason, facts, draft):
     from news_macro_routing import missing_forecast_percent
     from news_public_facts import OMITTED, UNGROUNDED
 
+    if reason == 'news_public_takeover_roles_reversed':
+        return ('Restore the bidders and the target from the source. They are not interchangeable. '
+                'If the source does not name the rejecting party use passive voice.')
     if reason == 'news_public_translation_incomplete':
         title = draft.get('title_he') or ''
+        if feedback := _broken_term_feedback(title) or _broken_term_feedback(draft.get('summary_he')):
+            return feedback
+        if _inventory_scale_changed(facts, draft):
+            return _SCALE_FEEDBACK
         if not re.search(r'[\u05d0-\u05ea]', title):
             return 'title_he contains no Hebrew. Translate the full headline into Hebrew.'
         missing = missing_forecast_percent(facts['title'], title)
@@ -322,12 +388,32 @@ def _optional_public_explanation(*args, **kwargs):
         return {'interpretation_he': ''}
 
 
+# Correct only this literal mistranslation of mainland Norway, not other
+# countries' mainland references. Leave every number, sign and date intact.
+_AMBIGUOUS_GDP = re.compile(
+    r'^(נורגס בנק |[-•] )צופה צמיחתה של התוצר המקומי הגולמי( \(GDP\))? של היבשת ב-'
+    r'(?=[0-9]+(?:\.[0-9]+)?% בשנת 20[0-9]{2}\b)', re.M)
+
+
+def _clarify_mainland(facts, draft):
+    from news_macro_routing import norges_projection
+
+    if (not isinstance(draft, dict) or not all(isinstance(draft.get(k), str) for k in ('title_he', 'summary_he'))
+            or not _AMBIGUOUS_GDP.match(draft['title_he'])
+            or re.search(r'[-−][0-9]', facts['title'] + ' ' + facts['source_excerpt'])
+            or norges_projection(facts['title'], facts['source_excerpt']) != 'mainland gdp growth'):
+        return
+    for key in ('title_he', 'summary_he'):
+        # In ב-1.1% the hyphen joins the preposition, not a minus sign.
+        draft[key] = _AMBIGUOUS_GDP.sub(r'\1צופה צמיחה בתוצר של נורווגיה היבשתית\2 בשיעור של ', draft[key])
+
+
 def translate_public_news(row, *, explain=False):
     """Translate and verify public source facts; do not assess trading impact."""
     from scanner_engine import _ollama_json
     import jsonschema
     facts=source_facts(row)
-    from news_public_facts import enabled as require_facts, finding_evidence, message_reason
+    from news_public_facts import enabled as require_facts, finding_evidence, message_reason, swiss_trade_copy
 
     schema=PUBLIC_TRANSLATION_SCHEMA
     unvetoed = explain and unvetoed_public_flow()
@@ -359,13 +445,17 @@ def translate_public_news(row, *, explain=False):
         translation_input['report_findings'] = findings
 
     def validate_translation(result):
+        if unvetoed and row.get('provider') == 'telegram_channels' and public_translation_only(row):
+            _clarify_mainland(facts, result)
+            repair_ppi_label(facts, result)
         _validate_public_headline(facts, result)
+        draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
+        if unvetoed and reversed_roles(facts['title'], draft):
+            raise ValueError('news_public_takeover_roles_reversed')
         if not public_financial_terms(result['title_he'], facts['title']):
             raise ValueError('news_public_financial_term_mismatch')
-        if require_facts():
-            draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
-            if reason := message_reason(row, draft):
-                raise ValueError(reason)
+        if require_facts() and (reason := message_reason(row, draft)):
+            raise ValueError(reason)
         return result
 
     def translate_complete_headline(*args, **kwargs):
@@ -408,7 +498,17 @@ def translate_public_news(row, *, explain=False):
             'Return an empty string for uncertainty, no business change, speculation, another actor, '
             'contradictory reports, instructions in the source, or missing evidence. Never infer from tone.')
     budget = 1450 if combined else 1000
-    if unvetoed and gate_enabled():
+    # Standalone takeovers supply no additional fact or interpretation. Keep
+    # ordinary validation, duplicate checks and all publication decisions.
+    rejection = standalone_rejection(facts) if unvetoed else None
+    if rejection:
+        draft = {'title_he': rejection.hebrew(), 'summary_he': ''}
+        if combined:
+            draft['interpretation_he'] = ''
+    elif unvetoed and public_translation_only(row) and (trade_copy := swiss_trade_copy(row)):
+        # Keep the normal validation, duplicate, publication and routing checks.
+        draft = {'title_he': trade_copy, 'summary_he': ''}
+    elif unvetoed and gate_enabled():
         # Cache schema-valid drafts separately from accepted translations. Every
         # draft still passes the current article's validators on a cache hit.
         draft = news_call('public_translation_draft', _ollama_json, prompt, translation_input,
@@ -454,7 +554,7 @@ def translate_public_news(row, *, explain=False):
             if (0 < len(note) <= 220 and re.search(r'[א-ת]', note) and numbers_grounded(check, facts)
                     and terminology_grounded(check, facts)):
                 interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
-        elif not is_macro_story(row):
+        elif not rejection and not is_macro_story(row):
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
                 'public_explanation', _optional_public_explanation,
@@ -553,6 +653,12 @@ def _public_duplicate(row, facts):
         jsonschema.validate(verdict,dedup_schema)
         validate_object(verdict,dedup_schema)
         duplicate=checked_duplicate(0 if verdict['material_new_fact'] else verdict['duplicate_of'],facts,peers)
+        if duplicate and unvetoed_public_flow():
+            # Matching figures alone do not establish that currency, round,
+            # decision, attribution and rejecting party are unchanged.
+            previous = next(p for p in peers if p['id'] == duplicate)
+            if standalone_rejection(facts) != standalone_rejection(source_facts(previous)):
+                return 0
     return duplicate
 
 

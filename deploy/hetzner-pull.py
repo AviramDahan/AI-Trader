@@ -57,7 +57,12 @@ COMPATIBLE_PROOFS = {'source-proof.json', 'ordered-proof.json', 'results.jsonl',
     'rollback-artifact.json', 'candidate-artifact.json', 'images.json'}
 _cancelled = False
 _child = None
-PHASES = {'STARTED', 'BUILDING', 'PREDEPLOY_PENDING', 'PREDEPLOY_VERIFIED',
+# Only this reviewed git tree (two routing modules and their tests).
+NEWS_BASE = '84797059196cc0b9f5f3d7e2bd14d67bfea40732'
+NEWS_HEAD = '1d20254cadd014534289ac84ac8f92a9875fa909'
+NEWS_TREE = 'f445f480153158d8701f8d4857010519a1ab8c6f'
+NEWS_COMPOSE = 'dddd8dee4c9ee878ae0ac853eb563f9fab409ea659af6d084260a97f5ca647fd'
+PHASES = {'CODE_ONLY_VERIFIED', 'STARTED', 'BUILDING', 'PREDEPLOY_PENDING', 'PREDEPLOY_VERIFIED',
     'DRAIN_PENDING', 'REPLACING', 'ROLLING_BACK', 'ROLLED_BACK', 'ROLLBACK_DEFERRED',
     'COMMITTING', 'COMPLETE', 'FAILED', 'INTERRUPTED', 'DEFERRED_PREDEPLOY', 'DEFERRED_DRAIN'}
 
@@ -777,7 +782,72 @@ def verify_backup_policy(attempt):
     return proof is not None
 
 
-def journal_begin(sha, old, preserve_backup_pause=False):
+def news_compose_digest():
+    # This public manifest is 0644. Keep the private evidence reader 0600-only.
+    path = ROOT / 'compose.yml'
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022
+                or not 0 < info.st_size <= 65536):
+            raise ValueError('news_release_unprotected_compose')
+        digest = hashlib.sha256(stream.read(65537)).hexdigest()
+        linked = path.lstat()
+        if (info.st_ino, info.st_dev, info.st_ctime_ns) != (linked.st_ino, linked.st_dev, linked.st_ctime_ns):
+            raise ValueError('news_release_compose_changed')
+        return digest
+
+
+def news_source(attempt):
+    repo = Path(attempt['work']) / 'review.git'
+    raw = run(['git', '--git-dir=' + str(repo), 'cat-file', 'commit', exact_sha(attempt['sha'])])
+    header = raw.split(b'\n\n', 1)[0].splitlines()
+    if (header[:3] != [('tree ' + NEWS_TREE).encode(), ('parent ' + NEWS_BASE).encode(),
+                       ('parent ' + NEWS_HEAD).encode()] or len([x for x in header if x.startswith(b'parent ')]) != 2):
+        raise ValueError('news_release_unreviewed_tree_or_parents')
+
+
+def news_boundary(value, phase):
+    if not verify_backup_policy(value) or value.get('news_tree') != NEWS_TREE:
+        raise ValueError('news_release_policy_changed')
+    if phase == 'ROLLED_BACK':
+        old = exact_image(value['old_image'])
+        if value['phase'] != 'ROLLING_BACK' or not healthy_roles(NEWS_BASE, old, True):
+            raise ValueError('news_rollback_not_healthy')
+        marker = ROOT / 'last-release'
+        before = [NEWS_BASE, old, exact_image(value['prior_rollback'])]
+        current = protected_bytes(marker, 4096).decode().splitlines()
+        if current != before:
+            if current != [value['sha'], value['new_image'], old]:
+                raise ValueError('news_rollback_unexpected_marker')
+            atomic(marker, ('\n'.join(before) + '\n').encode())
+        return
+    if phase == 'PREDEPLOY_VERIFIED':
+        raise ValueError('news_release_not_a_backup')
+    prior = {'CODE_ONLY_VERIFIED': 'PREDEPLOY_PENDING', 'DRAIN_PENDING': 'CODE_ONLY_VERIFIED',
+             'REPLACING': 'DRAIN_PENDING', 'COMMITTING': 'REPLACING', 'COMPLETE': 'COMMITTING'}
+    if phase not in prior:
+        return
+    if value['phase'] != prior[phase]:
+        raise ValueError('news_release_out_of_order')
+    old, new = value['old_image'], value['new_image']
+    if (old == new or value.get('rollback_mode') != 'ACTUAL_PREVIOUS'
+            or value.get('rollback_image') != old or (ROOT / COMPATIBLE_CERTIFICATE).exists()
+            or (ROOT / COMPATIBLE_CERTIFICATE).is_symlink()
+            or canonical_identity(image_identity(old, NEWS_BASE)) != value.get('rollback_identity')
+            or news_compose_digest() != NEWS_COMPOSE):
+        raise ValueError('news_release_rollback_changed')
+    image_identity(new, value['sha'])
+    if phase in ('CODE_ONLY_VERIFIED', 'REPLACING'):
+        news_source(value)
+        if phase == 'REPLACING':
+            current = run(['git', 'ls-remote', f'https://github.com/{REPO}.git', 'refs/heads/main'])
+            if current.split()[0].decode() != value['sha'] or not exact_checks(value['sha']):
+                raise ValueError('news_release_main_or_checks_changed')
+        if not healthy_roles(NEWS_BASE, old, True):
+            raise ValueError('news_release_previous_unhealthy')
+
+
+def journal_begin(sha, old, preserve_backup_pause=False, news_only=False):
     exact_sha(sha)
     exact_image(old)
     old_identity = image_identity(old)
@@ -788,12 +858,19 @@ def journal_begin(sha, old, preserve_backup_pause=False):
     for role in roles:
         identity.verify_container(inspect('container', 'ai-trader-cloud-' + role + '-1'), old_identity, require_healthy=True)
     path = ROOT / 'deployment-attempt.json'
+    if news_only:
+        if (not proof or old_identity['build_sha'] != NEWS_BASE or not completed(NEWS_BASE)
+                or news_compose_digest() != NEWS_COMPOSE
+                or (ROOT/COMPATIBLE_CERTIFICATE).exists() or (ROOT/COMPATIBLE_CERTIFICATE).is_symlink()):
+            raise ValueError('news_release_requires_verified_baseline')
     if path.exists():
         previous = json.loads(path.read_text())
         if previous.get('phase') == 'COMPLETE' and previous.get('sha') == sha and previous.get('backup_pause'):
             raise ValueError('completed_paused_release_requires_review')
         if previous.get('phase') not in ('COMPLETE', 'FAILED', 'ROLLED_BACK'):
             if previous.get('sha') == sha and previous.get('phase') in ('DEFERRED_PREDEPLOY', 'DEFERRED_DRAIN'):
+                if news_only or previous.get('news_tree'):
+                    raise ValueError('news_release_no_automatic_retry')
                 if previous.get('old_image') != old:
                     raise ValueError('pending_release_old_runtime_changed')
                 verify_backup_policy(previous)
@@ -807,6 +884,12 @@ def journal_begin(sha, old, preserve_backup_pause=False):
     value = dict(version=1, attempt_id=os.urandom(16).hex(), sha=sha, old_image=old,
         new_image='', phase='STARTED', work=work, started_at=utc(), updated_at=utc())
     value['old_identity'] = old_identity
+    if news_only:
+        prior = protected_bytes(ROOT / 'last-release', 4096).decode().splitlines()
+        if len(prior) != 3 or prior[:2] != [NEWS_BASE, old]:
+            raise ValueError('news_release_previous_marker_mismatch')
+        value['prior_rollback'] = exact_image(prior[2])
+        value['news_tree'] = NEWS_TREE
     if proof:
         value['backup_pause'] = proof
     atomic_json(path, value)
@@ -853,7 +936,11 @@ def journal_update(sha, attempt_id, phase, image):
         if value.get('new_image') and value['new_image'] != image:
             raise ValueError('release_image_changed')
         value['new_image'] = image
-    if value.get('backup_pause') and phase in ('PREDEPLOY_VERIFIED', 'REPLACING'):
+    if 'news_tree' in value:
+        news_boundary(value, phase)
+    elif phase == 'CODE_ONLY_VERIFIED':
+        raise ValueError('news_release_not_requested')
+    elif value.get('backup_pause') and phase in ('PREDEPLOY_VERIFIED', 'REPLACING'):
         proof_digest = verified_paused_backup_record(value, value['new_image'])
         if phase == 'PREDEPLOY_VERIFIED':
             value['verified_backup_record_sha256'] = proof_digest
@@ -1050,10 +1137,10 @@ def record_bridge_rollback(sha, image, old, attempt_id):
          observed_old_image=old, candidate_release_complete=False)
 
 
-def launch_deploy(sha, descriptor, preserve_backup_pause=False):
+def launch_deploy(sha, descriptor, preserve_backup_pause=False, news_only=False):
     global _child
     _child = subprocess.Popen(['/usr/local/sbin/ai-trader-deploy', sha] +
-        (['--preserve-backup-pause'] if preserve_backup_pause else []),
+        (['--news-code-only'] if news_only else ['--preserve-backup-pause'] if preserve_backup_pause else []),
         pass_fds=(descriptor,), start_new_session=True,
         env=dict(os.environ, AI_TRADER_DEPLOY_LOCK_FD=str(descriptor)))
     try:
@@ -1062,7 +1149,21 @@ def launch_deploy(sha, descriptor, preserve_backup_pause=False):
         _child = None
 
 
-def poll(descriptor, paused_sha=None):
+def exact_checks(sha):
+    request = urllib.request.Request(f'https://api.github.com/repos/{REPO}/actions/runs?head_sha={sha}&branch=main&event=push&per_page=100',
+        headers={'User-Agent': 'AI-Trader-release-gate'})
+    with urllib.request.urlopen(request, timeout=30) as response:
+        data = response.read(1024 * 1024 + 1)
+    if len(data) > 1024 * 1024:
+        raise ValueError('release_check_response_bound')
+    selected = {}
+    for row in json.loads(data)['workflow_runs']:
+        if row['head_sha'] == sha and row['head_branch'] == 'main' and row['event'] == 'push' and row['head_repository']['full_name'] == REPO:
+            selected.setdefault(row['name'], row['conclusion'])
+    return all(selected.get(name) == 'success' for name in ('CI', 'Cloud readiness (no deployment)'))
+
+
+def poll(descriptor, paused_sha=None, news_only=False):
     sha = exact_sha(subprocess.check_output(['git', 'ls-remote',
         f'https://github.com/{REPO}.git', 'refs/heads/main'], text=True, timeout=30).split()[0])
     if paused_sha is not None and exact_sha(paused_sha) != sha:
@@ -1076,20 +1177,13 @@ def poll(descriptor, paused_sha=None):
         if path.exists() and (path.suffix == '.json' or path.read_text().splitlines()[0] == sha):
             emit('BLOCKED_FAILED_RELEASE', build_sha=sha)
             return
-    request = urllib.request.Request(f'https://api.github.com/repos/{REPO}/actions/runs?head_sha={sha}&branch=main&event=push&per_page=100',
-        headers={'User-Agent': 'AI-Trader-release-gate'})
-    with urllib.request.urlopen(request, timeout=30) as response:
-        data = response.read(1024 * 1024 + 1)
-    if len(data) > 1024 * 1024:
-        raise ValueError('release_check_response_bound')
-    selected = {}
-    for row in json.loads(data)['workflow_runs']:
-        if row['head_sha'] == sha and row['head_branch'] == 'main' and row['event'] == 'push' and row['head_repository']['full_name'] == REPO:
-            selected.setdefault(row['name'], row['conclusion'])
-    if any(selected.get(name) != 'success' for name in ('CI', 'Cloud readiness (no deployment)')):
+    if not exact_checks(sha):
         emit('WAITING_FOR_EXACT_CHECKS', build_sha=sha)
         return
-    code = launch_deploy(sha, descriptor, True) if paused_sha else launch_deploy(sha, descriptor)
+    if news_only:
+        code = launch_deploy(sha, descriptor, True, news_only=True)
+    else:
+        code = launch_deploy(sha, descriptor, True) if paused_sha else launch_deploy(sha, descriptor)
     if code == 75:
         emit('DEFERRED', build_sha=sha, reason='release_or_backup_busy')
         raise SystemExit(75)
@@ -1146,14 +1240,17 @@ def main(argv=None):
     parser.add_argument('--print-ref', action='store_true')
     parser.add_argument('--allow-stopped', action='store_true')
     parser.add_argument('--preserve-backup-pause', action='store_true')
+    parser.add_argument('--news-code-only', action='store_true')
     args = parser.parse_args([] if argv is None else argv)
+    if args.news_code_only and not (args.paused_release or (args.journal_begin and args.preserve_backup_pause)):
+        parser.error('news code-only requires explicit paused release')
     if args.preserve_backup_pause and not args.journal_begin:
         parser.error('--preserve-backup-pause requires --journal-begin')
     old_handlers = {s: signal.signal(s, cancelled) for s in (signal.SIGTERM, signal.SIGINT)}
     try:
         with deployment_lock() as descriptor:
             if args.paused_release:
-                poll(descriptor, paused_sha=exact_sha(args.sha))
+                poll(descriptor, paused_sha=exact_sha(args.sha), news_only=args.news_code_only)
             elif args.verify_backup_policy:
                 value = strict_json(protected_bytes(ROOT/'deployment-attempt.json', 32768))
                 if value.get('sha') != exact_sha(args.sha) or value.get('attempt_id') != args.request_id:
@@ -1164,7 +1261,7 @@ def main(argv=None):
             elif args.stop_backup_idle:
                 stop_backup_idle(args.wait_seconds)
             elif args.journal_begin:
-                value = journal_begin(args.sha, args.image, args.preserve_backup_pause)
+                value = journal_begin(args.sha, args.image, args.preserve_backup_pause, args.news_code_only)
                 print('\t'.join(str(value[key]) or '-' for key in ('attempt_id', 'work', 'old_image', 'new_image', 'phase')))
             elif args.journal_update:
                 journal_update(args.sha, args.request_id, args.phase, args.image or '')

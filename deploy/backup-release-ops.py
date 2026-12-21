@@ -11,16 +11,16 @@ import stat
 import subprocess
 import tempfile
 
-OLD = 'd2e4b1ddba738245e58ef060c94a66b04ffe6174'
-REVIEWED = '935baaf0d12e3e465a1553ba9822ca8f15c169a8'
+OLD = '84797059196cc0b9f5f3d7e2bd14d67bfea40732'
+REVIEWED = '18762920b760b6e8a2c1b376f300c4345a299f46'
 REPO = 'https://github.com/AviramDahan/AI-Trader.git'
 FILES = {
     'ai-trader-pull': ('deploy/hetzner-pull.py',
-        'f96316301ff60fe8b6703b97966f77fef4a5c7ffab907a5af27ec9ec587ef8a4',
-        '7dc7b8a0ac1f867a46320cd62471d164aa91f7c93837b80ec325fe025eb4fcac'),
+        '7dc7b8a0ac1f867a46320cd62471d164aa91f7c93837b80ec325fe025eb4fcac',
+        'e0971e9fbe91173f834cc05ec26f54f7a220f666d2b570e8ac9b785c70c269f6'),
     'ai-trader-deploy': ('deploy/hetzner-deploy.sh',
-        'd19a092da2fbde3a3112fe1729825f74bd69f0422c5c422d89ff8cd06bc93119',
-        '7dbea8651390d19afbac71e50f5a2b171e0f416328192bb1c6e78e2b46c9ca16'),
+        '7dbea8651390d19afbac71e50f5a2b171e0f416328192bb1c6e78e2b46c9ca16',
+        '49f525041a17371464fe1c70592a2583ae27b812eed88fdd8e8be56b18858454'),
 }
 IDENTITY_SHA = '8108cbff0c16c57e3179ced3c182f94601476730d30f13a8798d5af3c5abe2bb'
 BIN = Path('/usr/local/sbin')
