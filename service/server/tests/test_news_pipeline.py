@@ -31,6 +31,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                'SEC_INTELLIGENCE_MODE':'paper', 'SEC_INTELLIGENCE_KILL_SWITCH':'false',
                'STOCK_SCANNER_TELEGRAM_ENABLED':'true', 'TELEGRAM_BUYBACK_ACTIVITY_THREAD_ID':'42',
                'SEC_ACTIVITY_TOPICS_NOT_BEFORE':news_pipeline._z(self.clock-timedelta(hours=1))}
+        court = 'Court Rejects Meta’s Attempt to Dismiss Consumer Fraud Case'
         events = [
             ('ASML', 'ASML reports transactions and completion of its current share buyback program',
              'חברת ASML דיווחה על סיום התוכנית לרכישה חוזרת של מניות'),
@@ -38,6 +39,7 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             ('COF','Capital One to acquire Cars.com','קפיטל וואן תרכוש את Cars.com'),
             ('COF','Capital One to acquire Cars.com for $17 a share','קפיטל וואן תרכוש את Cars.com תמורת 17 דולר למניה'),
             ('ASML','Wall Street Just Cut ASML’s Target But I’m Buying at $1,400','אני קונה את מניית ASML'),
+            ('META', court, 'בית המשפט דחה את בקשת מטא לסילוק תביעת הונאה צרכנית'),
         ]
         with (patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
               patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)),
@@ -50,11 +52,13 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
                 news_pipeline.ingest_items([article], self.clock)
                 news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                     dict(id=n['id'], title_he=translated, summary_he='', interpretation_he='',
+                         _impact_review='negative|' + title if title == court else '',
                          related=True, quality_version=PUBLIC_EDITORIAL_VERSION, sentiment=None) for n in rows],
                     at=self.clock)
                 scanner_engine.process_telegram_outbox()
             self.assertEqual([c.args[2] for c in send.call_args_list],
-                             ['buyback_activity','market_news','market_news'])
+                             ['buyback_activity','market_news','market_news','market_news'])
+            self.assertIn('🔴 השפעה שלילית', send.call_args_list[3].args[0])
             self.assertIn('השלמת תוכנית הרכישה העצמית', send.call_args_list[0].args[0])
             self.assertIn('993', send.call_args_list[1].args[0])
             self.assertIn('17', send.call_args_list[2].args[0])
