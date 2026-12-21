@@ -77,6 +77,11 @@ def _dividend_direction(match, text):
     return action
 
 
+def _uncertain(title):
+    from news_impact_context import special_headline
+    return _UNCERTAIN.search(title) and not special_headline(title)
+
+
 def review_symbol(row):
     from news_direction_routing import _tickers
     from news_pipeline import _loads
@@ -87,7 +92,7 @@ def review_symbol(row):
     verified = _tickers(_loads(row.get('verified_tickers_json'), []))
     title = str(row.get('title') or '')
     if (len(verified) == 1 and 0 < len(title) <= 240 and not row.get('signal_id')
-            and not row.get('thesis') and not _UNCERTAIN.search(title)
+            and not row.get('thesis') and not _uncertain(title)
             and not re.search(r'\bdividends?\b|;', title, re.I)
             and not _POSITIVE.search(title) and not _NEGATIVE.search(title)):
         from news_analyst_routing import is_analyst_update
@@ -118,14 +123,19 @@ def _actor(row, ticker, lead):
 
 def _review_direction(row, title, ticker):
     review = row.get('_impact_review')
-    if (not isinstance(review, str) or len(review) > 220 or review_symbol(row) != ticker
-            or (_CONFLICT.search(title) and not review.startswith('mixed|'))):
+    if not isinstance(review, str) or len(review) > 220 or review_symbol(row) != ticker:
         return None
-    direction, sep, quote = review.partition('|')
-    # A wire footer is not evidence for the actor. Strip only this issuer's own tag.
+    from news_impact_context import contextual_review
+    # Normalize only the same issuer relay footer for either review format.
     suffix = rf'(?:\s+\${re.escape(ticker)})?(?:\s*\|FJ)?$'
     title = re.sub(suffix, '', title)
-    quote = re.sub(suffix, '', quote)
+    review = re.sub(suffix, '', review)
+    handled, result = contextual_review(row, ticker, title, review)
+    if handled:
+        return result
+    if _UNCERTAIN.search(title) or (_CONFLICT.search(title) and not review.startswith('mixed|')):
+        return None
+    direction, sep, quote = review.partition('|')
     if (not sep or direction not in ('positive', 'negative', 'mixed', 'neutral')
             or not 8 <= len(quote) <= 200 or not title.endswith(' ' + quote)
             or not _actor(row, ticker, title[:-len(quote)].strip(' :*-'))):
@@ -141,7 +151,7 @@ def _review_direction(row, title, ticker):
         return None
     if direction == 'neutral' and not re.search(r'\b(?:unchanged|maintains?|reaffirms?)\b', quote, re.I):
         return None
-    if direction == 'positive' and re.search(r'\b(?:abandons?|halts?|fails?|denied|rejects?|penalty|fined|suspends?|drops?)\b', quote, re.I):
+    if direction == 'positive' and re.search(r'\b(?:abandons?|halts?|fails?|loses?|lost|denied|rejects?|penalty|fined|suspends?|drops?)\b', quote, re.I):
         return None
     if direction == 'negative' and re.search(r'\b(?:wins?|secures?|granted|approved|approval|authorization)\b', quote, re.I):
         return None
@@ -206,7 +216,7 @@ def display_impact(row, shown, stored):
     if len(shown) != 1 or shown != verified or row.get('scope') not in ('universe', 'watchlist'):
         return stored
     title = ' '.join(str(row.get('title') or '').split())
-    if not title or len(title) > 500 or _UNCERTAIN.search(title) or ';' in title:
+    if not title or len(title) > 500 or _uncertain(title) or ';' in title:
         return stored
     ticker = next(iter(shown))
     from news_analyst_presentation import analyst_change
