@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
@@ -5,6 +6,8 @@ import pytest
 from news_hourly_digest import _route
 from news_macro_routing import is_macro_story, notice_is_macro
 from telegram_topics import thread_id_for_event
+from test_earnings_news_routing import dispatch
+from test_sec_public_editorial import isolated
 
 
 @pytest.mark.parametrize('title', [
@@ -91,3 +94,82 @@ def test_macro_forecast_headline_requires_its_actual_forecast():
                                     'בנק שווייץ צופה אינפלציה של 0.5%-')
     assert not public_headline_complete('SNB sees inflation at -0.5%',
                                         'בנק שווייץ צופה אינפלציה של 0.5%')
+
+
+@pytest.mark.parametrize('title', [
+    'US Q3 retail sales $100B',
+    '❗ UK RETAIL SALES YOY ACTUAL -0.6% (FORECAST 0.2%, PREVIOUS 1.3%) $MACRO|FJ',
+    'BREAKING: 🇨🇦 Canada: October 2026 Core Retail Sales MoM +0.4%',
+    "China's retail sales rose 3% in November",
+    'U.S. Advance Monthly Retail Sales: +0.7%',
+    'Polish retail sales YoY 4.2%',
+    '🇯🇵 Japan Retail Sales (Y/Y): 2.3%',
+    'Nov. Retail Sales Ex Autos (M/M): +0.2%',
+    'Retail Sales Control Group: +0.5%',
+    'IMF expects UK retail sales to grow 1%',
+])
+def test_retail_sales_release_routes_by_original_subject(title, monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    row = dict(title=title)
+    assert _route(row, 'market_news', 'עדכון כלכלי') == 'macro_news'
+    assert _route(row, 'stock_news', 'עדכון כלכלי') == 'macro_news'
+    assert _route(row, 'watchlist_news', 'עדכון כלכלי') == 'watchlist_news'
+    monkeypatch.delenv('TELEGRAM_MACRO_NEWS_THREAD_ID')
+    assert _route(row, 'market_news', 'עדכון כלכלי') == 'market_news'
+
+
+@pytest.mark.parametrize('title', [
+    'Acme retail sales rose 5% this quarter',
+    'Shares of Example rise after US retail sales data',
+    'Retail Sales Ltd announces acquisition',
+    '🇨🇦 Canada Goose reports retail sales growth',
+])
+def test_retail_mentions_in_company_news_do_not_move(title, monkeypatch):
+    monkeypatch.setenv('AI_TRADER_OPERATION_MODE', 'news_only')
+    monkeypatch.setenv('TELEGRAM_MACRO_NEWS_THREAD_ID', '212')
+    assert _route(dict(title=title), 'market_news', 'US Retail Sales +0.5%') == 'market_news'
+
+
+@pytest.mark.parametrize('digest', [False, True])
+def test_retail_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, monkeypatch, digest):
+    import scanner_engine
+    from news_hourly_digest import queue_or_send
+
+    for name, value in {
+        'AI_TRADER_OPERATION_MODE': 'news_only', 'TELEGRAM_CHAT_ID': '-100123',
+        'TELEGRAM_MACRO_NEWS_THREAD_ID': '212', 'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true',
+        'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+        'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+        'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'false', 'TELEGRAM_NEWS_NOT_BEFORE': '',
+        'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': str(digest),
+        'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': str(digest),
+    }.items():
+        monkeypatch.setenv(name, value)
+    dispatch.post.return_value.json.return_value = {
+        'ok': True, 'result': {'message_id': 905, 'chat': {'id': -100123}, 'message_thread_id': 212},
+    }
+
+    at = datetime.now(timezone.utc) - timedelta(seconds=2)
+    stamp = at.isoformat().replace('+00:00', 'Z')
+    shown = 'המכירות הקמעונאיות בקנדה עלו ב-0.4%'
+    with isolated() as conn:
+        cur = conn.cursor()
+        cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
+            provider,content_hash,analysis_status) VALUES('fixture','market',?,'Synthetic','https://example.test/',
+            ?,?,?,?,'public_translated')""", ('🇨🇦 Canada: Core Retail Sales MoM +0.4%', stamp, stamp,
+            'yahoo_priority' if digest else 'telegram_channels', 'a' * 20))
+        row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?', (cur.lastrowid,)).fetchone())
+        key = f"market-news:{row['id']}:{row['content_hash']}"
+        assert queue_or_send(cur, row, key, 'market_news', shown, at, title=shown)
+        assert not queue_or_send(cur, row, key, 'market_news', shown, at, title=shown)
+        conn.commit()
+
+    assert scanner_engine.process_telegram_outbox()['sent'] == 1
+    assert scanner_engine.process_telegram_outbox()['sent'] == 0
+    dispatch.post.assert_called_once()
+    assert dispatch.post.call_args.kwargs['data']['message_thread_id'] == 212
+    with isolated() as conn:
+        source = conn.execute('SELECT event_type,status FROM scanner_telegram_outbox WHERE dedupe_key=?', (key,)).fetchone()
+    assert source['event_type'] == 'market_news'
+    assert source['status'] == ('news_digest_member' if digest else 'sent')

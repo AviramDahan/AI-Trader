@@ -76,5 +76,23 @@ try {
   assert.equal(source.includes('AbortSignal.timeout'), false)
   assert.equal(source.includes('AbortSignal.any'), false)
   await tick(90000); assert.equal(requests.length, 9)
+  // Restarting during an abort must not defer the first read to the next tick.
+  const beforeRestart = requests.length, beforeSettled = settled
+  poller.start()
+  const previousFlight = requests.at(-1)
+  poller.stop()
+  poller.start()
+  await flush()
+  assert.equal(previousFlight.options.signal.aborted, true)
+  assert.equal(requests.length, beforeRestart + 2)
+  previousFlight.resolve(response({ staleRestart: true }))
+  requests.at(-1).resolve(response({ restarted: true }))
+  await flush()
+  assert.deepEqual(results.at(-1), { restarted: true })
+  assert.equal(results.length, 5)
+  assert.equal(errors.length, 0)
+  assert.equal(settled, beforeSettled + 1)
+  poller.stop()
+  assert.equal(listeners.size, 0); assert.equal(timers.size, 0)
   console.log('read poller: slow read, timeout, HTTP/JSON failure, recovery, foreground race, overlap and cleanup PASS')
 } finally { Object.assign(globalThis, real) }

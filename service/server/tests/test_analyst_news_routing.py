@@ -58,6 +58,9 @@ def test_original_excerpt_can_confirm_rating_but_cannot_promote_product_upgrade(
     'Westport shares fall after Apex Securities credit rating downgrade',
     'Moody\'s upgrades government debt credit rating',
     'The company raises its revenue target for 2027',
+    'Citi cuts Microsoft PT to $550 from $500',
+    'Citi raises Microsoft PT to EUR 550 from USD 500',
+    'Hospital raises physical therapy PT to $550 from $500',
     'יעד הכניסה שלי לאפל הוא 220 דולר והסטופ הוא 210',
     'האם האנליסטים יעלו את מחיר היעד של אפל?',
 ])
@@ -107,13 +110,17 @@ def test_flag_off_is_exact_compatibility(dispatch,monkeypatch):
     assert dispatch.post.call_args.kwargs['data']['message_thread_id']==123
 
 
-def test_canonical_actual_analyst_target_bound_even_when_direction_disabled(canonical,isolated,dispatch,monkeypatch):
+@pytest.mark.parametrize('headline', [
+    'UBS upgrades Synthetic Inc. to Buy from Neutral',
+    'Citi Raises Microsoft (MSFT) PT to $550 from $500',
+])
+def test_canonical_actual_analyst_target_bound_even_when_direction_disabled(canonical,isolated,dispatch,monkeypatch,headline):
     from news_events import runtime
     import scanner_engine
     p,eid,at,result=canonical
     event=p.store.event(eid)['body']
     for source in event['sources']:
-        source.update(title='UBS upgrades Synthetic Inc. to Buy from Neutral',event_type='analyst_action')
+        source.update(title=headline,event_type='analyst_action')
     event.update(title=event['sources'][0]['title'],event_type='analyst_action')
     result.update(title_he='האנליסט שדרג את המלצתו למניית החברה לקנייה',summary_he='הבנק שינה את ההמלצה מניטרלי לקנייה.')
     with isolated() as c:

@@ -7,6 +7,24 @@ export function scannerRecordPath(kind: 'signal'|'trade', id: unknown, history: 
     (new URLSearchParams(search).get('miniapp')==='1'?'':`#${kind}-${id}`)
 }
 
+/** A filled signal is displayed inside its main trade, not the signal history. */
+export function linkedScannerRecordPath(kind: 'signal'|'trade', id: unknown, rows: {
+  open: {id?: unknown, signal_id?: unknown}[],
+  closed: {id?: unknown, signal_id?: unknown}[],
+  history: {id?: unknown}[],
+}, search: string) {
+  if (!/^[1-9]\d*$/.test(String(id))) return null
+  const sameId = (candidate: unknown) => String(candidate) === String(id)
+  if (kind === 'signal') {
+    const openTrade = rows.open.find(t => sameId(t.signal_id))
+    if (openTrade) return scannerRecordPath('trade', openTrade.id, false, search)
+    const closedTrade = rows.closed.find(t => sameId(t.signal_id))
+    if (closedTrade) return scannerRecordPath('trade', closedTrade.id, true, search)
+    return scannerRecordPath('signal', id, rows.history.some(s => sameId(s.id)), search)
+  }
+  return scannerRecordPath('trade', id, !rows.open.some(t => sameId(t.id)), search)
+}
+
 export function revealScannerRecord(hash: string, doc: Document = document): boolean {
   if (!/^#(?:signal|trade)-[1-9]\d*$/.test(hash)) return false
   const node=doc.getElementById(hash.slice(1))

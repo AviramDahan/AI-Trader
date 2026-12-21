@@ -166,7 +166,7 @@ def completion(stage,system,payload,schema):
 
 
 def analyze_jobs(at=None):
-    from ai_routing import check_available as check
+    from ai_routing import LocalBusy, check_available as check
     from scanner_engine import set_service_status
     from .analysis import CanonicalAnalyzer
     from .evidence import SECEvidence
@@ -189,12 +189,17 @@ def analyze_jobs(at=None):
     from .factual_evidence import sufficient
     if not sufficient(event):
         p.enrich(eid,[SECEvidence(os.getenv('NEWS_SEC_USER_AGENT',''))],current)
-    check() # Do not claim/bill a job if the global budget/cooldown is blocked.
+    try:
+        check() # Do not claim/bill a job if the global budget/cooldown is blocked.
+    except LocalBusy:
+        return dict(analyzed=0,alerts=recovered,errors=[],deferred=True)
     from news_structured_envelope import output_instruction
     from .publication_review import candidates
     previous=candidates(p.store,p.store.event(eid)['body'],current)
     outcome=p.analyze(eid,CanonicalAnalyzer(completion,contract=lambda schema: ' '+output_instruction(),
                                           previous_publications=previous),current)
+    if outcome=='admission_deferred':
+        return dict(analyzed=0,alerts=recovered,errors=[],deferred=True)
     project(p,eid,current)
     alerts=queue_outbox(p,eid,current) if outcome=='done' else 0
     good=outcome=='done'
@@ -285,11 +290,20 @@ def general_publication_keys(event, version, topic, result=None):
 def queue_outbox(p,eid,at):
     from scanner_engine import enqueue_telegram
     from news_public_facts import enabled as require_facts, message_reason
-    p.queue(eid,at);count=0
+    positions,watchlist=p.membership()
+    count=0
     with p.store.transaction(True) as c:
         control=state(c)
         if control['mode']!='canonical':return 0
         record=c.execute('SELECT * FROM ne_events WHERE event_id=?',(eid,)).fetchone()
+        if not record or record['status']!='analyzed' or record['reason']:
+            return 0
+        # Prior candidates can predate this atomic path. Never replay them here.
+        if c.execute('SELECT 1 FROM ne_delivery WHERE event_id=? AND version=? LIMIT 1',
+                     (eid,record['evidence_version'])).fetchone():
+            return 0
+        if not p._queue_in_transaction(c,eid,at,positions,watchlist):
+            return 0
         event=json.loads(record['body_json'])
         result=c.execute("SELECT result_json FROM ne_analysis WHERE event_id=? AND version=? AND status='done'",(eid,record['evidence_version'])).fetchone()
         if not result:return 0
@@ -311,12 +325,17 @@ def queue_outbox(p,eid,at):
                     continue
                 key=keys[0]
             body=message(event,result,topic,tickers,policy=p.policy)
-            if require_facts() and message_reason(event,body):
-                continue
-            if enqueue_telegram(c,key,kind,body,published_at=event['published_at']):
-                c.execute('INSERT INTO ne_outbox VALUES(?,?,?,?,?) ON CONFLICT(dedupe_key) DO NOTHING',(key,eid,version,topic,control['epoch']))
-                count+=1
-            c.execute("UPDATE ne_delivery SET status='outbox' WHERE event_id=? AND version=? AND topic=?",(eid,version,topic))
+            status='cancelled'
+            if not (require_facts() and message_reason(event,body)):
+                if enqueue_telegram(c,key,kind,body,published_at=event['published_at']):
+                    c.execute('INSERT INTO ne_outbox(dedupe_key,event_id,version,topic,epoch) VALUES(?,?,?,?,?)',
+                              (key,eid,version,topic,control['epoch']))
+                    status='outbox'
+                    count+=1
+            transition=c.execute("UPDATE ne_delivery SET status=? WHERE event_id=? AND version=? AND topic=? AND status='sandbox_pending'",
+                                 (status,eid,version,topic))
+            if transition.rowcount!=1:
+                raise RuntimeError('canonical_delivery_transition_lost')
     return count
 
 

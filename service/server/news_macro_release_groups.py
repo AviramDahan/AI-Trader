@@ -9,6 +9,8 @@ from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 import re
 
+import news_eurozone_cpi as euro_cpi
+
 
 WINDOW = timedelta(minutes=5)
 COLLECT_FOR = timedelta(seconds=90)
@@ -27,9 +29,15 @@ LABELS = {
     'michigan': 'סקר הצרכנים של אוניברסיטת מישיגן', 'sentiment': 'מדד אמון הצרכנים',
     'conditions': 'מדד התנאים הכלכליים הנוכחיים', 'expectations': 'מדד ציפיות הצרכנים',
     'inflation_1y': 'ציפיות אינפלציה לשנה', 'inflation_long': 'ציפיות אינפלציה ל־5–10 שנים',
+    'australia_unemployment': 'שוק העבודה באוסטרליה', 'au_rate': 'שיעור האבטלה',
+    'dutch_unemployment': 'שוק העבודה בהולנד', 'nl_rate': 'אבטלה',
     'swiss_unemployment': 'אבטלה בשווייץ',
     'swiss_sa': 'מתואם עונתית',
     'swiss_nsa': 'ללא תיאום עונתי',
+    euro_cpi.FAMILY: 'מדד המחירים לצרכן בגוש האירו',
+    'ez_yoy': 'המדד הכללי (שנתי)',
+    'ez_mom': 'המדד הכללי (חודשי)',
+    'ez_core_yoy': 'מדד הליבה (שנתי)',
     'norway_cpi': 'מדד המחירים לצרכן בנורווגיה',
     'norway_cpi_yoy': 'מדד כללי (שנתי)',
     'norway_cpi_mom': 'מדד כללי (חודשי)',
@@ -148,6 +156,66 @@ def _observation(title, excerpt):
     return None
 
 
+# A relay can publish both a dated, seasonally adjusted poll comparison
+# and an undated ACTUAL tuple. Its direction verb can contradict the numbers;
+# display the measurements, never infer direction from the poll or the verb.
+_JOBLESS_RATE = r'(?:[0-9]{1,2}(?:\.[0-9]{1,4})?|100(?:\.0{1,4})?)%'
+_AU_PREFIX = r'(?:[❗‼*]\s*)?(?:BREAKING:\s*)?Australia(?:n)? '
+_AU_POLL = re.compile(
+    _AU_PREFIX + rf'(?P<month>{_MONTH}|Sept)\.?(?: (?P<year>20\d{{2}}))? unemployment rate '
+    rf'(?:(?:rises?|falls?|rose|fell|drops?)(?: to)? |at )?(?P<actual>{_JOBLESS_RATE}),? '
+    rf'(?:seasonally adjusted|s/adj) \(poll(?: forecast)?:? (?P<forecast>{_JOBLESS_RATE})\)' + _TAIL, re.I)
+_AU_ACTUAL = re.compile(
+    _AU_PREFIX + rf'unemployment rate actual (?P<actual>{_JOBLESS_RATE}) '
+    rf'\(forecast (?P<forecast>{_JOBLESS_RATE}), previous (?P<previous>{_JOBLESS_RATE})\)' + _TAIL, re.I)
+_AU_FAMILY = 'australia_unemployment'
+_ADJUSTED = 'בניכוי עונתיות'
+
+
+def _australia_unemployment(title, excerpt):
+    match = _AU_POLL.fullmatch(title) or _AU_ACTUAL.fullmatch(title)
+    if not match:
+        return None
+    from news_copy import has_source_detail
+
+    if has_source_detail(title, excerpt.replace('\ufe0f', '')):
+        return None  # Additional series, revisions and commentary must remain intact.
+    fields = match.groupdict()
+    month = fields.get('month', '')[:3].lower()
+    values = (fields['actual'], fields['forecast'], fields.get('previous', ''), '')
+    return Bulletin(_AU_FAMILY, month, {'au_rate': values},
+                    edition=_ADJUSTED if month else '', year=fields.get('year') or '')
+
+
+# The Dutch ACTUAL wire has no month or consensus; the short CBS relay
+# provides a month, not a second observation. Never treat a dash as zero.
+_NL_FAMILY = 'dutch_unemployment'
+_JOBLESS_FAMILIES = frozenset({_AU_FAMILY, _NL_FAMILY})
+_NL_PREFIX = re.compile(r'^(?:[❗‼*]\s*)?(?:BREAKING:\s*)?(?:🇳🇱\s*)?', re.I)
+_NL_ACTUAL = re.compile(
+    rf'Dutch unemployment rate (?:SA|\(SA\)) actual (?P<actual>{_JOBLESS_RATE}) '
+    rf'\(forecast (?:(?P<forecast>{_JOBLESS_RATE})|[-–—]), previous (?P<previous>{_JOBLESS_RATE})\)'
+    + _TAIL, re.I)
+_NL_CBS = re.compile(
+    rf'Dutch (?P<month>{_MONTH}|Sept)\.? unemployment rate at (?P<actual>{_JOBLESS_RATE}): CBS'
+    + _TAIL, re.I)
+
+
+def _dutch_unemployment(title, excerpt):
+    title = _NL_PREFIX.sub('', title)
+    match = _NL_ACTUAL.fullmatch(title) or _NL_CBS.fullmatch(title)
+    if not match:
+        return None
+    from news_copy import has_source_detail
+
+    if has_source_detail(title, _NL_PREFIX.sub('', excerpt.strip().replace('\ufe0f', ''))):
+        return None
+    fields = match.groupdict()
+    month = fields.get('month', '')[:3].lower()
+    values = (fields['actual'], fields.get('forecast') or '', fields.get('previous', ''), '')
+    return Bulletin(_NL_FAMILY, month, {'nl_rate': values}, edition='' if month else _ADJUSTED)
+
+
 _REGIONAL_SERIES = (
     ('swiss_unemployment', 'swiss_nsa',
      r'(?:Swiss|Switzerland)\s+Unemployment Rate\s+(?:unadjusted|NSA|not seasonally adjusted)', '%'),
@@ -204,7 +272,9 @@ def _norway_cpi(title, excerpt):
 def parse(title, excerpt):
     title = ' '.join(str(title or '').split()).replace('\ufe0f', '')
     excerpt = str(excerpt or '')[:2000]
-    if bulletin := (_regional_release(title) or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
+    if bulletin := (euro_cpi.parse(title, excerpt) or _australia_unemployment(title, excerpt)
+                    or _dutch_unemployment(title, excerpt)
+                    or _regional_release(title) or _norway_cpi(title, excerpt) or _observation(title, excerpt)):
         return bulletin
     for metric, name in _NAMES:
         match = re.fullmatch(
@@ -260,18 +330,29 @@ def public_release(row, facts):
     if not provider or provider in YAHOO_PROVIDERS | {'global_voices'} or row.get('scope') != 'market':
         return None
     release = parse(facts['title'], facts['source_excerpt'])
+    if release and release.family == euro_cpi.FAMILY and (
+            row.get('source_kind') != 'telegram_post' or not row.get('publisher')):
+        return None
+    if release and release.family in _JOBLESS_FAMILIES | {euro_cpi.FAMILY}:
+        # Structured bulletins enqueue directly; don't promote a held/digest item.
+        from news_publication_gate import decide
+
+        if provider != 'telegram_channels' or decide(row, 'market_news').disposition != 'direct':
+            return None
     if release and (provider == 'telegram_channels' or release.family in _FAMILIES):
         return release
     return None
 
 
-def _equivalent(a, b):
+def _equivalent(a, b, *, exact=False):
     unit_a, unit_b = (v[-1] if v[-1] in 'MBT%' else '' for v in (a, b))
     if unit_a != unit_b:
         return False
     aa, bb = (Decimal(v.rstrip('MBT%')) for v in (a, b))
     if aa == bb:
         return True
+    if exact:
+        return False
     # Accept a rounded copy, not an arbitrary tolerance across measured values.
     exponent = max(aa.as_tuple().exponent, bb.as_tuple().exponent)
     quantum = Decimal(1).scaleb(exponent)
@@ -283,8 +364,9 @@ def combine(old, new, *, variable_expectations=False):
     result, additions = dict(old), {}
     for key, facts in new.items():
         previous = old.get(key, ('', '', '', ''))
-        conflicts = {index for index,(v,w) in enumerate(zip(previous,facts))
-                     if v and w and v != w and (v == '?' or w == '?' or not _equivalent(v,w))}
+        conflicts = {index for index, (v, w) in enumerate(zip(previous, facts))
+                     if v and w and v != w and
+                     (v == '?' or w == '?' or not _equivalent(v, w, exact=key in {'au_rate', 'nl_rate'}))}
         if conflicts - ({1} if variable_expectations else set()):
             return None
         combined = tuple(max((before, after), key=len) for before, after in zip(previous, facts))
@@ -302,6 +384,8 @@ def _same_period(a, b):
 
 def render(family, period, figures, *, addition=False, edition='', year=''):
     title = '📰 ' + LABELS[family] + (' · ' + MONTHS[period] + (f' {year}' if year else '') if period else '')
+    if family == _NL_FAMILY and period:
+        title += ' · לפי CBS'
     if edition:
         title += ' · ' + edition
     if addition:
@@ -388,10 +472,16 @@ def prepare(cur, row, bulletin, now):
     """Return a new payload, or suppress/merge with an exact live outbox row."""
     from news_pipeline import _loads, _parse_time, _z
 
+    if bulletin.family == euro_cpi.FAMILY:
+        # The source has no period. Only group after each direct enqueue succeeds.
+        return render(bulletin.family, '', bulletin.figures, edition=bulletin.edition)
     published = _parse_time(row['published_at'])
     window = timedelta(minutes=15) if bulletin.family == 'norway_cpi' else WINDOW
+    if bulletin.family == _AU_FAMILY:
+        window = COLLECT_FOR  # One relay has no explicit period; don't match beyond the collection window.
     prior = cur.execute("""
-        SELECT seen.id,seen.title,seen.source_facts_json,o.id outbox_id,o.message,o.status,o.attempts
+        SELECT seen.id,seen.title,seen.source_facts_json,seen.content_hash,a.event_version,
+               o.id outbox_id,o.message,o.status,o.attempts
         FROM scanner_news_broadcast_alerts a
         JOIN scanner_news seen ON seen.id=a.news_id
         JOIN scanner_telegram_outbox o
@@ -412,6 +502,8 @@ def prepare(cur, row, bulletin, now):
     for entry in prior:
         if not entry['message'].startswith(label):
             continue
+        if bulletin.family in _JOBLESS_FAMILIES and entry['content_hash'] != entry['event_version']:
+            continue
         body_title=entry['message'].split('\n',1)[0]
         recorded_period=next((month for month,he in MONTHS.items() if f' · {he}' in body_title),'')
         info = _loads(entry['source_facts_json'], {})
@@ -419,7 +511,8 @@ def prepare(cur, row, bulletin, now):
         if not original or original.family != bulletin.family:
             continue
         recorded_period=recorded_period or original.period
-        recorded_edition = next((value for value in set(_EDITION.values()) if ' · '+value in body_title), original.edition)
+        recorded_edition = next((value for value in set(_EDITION.values()) | {_ADJUSTED}
+                                 if ' · ' + value in body_title), original.edition)
         matched_year = re.search(r'\b20\d{2}\b', body_title)
         recorded_year = matched_year[0] if matched_year else original.year
         if not (_same_period(period,recorded_period) and _same_period(edition,recorded_edition)
@@ -427,6 +520,8 @@ def prepare(cur, row, bulletin, now):
             continue
         recorded = _rendered_facts(entry['message'])
         fits = combine(recorded, bulletin.figures, variable_expectations=variable_expectations)
+        if bulletin.family in _JOBLESS_FAMILIES and not fits:
+            break  # A changed figure (even a return to an older value) is a new print.
         if not fits and variable_expectations:
             # Conflicting actuals in copies of the same release are unresolved.
             # An explicitly labeled revised/final release has its own edition.

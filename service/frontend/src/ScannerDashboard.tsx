@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
-import { scannerRecordPath, revealScannerRecord } from './scannerNavigation'
+import { linkedScannerRecordPath, revealScannerRecord } from './scannerNavigation'
 import { MiniWorkspaceNav } from './MiniWorkspaceNav'
 
 import { API_ORIGIN, useLanguage } from './appShared'
@@ -244,8 +244,7 @@ export function ScannerDashboard({ token }: { token: string | null }) {
   const sourceOptions = useMemo(() => Array.from(new Set((data?.news || []).map(item => item.provider || item.publisher).filter(Boolean))).sort(), [data])
   const visibleNews=filteredNews.slice(0,newsLimit)
   const referenceLink=(kind:'signal'|'trade',id:unknown)=>{
-    const history=kind==='trade' ? !unified.open.some(t=>String(t.id)===String(id)) : unified.history.some(s=>String(s.id)===String(id))
-    const path=scannerRecordPath(kind,id,history,location.search)
+    const path=linkedScannerRecordPath(kind,id,unified,location.search)
     return path?<Link to={path}>{kind==='signal'?text('לסיגנל','Signal'):text('לעסקה','Trade')}</Link>:null
   }
 

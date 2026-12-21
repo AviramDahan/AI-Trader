@@ -16,11 +16,22 @@ const bundle = await build({entryPoints:['src/SystemActivity.tsx','src/StockEvid
   }}]})
 const load=name=>{const m={exports:{}};new Function('require','module','exports',bundle.outputFiles.find(f=>f.path.endsWith(name+'.js')).text)(createRequire(import.meta.url),m,m.exports);return m.exports}
 const { StockEvidence }=load('StockEvidence'),{SystemActivityView,activityLevels}=load('SystemActivity'),{candidateItem}=load('systemActivityModel')
-const {scannerRecordPath,revealScannerRecord}=load('scannerNavigation')
+const {scannerRecordPath,linkedScannerRecordPath,revealScannerRecord}=load('scannerNavigation')
 assert.equal(scannerRecordPath('trade',50,true,'?miniapp=1'),'/market?tab=results&miniapp=1#trade-50')
 assert.equal(scannerRecordPath('signal',2,false,''),'/market?tab=signals#signal-2')
 assert.equal(scannerRecordPath('signal','../secret',false,''),null)
 assert.equal(scannerRecordPath('trade',0,false,''),null)
+const retained = {
+  open: [{id: 10, signal_id: 1}],
+  closed: [{id: 50, signal_id: 2}],
+  history: [{id: 3}],
+}
+assert.equal(linkedScannerRecordPath('signal',1,retained,''),'/market?tab=signals#trade-10')
+assert.equal(linkedScannerRecordPath('signal','2',retained,'?miniapp=1&token=ignore'),'/market?tab=results&miniapp=1#trade-50')
+assert.equal(linkedScannerRecordPath('signal',3,retained,''),'/market?tab=results#signal-3')
+assert.equal(linkedScannerRecordPath('signal',4,retained,''),'/market?tab=signals#signal-4')
+assert.equal(linkedScannerRecordPath('trade',10,retained,''),'/market?tab=signals#trade-10')
+assert.equal(linkedScannerRecordPath('signal',0,retained,''),null)
 const linked=renderToStaticMarkup(createElement(MemoryRouter,{basename:'/AI-Trader',initialEntries:['/AI-Trader/market']},
   createElement(Link,{to:scannerRecordPath('trade',50,true,'?miniapp=1')},'Trade')))
 assert.ok(linked.includes('href="/AI-Trader/market?tab=results&amp;miniapp=1#trade-50"'))
