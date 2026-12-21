@@ -125,7 +125,7 @@ _STOCK_IMPACT_LABELS = {
 }
 
 
-def with_stock_impact(message: str, impact: str | None) -> str:
+def with_stock_impact(message: str, impact: str | None, *, subject: str | None = None) -> str:
     if not stock_impact_enabled():
         return message
     lines = message.splitlines()
@@ -133,12 +133,16 @@ def with_stock_impact(message: str, impact: str | None) -> str:
         return message
     for index, line in enumerate(lines):
         label = _DISPLAY_CONTROLS.sub("", line)
-        if label in _STOCK_IMPACT_LABELS.values():
+        if label in _STOCK_IMPACT_LABELS.values() or (
+                ' · ' in label and label.split(' · ', 1)[0] in _STOCK_IMPACT_LABELS.values()):
             break
     else:
         label = _STOCK_IMPACT_LABELS.get(impact if isinstance(impact, str) else None,
                                          _STOCK_IMPACT_LABELS["unclear"])
         index = 1
+        if (subject and impact and impact.startswith(('target_', 'rating_', 'initial_'))
+                and re.fullmatch(r'[A-Za-z0-9 .-]{1,90}', subject)):
+            label += ' · ' + subject
         lines.insert(index, label)
 
     if label in (_STOCK_IMPACT_LABELS["positive"], _STOCK_IMPACT_LABELS["negative"],
