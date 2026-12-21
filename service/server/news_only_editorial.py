@@ -13,8 +13,28 @@ _HEBREW_QUALIFIER = re.compile(r'(?:דיווח ראשוני|לפי (?:דיווח
 _NAMED_SOURCE = re.compile(r'\b(?:according to|reported by)\s+(Reuters|Bloomberg|WSJ|The Wall Street Journal|CNBC)\b', re.I)
 
 
+_COVERAGE_ERROR = re.compile(
+    r'\b(?P<verb>מפרה|מפר|מפירה|הפרה|הפר)\s+את מניית (?P<issuer>[^?!;:\n]{1,120}?)\s+[לב]דירוג\b')
+
+
+def _coverage_action(original, title):
+    """Repair a mistranslated initiation verb only for explicit analyst ratings."""
+    if not title or not (match := _COVERAGE_ERROR.search(title)):
+        return title
+    from news_analyst_routing import RATING
+
+    if (not re.search(rf'\binitiat(?:es?|ed)\s+.{{1,120}}?\s+(?:at|with)\s+(?:an?\s+)?{RATING}\b',
+                      original or '', re.I)
+            or re.search(r'\b(?:not|never|may|might|could|would|if|plans?|expected|rumou?r|denies)\b|[?;]',
+                         original, re.I)):
+        return title
+    verb = {'מפר': 'מתחיל', 'הפר': 'החל', 'הפרה': 'החלה'}.get(match['verb'], 'מתחילה')
+    return title[:match.start()] + f"{verb} לסקר את מניית {match['issuer']} בדירוג" + title[match.end():]
+
+
 def qualified_copy(original, title, summary):
     """Keep preliminary or attributed claims within a visibly qualified headline."""
+    title = _coverage_action(original, title)
     if not _QUALIFIER.search(original or ''):
         return title, summary
     named = _NAMED_SOURCE.search(original)
