@@ -19,6 +19,47 @@ UTC = timezone.utc
 
 
 class NewsPipelineIntegrationTests(unittest.TestCase):
+    def test_material_event_public_dispatch(self):
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        env = {'AI_TRADER_OPERATION_MODE':'news_only', 'NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID':'21', FLAG:'true',
+               'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED':'true', 'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED':'true',
+               'SEC_INTELLIGENCE_MODE':'paper', 'SEC_INTELLIGENCE_KILL_SWITCH':'false',
+               'STOCK_SCANNER_TELEGRAM_ENABLED':'true', 'TELEGRAM_BUYBACK_ACTIVITY_THREAD_ID':'42',
+               'SEC_ACTIVITY_TOPICS_NOT_BEFORE':news_pipeline._z(self.clock-timedelta(hours=1))}
+        events = [
+            ('ASML', 'ASML reports transactions and completion of its current share buyback program',
+             'חברת ASML דיווחה על סיום התוכנית לרכישה חוזרת של מניות'),
+            ('COF','Capital One to buy Cars.com for $993M','קפיטל וואן תרכוש את Cars.com תמורת 993 מיליון דולר'),
+            ('COF','Capital One to acquire Cars.com','קפיטל וואן תרכוש את Cars.com'),
+            ('COF','Capital One to acquire Cars.com for $17 a share','קפיטל וואן תרכוש את Cars.com תמורת 17 דולר למניה'),
+            ('ASML','Wall Street Just Cut ASML’s Target But I’m Buying at $1,400','אני קונה את מניית ASML'),
+        ]
+        with (patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
+              patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)),
+              patch.object(scanner_engine, 'datetime', wraps=datetime) as clock,
+              patch('stock_scanner.settings', return_value={'telegram_enabled':True})):
+            clock.now.return_value = self.clock
+            for i, (symbol, title, translated) in enumerate(events):
+                article = dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/event-{i}.html', symbol),
+                               title=title, source_excerpt='')
+                news_pipeline.ingest_items([article], self.clock)
+                news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
+                    dict(id=n['id'], title_he=translated, summary_he='', interpretation_he='',
+                         related=True, quality_version=PUBLIC_EDITORIAL_VERSION, sentiment=None) for n in rows],
+                    at=self.clock)
+                scanner_engine.process_telegram_outbox()
+            self.assertEqual([c.args[2] for c in send.call_args_list],
+                             ['buyback_activity','market_news','market_news'])
+            self.assertIn('השלמת תוכנית הרכישה העצמית', send.call_args_list[0].args[0])
+            self.assertIn('993', send.call_args_list[1].args[0])
+            self.assertIn('17', send.call_args_list[2].args[0])
+
+
     def test_joint_bid_first(self):
         self._bid_dispatch(False)
 

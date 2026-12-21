@@ -322,6 +322,9 @@ def decide(row, topic, *, watched=()):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
+    from news_event_selection import editorial_hold, acquisition, buyback_issuer
+    if topic in BROAD_TYPES and (reason := editorial_hold(title)):
+        return Decision('hold', topic, reason)
     if not rated_issuer_change(title) and is_analyst_update(title, excerpt):
         return Decision('specialist', 'analyst_update', 'verified_analyst_action', title)
     if result_evidence:
@@ -339,6 +342,11 @@ def decide(row, topic, *, watched=()):
             disposition = 'digest'
         return Decision(disposition, topic, reason, evidence, event_status)
 
+    if topic in BROAD_TYPES and not excerpt and not _UNCERTAINTY.search(title):
+        if acquisition(title):
+            return decision('digest', 'named_acquisition', title)
+        if provider in YAHOO_PROVIDERS and buyback_issuer(title):
+            return decision('digest', 'share_buyback_completed', title)
     clauses = tuple(_clauses(title, excerpt))
     recap = bool(_RECAP.search(title))
     has_detail = has_source_detail(title, excerpt)
