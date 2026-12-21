@@ -242,6 +242,9 @@ def _notification_subject(row, ticker, company, *, watchlist=False, allow_questi
     if reason == "public_quality_opinion_or_promotion" and not allow_question:
         return False
     # An example or comparison following the actual event is not the subject.
+    if allow_question:
+        from news_event_selection import subject_text
+        title = subject_text(title)
     main = re.split(r';\s+|\b(?:unlike|versus|compared (?:with|to)|in contrast to|when)\b',
                     title, maxsplit=1, flags=re.I)[0]
     return _headline_verifies_ticker(ticker, company, main, watchlist=watchlist)

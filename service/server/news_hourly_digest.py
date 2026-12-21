@@ -23,7 +23,7 @@ NEWS_KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
              'watchlist_news': 'watchlist-news', 'position_news': 'news'}
 GATE_IDENTITY_PREFIX = 'publication-gate:'
 BRIEFING_WAIT = timedelta(minutes=18)
-DESTINATIONS = frozenset({'market_news', 'macro_news', 'watchlist_news', 'analyst_update', 'company_report'})
+DESTINATIONS = frozenset({'market_news', 'macro_news', 'watchlist_news', 'analyst_update', 'company_report', 'buyback_activity'})
 ISRAEL = ZoneInfo('Asia/Jerusalem')
 COMMENTARY_PUBLISHERS = frozenset({
     '24/7 wall st.', 'gurufocus.com', 'motley fool', 'simply wall st.', 'tikr', 'trefis', 'zacks',
@@ -166,6 +166,9 @@ def _stamp(at):
 
 def _route(row, kind, title):
     if _required(row):
+        from news_event_selection import buyback_issuer
+        if kind in ('stock_news', 'market_news') and buyback_issuer(row.get('title') or ''):
+            return 'buyback_activity'
         from news_analyst_routing import BROAD_TYPES, enabled as analyst_enabled, is_analyst_update
         from news_quality import source_facts
         from news_report_routing import is_company_report
@@ -255,7 +258,18 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
             return immediate()
         title += ' — ' + fact
     destination = _route(row, kind, title)
-    if decision is not None and kind == 'stock_news' and destination == 'market_news':
+    if destination == 'buyback_activity':
+        from sec_activity_topics import destination as activity_thread
+        if not activity_thread(destination, row['published_at'], now):
+            return False
+        from news_event_selection import buyback_issuer
+        from news_quality import source_facts
+        original = row['title']
+        issuer = buyback_issuer(original)
+        if issuer and not source_facts(row)['source_excerpt']:
+            action = ('דיווחה על עסקאות ועל השלמת' if 'transactions' in original.lower() else 'השלימה את')
+            title = f'{issuer} {action} תוכנית הרכישה העצמית של מניותיה'
+    if decision is not None and kind == 'stock_news' and destination in {'market_news', 'buyback_activity'}:
         tickers = _market_headline_tickers(cur, row, tickers)
     if destination == 'analyst_update':
         from news_analyst_presentation import clear_target_comparison
@@ -682,7 +696,11 @@ def _delivery_content(conn, row, now):
         elif origin is not None and (not _required(n) or _route(n,origin,article['title']) != destination):
             continue
         companies = {}
-        if track_receipts and origin == 'stock_news' and destination == 'market_news':
+        if destination == 'buyback_activity':
+            from sec_activity_topics import destination as activity_thread
+            if not origin or not activity_thread(destination, n['published_at'], now):
+                continue
+        if track_receipts and origin == 'stock_news' and destination in {'market_news', 'buyback_activity'}:
             article = {**article, 'tickers': _market_headline_tickers(conn.cursor(), n, article['tickers'], companies=companies)}
         if payload['group']=='conference' and _stamp(closed_hour(_parse_time(n['published_at'])))!=payload['event_hour']:
             continue

@@ -18,7 +18,7 @@ _LIMIT = 512
 _WINDOW = timedelta(hours=36)
 _KEYS = {'market_news': 'market-news', 'stock_news': 'stock-news',
          'watchlist_news': 'watchlist-news', 'position_news': 'news'}
-_PUBLIC = {'market_news', 'macro_news', 'stock_news', 'analyst_update', 'company_report'}
+_PUBLIC = {'market_news', 'macro_news', 'stock_news', 'analyst_update', 'company_report', 'buyback_activity'}
 _PERSONAL = {'watchlist_news', 'position_news'}
 _RELAY_PREFIX = re.compile(r'^(?:breaking|just in)\s*[:—-]\s*', re.I)
 _RELAY_SUFFIX = re.compile(r'\s*\|FJ\s*$', re.I)
@@ -113,17 +113,29 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     if not published_at or not visible.strip():
         return None
     detail = _plain(excerpt) if has_source_detail(facts['title'], excerpt) else ''
+    if row.get('provider') == 'telegram_channels' and detail:
+        # Drop only standalone relay credits. Never discard a substantive line.
+        cleaned = '\n'.join(line for line in excerpt.splitlines() if not re.fullmatch(
+            r'\s*(?:@[a-zA-Z0-9_]{4,32}|[🔴🟢🔵]?\s*Source:\s*(?:@[a-zA-Z0-9_]{4,32}|[\w -]{1,48} (?:Terminal|Channel)))\s*',
+            line, re.I)).strip()
+        if not cleaned or _headline(cleaned) == title:
+            detail = ''
+    from news_event_selection import deal_key
+    deal = deal_key(facts['title'], row) if topic in ('market_news', 'stock_news') and not detail else None
     audience = sorted(set(tickers)) if topic in _PERSONAL else []
     payment = _watchlist_payment(title, visible, audience) if topic == 'watchlist_news' and not detail else ''
-    if not (comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
+    if not (deal or comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
         return None
     if not payment and not _numbers(title) <= _numbers(visible):
         return None
     structured = ''
+    if deal:
+        identity = _hash(json.dumps(deal[:-1]))
+        structured = 'deal:' + identity + ':' + (_hash(str(deal[-1])) if deal[-1] else '')
     if comparison and not detail and comparison.period:
         structured = _hash('|'.join(str(value.normalize()) if isinstance(value, Decimal) else str(value)
                                     for value in comparison))
-    if market_event and market_event.identity and not detail:
+    if not deal and market_event and market_event.identity and not detail:
         # Numbers represent additional facts. Keep an update if figures change,
         # even when it describes the same entity and action.
         figures = '|'.join(str(number.normalize()) for number in sorted(_numbers(title)))
@@ -189,6 +201,9 @@ def duplicate(candidate, confirmed):
         if any(candidate[key] != item.get(key) for key in ('binding', 'epoch', 'day', 'audience')):
             continue
         if candidate['structured'] and candidate['structured'] == item.get('structured'):
+            return True
+        if (candidate['structured'].startswith('deal:') and candidate['structured'].endswith(':')
+                and str(item.get('structured')).startswith(candidate['structured'])):
             return True
         if candidate['title'] != item.get('title'):
             continue
