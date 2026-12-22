@@ -48,6 +48,17 @@ def test_source_impact(ticker, company, title, direction, expected, single):
     assert expected in notice(title, company, ticker, hint, single)
 
 
+@pytest.mark.parametrize('hint', [
+    'positive|Example secures a different patent',
+    'positive|Example secures',
+    'negative|Example secures a patent',
+    'positive|Other secures a patent',
+    'positive|a patent',
+])
+def test_full_quote_requires_exact_source_and_polarity(hint):
+    assert 'לא ברורה' in notice('Example secures a patent', 'Example', 'XYZ', hint, True)
+
+
 @pytest.mark.parametrize('title,keep', [
     ('Reduced Serum Cell Culture Media Market Forecast to Grow from $378.07 Million (2026) to $585.90 Million by 2032, Profiling Thermo Fisher Scientific, Lonza, Sartorius & Other Key Players', False),
     ('Medical Devices Market Forecast to Reach $500 Billion by 2030, Featuring Thermo Fisher Scientific and Others', False),
