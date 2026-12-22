@@ -136,6 +136,24 @@ def _review_direction(row, title, ticker):
     if _UNCERTAIN.search(title) or (_CONFLICT.search(title) and not review.startswith('mixed|')):
         return None
     direction, sep, quote = review.partition('|')
+    if re.search(r'\b(?:awarded|mixed phase)\b', title, re.I):
+        # Only the confirmed full-event matcher may admit these predicates.
+        return None
+    if quote == title:
+        # A complete source quote may include the subject. Accept only
+        # issuer-led predicates with a verifiable direction, not arbitrary prose.
+        fact = re.fullmatch(
+            r"(?P<issuer>.{1,80}?) (?P<action>(?P<verb>secures?|secured|receives?|wins?|"
+            r"obtains?|abandons?|loses?|lost|surrenders?) (?:a |an |its |the )?"
+            r"(?:new |lead |marketing |commercial |manufacturing ){0,2}"
+            r"(?:patent|licen[cs]e|authorization|permit|drug|contract)\.?)",
+            title, re.I)
+        if not fact or not _actor(row, ticker, fact['issuer']):
+            return None
+        adverse = fact['verb'].lower().startswith(('abandon', 'los', 'surrender'))
+        if direction != ('negative' if adverse else 'positive'):
+            return None
+        quote = fact['action']
     if (not sep or direction not in ('positive', 'negative', 'mixed', 'neutral')
             or not 8 <= len(quote) <= 200 or not title.endswith(' ' + quote)
             or not _actor(row, ticker, title[:-len(quote)].strip(' :*-'))):
@@ -168,6 +186,12 @@ _EVENT = re.compile(
     r"Favorable (?:Supply-Demand Dynamics|Demand|Pricing|Outlook)(?:, [\w .-]{2,40} Says)?)|"
     r"(?P<settles>to Pay \$\d+(?:\.\d+)? (?:Million|Billion)(?:, [\w -]{3,70})? "
     r"in (?:FTC|SEC|DOJ|FCC|Antitrust|Class Action|Regulatory) Settlement)|"
+    r"(?P<trial>(?:Reports?|Announces?|Reported|Announced) Mixed Phase (?:[123]|I{1,3})[ab]? "
+    r"(?:Clinical )?(?:Trial |Study )?Results(?: for [\w -]{1,90})?)|"
+    r"(?P<awarded>(?:Was |Is |Has Been )?Awarded (?:a )?(?:Up to )?\$"
+    r"(?P<amount>\d+(?:\.\d+)?) ?(?:Million|Billion|M|B) "
+    r"(?:US |U\.S\. )?(?:Army |Navy |Air Force |Government |Defense Department )?"
+    r"Contract(?: Modification| Extension)?)|"
     r"(?P<award>(?:Unit )?Wins (?:Up to )?\$\d+(?:\.\d+)? (?:Million|Billion) "
     r"(?:US |U\.S\. )?(?:Army|Navy|Air Force|Defense Department|Government) Contract"
     r"(?: (?:for|to) [\w -]{2,85})?)|"
@@ -190,7 +214,9 @@ def _confirmed_event(row, ticker, title):
     if re.search(r'\b(?:and|or|yet|after|except|unless|pending|conditional|suspended|denied|'
                  r'loss|misses|cuts guidance|withdrawn|fails|loses|rejects|rejection|appeal|bid|protest)\b', tail, re.I):
         return None
-    if event['mixed']:
+    if event['awarded']:
+        return 'positive' if float(event['amount']) > 0 else None
+    if event['mixed'] or event['trial']:
         return 'mixed'
     if event['payment'] or event['settles']:
         return 'negative'
