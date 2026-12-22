@@ -40,24 +40,39 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             ('COF','Capital One to acquire Cars.com for $17 a share','קפיטל וואן תרכוש את Cars.com תמורת 17 דולר למניה'),
             ('ASML','Wall Street Just Cut ASML’s Target But I’m Buying at $1,400','אני קונה את מניית ASML'),
             ('META', court, 'בית המשפט דחה את בקשת מטא לסילוק תביעת הונאה צרכנית'),
+            ('RTX', 'RTX Awarded $692.4 Million Army Contract Modification',
+             'RTX זכתה בתיקון חוזה של הצבא בשווי 692.4 מיליון דולר'),
+            ('INCY', 'Incyte Reports Mixed Phase 3 Trial Results for Opzelura in Hidradenitis Suppurativa',
+             'אינצייט מדווחת על תוצאות מעורבות בניסוי שלב 3 עבור אופזלורה'),
+            ('TMO', 'Reduced Serum Cell Culture Media Market Forecast to Grow from $378.07 Million (2026) to $585.90 Million by 2032, Profiling Thermo Fisher Scientific, Lonza, Sartorius & Other Key Players',
+             'תחזית שוק מדיה לתרבית תאי סירום מצומצמת צפויה לצמוח מ-378.07 מיליון דולר (2026) ל-585.90 מיליון דולר עד שנת 2032, עם ניתוח של Thermo Fisher Scientific, Lonza, Sartorius ושחקנים מרכזיים אחרים'),
         ]
         with (patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
               patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)),
               patch.object(scanner_engine, 'datetime', wraps=datetime) as clock,
               patch('stock_scanner.settings', return_value={'telegram_enabled':True})):
             clock.now.return_value = self.clock
+            names = {'INCY': 'Incyte', 'TMO': 'Thermo Fisher Scientific'}
+            resolver = patch.object(news_pipeline, '_company_for_ticker', side_effect=lambda cur, t: names.get(t, t))
+            resolver.start()
+            self.addCleanup(resolver.stop)
             for i, (symbol, title, translated) in enumerate(events):
                 article = dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/event-{i}.html', symbol),
                                title=title, source_excerpt='')
                 news_pipeline.ingest_items([article], self.clock)
                 news_pipeline.analyze_news_jobs(analyzer=lambda rows: [
                     dict(id=n['id'], title_he=translated, summary_he='', interpretation_he='',
-                         _impact_review='negative|' + title if title == court else '',
+                         _impact_review={'META':'negative|' + title, 'RTX':'positive|' + title,
+                                         'INCY':'mixed|' + title}.get(symbol, ''),
                          related=True, quality_version=PUBLIC_EDITORIAL_VERSION, sentiment=None) for n in rows],
                     at=self.clock)
                 scanner_engine.process_telegram_outbox()
             self.assertEqual([c.args[2] for c in send.call_args_list],
-                             ['buyback_activity','market_news','market_news','market_news'])
+                             ['buyback_activity'] + ['market_news'] * 6)
+            self.assertIn('🟢 השפעה חיובית', send.call_args_list[4].args[0])
+            self.assertIn('⚪ השפעה מעורבת', send.call_args_list[5].args[0])
+            self.assertNotIn('TMO', send.call_args_list[6].args[0])
+            self.assertNotIn('השפעה', send.call_args_list[6].args[0])
             self.assertIn('🔴 השפעה שלילית', send.call_args_list[3].args[0])
             self.assertIn('השלמת תוכנית הרכישה העצמית', send.call_args_list[0].args[0])
             self.assertIn('993', send.call_args_list[1].args[0])

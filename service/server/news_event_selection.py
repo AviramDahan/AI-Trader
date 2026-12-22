@@ -20,7 +20,18 @@ def editorial_hold(title):
     return ''
 
 
+def sector_subject(title):
+    # Industry projections often append a list of profiled companies.
+    # Only consider the text preceding that list for issuer attribution.
+    head = re.split(r',\s*(?:profiling|featuring|highlighting|including|covering)\s+',
+                    title, maxsplit=1, flags=re.I)[0]
+    if re.search(r'\b(?:market|industry) (?:forecast|outlook|size|projected|expected)\b', head, re.I):
+        return head
+    return title
+
+
 def subject_text(title):
+    title = sector_subject(title)
     # A biographical affiliation before the actual investment firm is not the asset.
     lead = _BIO.search(title)
     return title[lead.end():] if lead else title

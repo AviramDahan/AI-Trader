@@ -765,7 +765,9 @@ def _delivery_content(conn, row, now):
                 article = {**article, 'title': increment.replace('\n', ' · ')}
             else:
                 increment = None
-        if destination != 'macro_news' and (article['tickers'] or origin in {'stock_news', 'watchlist_news'}
+        from news_event_selection import sector_subject
+        stock_label = origin == 'stock_news' and sector_subject(n['title']) == n['title']
+        if destination != 'macro_news' and (article['tickers'] or stock_label or origin == 'watchlist_news'
                                              or destination in {'watchlist_news', 'analyst_update'}):
             from news_direction_routing import _tickers
             from telegram_topics import stock_impact_enabled
