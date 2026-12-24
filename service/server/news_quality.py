@@ -453,6 +453,8 @@ def translate_public_news(row, *, explain=False):
             _clarify_mainland(facts, result)
             repair_ppi_label(facts, result)
         if unvetoed:
+            from news_copy_evidence import repair_reinvestment
+            repair_reinvestment(facts['title'], result)
             fix_oil_terms(facts['title'], result)
         _validate_public_headline(facts, result)
         draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))

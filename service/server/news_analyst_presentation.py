@@ -119,7 +119,21 @@ def source_target(title):
     return match
 
 
+_RATED_STOCK = re.compile(
+    rf'(?P<firm>{_NAME}) (?P<action>Upgrades|Downgrades) (?P<issuer>{_NAME}) Stock to '
+    rf'(?P<grade>{RATING})(?: on (?:a |an )?[$€£][\d,.]+ (?:Billion|Million) [\w -]{{1,45}} Forecast)?', re.I)
+
+
+def rated_stock(title):
+    if len(title) > 220 or re.search(r'\b(?:if|may|not|could|denies|reportedly|and|or|might|would)\b', title, re.I):
+        return None
+    return _RATED_STOCK.fullmatch(title)
+
+
 def analyst_headline(original, translated):
+    rated = rated_stock(original or '')
+    if rated and translated and rated['firm'].casefold() not in translated.casefold():
+        return f"{rated['firm']} · {translated}"
     match = source_target(original or '')
     if not match:
         return clear_target_comparison(translated)
@@ -142,7 +156,13 @@ def supported_symbols(original, tickers, company_name):
     """Related ticker metadata alone cannot select a specific security."""
     from news_pipeline import ALPHABET_PREFERRED_TICKERS
 
+    rated = rated_stock(original)
+
     def supported(symbol):
+        if rated:
+            from news_pipeline import _headline_verifies_ticker
+            if not _headline_verifies_ticker(symbol, company_name(symbol) or '', rated['issuer']):
+                return False
         if re.search(rf'(?<!\w){re.escape(symbol)}(?!\w)', original):
             return True
         company = company_name(symbol) or ''
@@ -160,6 +180,10 @@ def named_analyst_change(title):
             r'\b(?:and|or|but|not|may|could|might|expects?|rumou?r|plans?|reportedly|seeks?|'
             r'pending|despite|denies|unless|while|without|considers?|if)\b', title, re.I):
         return None
+    if rated := rated_stock(title):
+        direction = analyst_change(title, None)
+        if direction in ('rating_up', 'rating_down'):
+            return direction, rated['issuer']
     precise = source_target(title)
     if precise:
         direction = analyst_change(title, None)
@@ -195,6 +219,12 @@ def analyst_change(title, ticker):
                      title, maxsplit=1, flags=re.I)
     if ticker and len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0], re.I):
         return 'unclear'  # The ticker may identify the broker.
+    if ticker and (group := re.fullmatch(
+            rf'(?P<symbol>[A-Z][A-Z0-9.-]{{0,9}}) Stock (?:Surges|Falls|Rises|Drops)[^:;!?]{{0,55}}: '
+            rf'Why These (?:Two|Three|Four|Five|\d+) Analysts Have (?P<move>Hiked|Raised|Cut|Lowered) '
+            rf'Price Targets On {_NAME}', title)):
+        if group['symbol'] == ticker and not re.search(r'\b(?:and|or|not|but|except)\b', title, re.I):
+            return 'target_up' if group['move'] in ('Hiked','Raised') else 'target_down'
     ratings = re.findall(rf'\b(upgrad(?:es?|ed)|downgrad(?:es?|ed))\b.{{1,110}}?\bto\s+{RATING}\b', title, re.I)
     if re.search(r'\b(?:upgrades?|downgrades?|upgraded|downgraded)\b', title, re.I) and not ratings:
         return 'unclear'

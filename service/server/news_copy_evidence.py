@@ -18,6 +18,15 @@ def _scales(text):
             for whole, fraction, unit in _AMOUNT.findall(text)}
 
 
+def repair_reinvestment(source, draft):
+    if not isinstance(draft, dict) or not re.search(r'\binvestors who reinvested\b', source, re.I):
+        return
+    for key in ('title_he', 'summary_he'):
+        if isinstance(draft.get(key), str):
+            draft[key] = re.sub(r'משקיעים ש(?:שיקמו|שקמו|שוקמו) (?=(?:את )?ה?דיבידנד)',
+                                'משקיעים שהשקיעו מחדש ', draft[key])
+
+
 def fix_oil_terms(source, draft):
     """Only replace mistranslated units explicitly present in a single oil quote."""
     if not _BRENT.search(source) or not isinstance(draft, dict):
@@ -33,6 +42,9 @@ def copy_feedback(title, excerpt, text):
     """Return repair instructions, never a guessed event, actor or number."""
     text = CONTROLS.sub('', text).strip()
     source = title + ' ' + excerpt
+    if re.search(r'\breinvest(?:ed|ing|ment)?\b', source, re.I) and re.search(
+            r'ש(?:שיקמו|שקמו|שוקמו) (?:את )?ה?דיבידנד', text):
+        return 'Use השקיעו מחדש for reinvested dividends. Keep each return tied to its period.'
     if _TAIL.search(text.partition('\n')[0].rstrip()) or _TAIL.search(text):
         return 'Finish the Hebrew sentence from the source. Do not clip a sentence or guess missing content.'
     eps = re.search(r'\bEPS (Up|Down) (\d+(?:\.\d+)?)%', title, re.I)

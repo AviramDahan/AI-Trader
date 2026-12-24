@@ -283,6 +283,10 @@ _SHORT_PRINT = re.compile(
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    if re.fullmatch(rf"{_COUNTRY}(?:['’]s)? (?:local |regional )?state-owned (?:enterprises|companies) "
+                    r"(?:scrap|cancel|postpone) (?:[$€£]\d+(?:\.\d+)?\s*(?:bn|billion|million|mn) )?"
+                    r"(?:in )?bond (?:sales|offerings|issuance)", title, re.I):
+        return True
     if _standalone_release(_SHORT_PRINT, title, facts['source_excerpt']):
         return True
     # Issuer-specific sales measured in a country are not national releases.

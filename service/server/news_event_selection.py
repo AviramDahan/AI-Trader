@@ -13,12 +13,19 @@ _BIO = re.compile(r"\b(?:billionaire|co-?founder|former CEO)\b.{1,64}?['’]s (?
 
 
 _LOOKBACK = re.compile(
+    r"\b(?:reinvested|reinvesting)\b.{0,80}\bdividends?\b|"
     r"^How (?:.{1,120}?\b(?:grew|increased|raised|cut|lost|fell|gained)\b.{0,80}?(?:%|\$))|"
     r"\b(?:raises?|hikes?|boosts?|cuts?) (?:its )?(?:quarterly )?dividend (?:by )?\d+(?:\.\d+)?%"
     r" (?:as|while|despite|even as|amid) ", re.I)
 _DATED = re.compile(r"\b(?:20\d\d|Q[1-4]|today|yesterday|quarter ended|payable|ex-dividend|record date|"
                     r"announced|declared|effective|January|February|March|April|May|June|July|August|"
                     r"September|October|November|December|over (?:the )?(?:past |last )?\w+ (?:years?|months?|weeks?))\b", re.I)
+
+
+def undated_completion(title, excerpt):
+    return (not excerpt.strip() and not _DATED.search(title) and
+            bool(re.search(r'\bcompleted\b.{1,100}\b(?:deployment|installation|expansion|rollout|project)\b',
+                           title, re.I)))
 
 
 def unanchored_recap(title):

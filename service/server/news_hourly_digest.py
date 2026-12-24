@@ -117,6 +117,14 @@ def _impact_article(n, article, destination, increment, company):
     verified = _tickers(_loads(n.get('verified_tickers_json'), []))
     analyzed = n['analysis_status'] == 'analyzed'
     sentiment = n.get('sentiment') if len(shown) == 1 and shown <= verified and analyzed else None
+    if (analyzed and not increment and destination == 'analyst_update' and len(verified) > 1
+            and shown <= verified and unvetoed_public_flow() and n.get('scope') in ('universe','watchlist')
+            and n.get('sentiment') in (None, 'unclear')):
+        from news_analyst_presentation import named_analyst_change, rated_stock
+        original = n.get('title') or ''
+        if rated_stock(original) and (named := named_analyst_change(original)):
+            return {**article, 'display_stock_impact': named[0], 'impact_subject': named[1],
+                    'tickers': article['tickers'] if len(shown) == 1 else []}
     if analyzed and not increment and shown == verified and n.get('sentiment') in (None, 'unclear'):
         if len(shown) == 1:
             sentiment = display_impact({**n, 'company': company,
@@ -215,6 +223,17 @@ def _market_headline_tickers(cur, row, tickers, *, companies=None):
 
     names = companies if companies is not None else {}
     names.update((ticker, _company_for_ticker(cur, ticker)) for ticker in tickers)
+    # A paired dividend comparison names two issuers. Permit a distinctive
+    # shortened name only among the verified candidates and only if unique.
+    pair = re.fullmatch(r"([\w&.-]{5,32}) (?:raised|cut) its dividend \d+(?:\.\d+)?% this year while "
+                        r"([\w&. -]{2,50}) (?:raised|cut) its payout (?:less than |more than )?\d+(?:\.\d+)?%",
+                        row.get('title') or '', re.I)
+    if pair:
+        matches = [t for t in tickers if (names[t] or '').casefold().startswith(pair[1].casefold() + ' ')]
+        from news_pipeline import _headline_verifies_ticker
+        peers = [t for t in tickers if _headline_verifies_ticker(t, names[t] or '', pair[2])]
+        if len(matches) == len(peers) == 1 and matches != peers:
+            return matches + peers
     return [ticker for ticker in tickers
             if _notification_subject(row, ticker, names[ticker],
                                      watchlist=True, allow_question=True)]
@@ -301,6 +320,12 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
         from news_analyst_presentation import analyst_headline
 
         title = analyst_headline(row.get('title'), title)
+    if destination in ('market_news', 'watchlist_news') and required:
+        from news_event_selection import undated_completion
+        from news_quality import source_facts
+        facts = source_facts(row)
+        if undated_completion(facts['title'], facts['source_excerpt']):
+            title = 'מועד ההשלמה לא צוין בכותרת · ' + title
     binding = _destination(destination)
     if not binding:
         return immediate()
