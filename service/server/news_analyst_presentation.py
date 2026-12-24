@@ -198,6 +198,9 @@ def analyst_change(title, ticker):
     ratings = re.findall(rf'\b(upgrad(?:es?|ed)|downgrad(?:es?|ed))\b.{{1,110}}?\bto\s+{RATING}\b', title, re.I)
     if re.search(r'\b(?:upgrades?|downgrades?|upgraded|downgraded)\b', title, re.I) and not ratings:
         return 'unclear'
+    from news_analyst_routing import short_equity_action
+    if direction := short_equity_action(title):
+        return 'target_' + direction
     targets = list(_TARGET.finditer(title))
     if not targets and source_target(title):
         targets = [re.search(r'\bTarget\b(?= to )', title, re.I)]

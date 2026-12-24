@@ -45,6 +45,22 @@ _NON_EQUITY_UPGRADE = re.compile(r'\b(?:software|systems?|platform|product|infra
 
 # Restrict forecast revisions to identified equity research sources.
 _RESEARCH_ACTOR = r'(?:[\w.& -]{1,60}(?:Securities|Capital Markets|Research|Analysts?)|Morgan Stanley|Jefferies|Goldman Sachs|Barclays|UBS|Citi|JPMorgan)'
+_SHORT_TARGET = re.compile(
+    r"^(?:[A-Z][\w.&-]* ){1,5}(?P<action>(?i:cuts?|lowers?|raises?|lifts?|trims?)) "
+    r"(?:(?i:its) )?(?:[A-Z][\w.&-]* ){1,6}(?i:stock target to (?:US|A|C)?[$€£]\d+(?:\.\d+)?"
+    r"(?: but remains (?:bullish|bearish))?|target(?:, but|\. It) still sees \d+(?:\.\d+)?% upside"
+    r"(?:\. Here[’']s how)?|target on [\w -]{1,55}, says shares (?:attractive|overvalued)(?: for 20\d\d)?)\.?")
+
+
+def short_equity_action(title):
+    """A bare target needs independent equity context in the same sentence."""
+    match = _SHORT_TARGET.fullmatch(title)
+    if not match or _NON_EQUITY_TARGET.search(title) or re.search(
+            r'\b(?:not|never|may|would|could|should|might|rumor|reportedly|denies|if|our|my|plans?)\b', title, re.I):
+        return None
+    return 'up' if match['action'].lower().startswith(('rais','lift')) else 'down'
+
+
 _ESTIMATE = re.compile(
     rf'^(?:.{{1,85}} (?:profit|earnings|EPS) outlook (?:cut|raised|lowered|trimmed).{{0,105}}, {_RESEARCH_ACTOR} says'
     rf'|.{{1,85}} (?:profit|earnings|EPS) outlook prompts {_RESEARCH_ACTOR} to (?:cut|raise|trim|lower) (?:forecasts|estimates))\.?$', re.I)
@@ -76,7 +92,7 @@ def is_analyst_update(title, excerpt=''):
             or re.search(r'\b(?:my|our) (?:trade|trading|target)|\b(?:trading plan|entry target|take profit|buy zone|stop[ -]loss)\b|תוכנית מסחר|יעד הכניסה|הסטופ',headline,re.I)
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
         return False
-    if _ESTIMATE.fullmatch(headline):
+    if _ESTIMATE.fullmatch(headline) or short_equity_action(headline):
         return True
     units = _CURRENCY_PAIR.search(headline)
     if units and units[1].upper() != units[2].upper():

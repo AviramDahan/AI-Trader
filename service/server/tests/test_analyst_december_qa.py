@@ -10,6 +10,11 @@ CB = 'Raymond James Downgrades Chubb to Outperform From Strong Buy'
 
 
 @pytest.mark.parametrize('ticker,title,key', [
+    ('MSFT', 'Citi Cut Its Microsoft Target, but Still Sees 44% Upside. Here’s How', 'target_down'),
+    ('MSFT', 'Citi Cuts Microsoft Stock Target to $650 but Remains Bullish', 'target_down'),
+    ('MSFT', 'Citi cuts Microsoft target on near-term headwinds, says shares attractive for 2027', 'target_down'),
+    ('AMAT', 'Cantor Fitzgerald Cut Its Applied Materials Target. It Still Sees 30% Upside', 'target_down'),
+    ('FANG', 'Citigroup Downgrades Diamondback Energy to Neutral From Buy, Price Target $180', 'rating_down'),
     ('CB', CB, 'rating_down'),
     ('CB', CB.replace('Raymond James', 'Other Firm'), 'unclear'),
     ('CB', CB.replace('Downgrades', 'Upgrades'), 'unclear'),
@@ -37,6 +42,8 @@ def test_digest_routes(monkeypatch, title):
 
 
 @pytest.mark.parametrize('title', [
+    'Broker May Cut Its Example Target. It Still Sees 30% Upside',
+    'Company Cut Its Revenue Target. It Still Sees 30% Upside',
     'Example cuts profit outlook, company says',
     'Example cuts its own forecasts',
     'Analyst might cut forecasts after earnings',
