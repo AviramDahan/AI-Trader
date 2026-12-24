@@ -14,6 +14,25 @@ _HEBREW_WORD = re.compile(r'[א-ת]{3,}')
 _TIME_WORDS = {'יום', 'לילה', 'שבוע', 'חודש', 'רבעון', 'שנה', 'פעם'}
 _RELAY_TAIL = re.compile(r'\s*(?:\(@[A-Za-z0-9_]+\)|https?://\S+)\s*$', re.I)
 _SOURCE_LABEL = re.compile(r'^\s*(?:source|read more)\s*:\s*$', re.I)
+_RELAY_CREDIT = re.compile(
+    r'@[a-zA-Z0-9_]{4,32}|[🔴🟢🔵]?\s*Source:\s*'
+    r'(?:@[a-zA-Z0-9_]{4,32}|[\w -]{1,48} (?:Terminal|Channel))', re.I)
+
+
+def without_relay_credits(excerpt):
+    """Ignore only contiguous standalone credits at the end of a Telegram post."""
+    lines = excerpt.splitlines()
+    while lines:
+        tail = lines[-1].strip()
+        if tail and not _RELAY_CREDIT.fullmatch(tail):
+            break
+        if tail.startswith('@'):
+            # A handle completing a preceding clause may itself be the news.
+            previous = next((s.strip() for s in reversed(lines[:-1]) if s.strip()), '')
+            if not (_RELAY_CREDIT.fullmatch(previous) or previous.endswith(('.', '!', '?'))):
+                break
+        lines.pop()
+    return '\n'.join(lines).strip()
 
 
 def _headline_words(text):

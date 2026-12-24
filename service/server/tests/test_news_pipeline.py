@@ -2853,6 +2853,83 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
         self.assertEqual(self.rows('SELECT analysis_status FROM scanner_news WHERE id!=?',(first,))[0]['analysis_status'],'duplicate_event')
         self.assertIn('https://example.test/second',self.rows('SELECT alternate_sources_json FROM scanner_news WHERE id=?',(first,))[0]['alternate_sources_json'])
 
+    def test_relay_credit_edit_across_restart_and_syndication(self):
+        """An edited Telegram credit must not reopen an acknowledged story."""
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+
+        env = {'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': 'true',
+               'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true', 'TELEGRAM_CHAT_ID': '-100123',
+               'TELEGRAM_MARKET_NEWS_THREAD_ID': '21', FLAG: 'true'}
+        title = 'Russian crypto investor linked to powerful Moscow figures and his wife found dead in Dubai.'
+        body = 'The investor, identified only by his first name, owed nearly 1 billion rubles.'
+        shown = 'משקיע קריפטו רוסי עם קשרים במוסקבה ואשתו נמצאו מתים בדובאי'
+        calls = []
+
+        def publish(at, prefix='JUST IN: ', credit='@ExampleFeed', text=body,
+                    url='https://t.me/examplefeed/42', copy=shown):
+            original = prefix + title
+            item = dict(self.item('telegram_channels', url), title=original,
+                        source_excerpt=f'{original}\n\n{text}\n\n{credit}')
+            def translate(rows):
+                calls.extend(r['id'] for r in rows)
+                return [dict(id=r['id'], title_he=copy, summary_he='', interpretation_he='',
+                             quality_version=PUBLIC_EDITORIAL_VERSION, related=True,
+                             _public_translation_only=True) for r in rows]
+            with (patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(at)),
+                  patch.object(scanner_engine, 'datetime', wraps=datetime) as clock):
+                clock.now.return_value = at
+                news_pipeline.ingest_items([item], at)
+                news_pipeline.analyze_news_jobs(analyzer=translate, at=at)
+                return scanner_engine.process_telegram_outbox()['sent']
+
+        with (patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
+              patch('stock_scanner.settings', return_value={'telegram_enabled': True})):
+            self.assertEqual(publish(self.clock), 1)
+            initial = self.rows('SELECT id,content_hash FROM scanner_news')
+            # Reopen the file-backed database and reload runtime state as on a worker restart.
+            scanner_engine.initialize_runtime()
+            later = self.clock + timedelta(minutes=107)
+            footer = '🔴Source: Example News Terminal \n\n@ExampleFeed'
+            self.assertEqual(publish(later, credit=footer), 0)
+            self.assertEqual(initial, self.rows('SELECT id,content_hash FROM scanner_news'))
+            self.assertIn('Example News Terminal', self.rows('SELECT raw_metadata_json FROM scanner_news_sources')[0]['raw_metadata_json'])
+            self.assertEqual(publish(later + timedelta(minutes=1), prefix='Breaking: ', credit='@OtherFeed',
+                                     url='https://t.me/otherfeed/77'), 0)
+            self.assertEqual(len(self.rows('SELECT id FROM scanner_news')), 2)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(publish(later + timedelta(minutes=2), credit=footer,
+                                     text=body.replace('1 billion', '2 billion'),
+                                     copy='לפי עדכון חדש החוב של המשקיע היה כשני מיליארד רובלים'), 1)
+            self.assertEqual(send.call_count, 2)
+
+    def test_relay_footer_after_upgrade_keeps_legacy_version_and_job(self):
+        title = 'City authorities provide an update on the regional power supply'
+        body = title + '\nThe region opened 4 facilities.\n'
+        original = dict(self.item('telegram_channels', 'https://t.me/examplefeed/81'),
+                        title=title, source_excerpt=body + '@ExampleFeed')
+        # Simulate an existing version from before credit removal, with no
+        # publication receipt. Deployment must not require backfilling hashes.
+        legacy = news_pipeline._sha('|'.join(map(news_pipeline._article_title,
+                                                 (title, original['source_excerpt']))))[:20]
+        with patch.object(news_pipeline, '_event_version', return_value=legacy):
+            news_pipeline.ingest_items([original], self.clock)
+        with database.get_db_connection() as conn:
+            conn.execute("UPDATE scanner_news_jobs SET status='done', attempts=1")
+        changed = dict(original, source_excerpt=body + 'Source: Example Terminal\n@ExampleFeed')
+        self.assertNotEqual(legacy, news_pipeline._event_version(changed))
+        news_pipeline.ingest_items([changed], self.clock + timedelta(minutes=5))
+        self.assertEqual(self.rows('SELECT content_hash FROM scanner_news'), [{'content_hash': legacy}])
+        self.assertEqual(self.rows('SELECT status,attempts FROM scanner_news_jobs'),
+                         [{'status': 'done', 'attempts': 1}])
+        corrected = dict(changed, source_excerpt=body + 'Correction: only 3 facilities opened.\n@ExampleFeed')
+        news_pipeline.ingest_items([corrected], self.clock + timedelta(minutes=8))
+        self.assertEqual(self.rows('SELECT status FROM scanner_news_jobs'), [{'status': 'pending'}])
+
     def test_relay_suffix_is_not_a_new_event(self):
         first=self.item('telegram_channels','https://t.me/financialjuice/1') | {'title':'Fed changes bank oversight thresholds|FJ'}
         second=self.item('telegram_channels','https://t.me/walterbloomberg/2') | {'title':'FED CHANGES BANK OVERSIGHT THRESHOLDS'}
