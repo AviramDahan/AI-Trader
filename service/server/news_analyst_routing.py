@@ -47,7 +47,7 @@ _NON_EQUITY_UPGRADE = re.compile(r'\b(?:software|systems?|platform|product|infra
 _RESEARCH_ACTOR = r'(?:[\w.& -]{1,60}(?:Securities|Capital Markets|Research|Analysts?)|Morgan Stanley|Jefferies|Goldman Sachs|Barclays|UBS|Citi|JPMorgan)'
 _SHORT_TARGET = re.compile(
     r"^(?:[A-Z][\w.&-]* ){1,5}(?P<action>(?i:cuts?|lowers?|raises?|lifts?|trims?)) "
-    r"(?:(?i:its) )?(?:[A-Z][\w.&-]* ){1,6}(?i:stock target to (?:US|A|C)?[$€£]\d+(?:\.\d+)?"
+    r"(?:(?i:its) )?(?:[A-Z][\w.&-]* ){1,6}(?i:stock target to (?:US|A|C)?[$€£](?P<amount>\d+(?:\.\d+)?)"
     r"(?: but remains (?:bullish|bearish))?|target(?:, but|\. It) still sees \d+(?:\.\d+)?% upside"
     r"(?:\. Here[’']s how)?|target on [\w -]{1,55}, says shares (?:attractive|overvalued)(?: for 20\d\d)?)\.?")
 
@@ -57,6 +57,10 @@ def short_equity_action(title):
     match = _SHORT_TARGET.fullmatch(title)
     if not match or _NON_EQUITY_TARGET.search(title) or re.search(
             r'\b(?:not|never|may|would|could|should|might|rumor|reportedly|denies|if|our|my|plans?)\b', title, re.I):
+        return None
+    if match['amount'] and Decimal(match['amount']) <= 0:
+        return None
+    if re.search(r'\b(?:EPS|EBITDA|profit|earnings|margin|growth|cash flow|cost|volume|price cap) target\b', title, re.I):
         return None
     return 'up' if match['action'].lower().startswith(('rais','lift')) else 'down'
 

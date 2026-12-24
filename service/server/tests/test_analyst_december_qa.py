@@ -26,6 +26,9 @@ CB = 'Raymond James Downgrades Chubb to Outperform From Strong Buy'
     ('XYZ', 'Broker Cuts Example Price Target to $400 From $450, Maintains Buy', 'target_down'),
 ])
 def test_analyst_direction(ticker, title, key):
+    if ticker == 'MSFT' and 'but' in title:
+        from news_stock_display import display_impact
+        assert display_impact(story(title, ticker), {ticker}, 'unclear') == key
     assert (analyst_change(title, ticker) or 'unclear') == key
 
 
@@ -42,6 +45,9 @@ def test_digest_routes(monkeypatch, title):
 
 
 @pytest.mark.parametrize('title', [
+    'Firm Cuts Example EPS Target, But Still Sees 20% Upside',
+    'Broker Raises Acme Profit Target. It Still Sees 15% Upside',
+    'Broker Raises Example Stock Target to $0',
     'Broker May Cut Its Example Target. It Still Sees 30% Upside',
     'Company Cut Its Revenue Target. It Still Sees 30% Upside',
     'Example cuts profit outlook, company says',
