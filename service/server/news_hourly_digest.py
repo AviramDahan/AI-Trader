@@ -223,17 +223,26 @@ def _market_headline_tickers(cur, row, tickers, *, companies=None):
 
     names = companies if companies is not None else {}
     names.update((ticker, _company_for_ticker(cur, ticker)) for ticker in tickers)
-    # A paired dividend comparison names two issuers. Permit a distinctive
-    # shortened name only among the verified candidates and only if unique.
-    pair = re.fullmatch(r"([\w&.-]{5,32}) (?:raised|cut) its dividend \d+(?:\.\d+)?% this year while "
-                        r"([\w&. -]{2,50}) (?:raised|cut) its payout (?:less than |more than )?\d+(?:\.\d+)?%",
-                        row.get('title') or '', re.I)
+    # Two independent dividend predicates, not a passing comparison or a
+    # watchlist match. Never expand the set admitted by the upstream checks.
+    pair = re.fullmatch(
+        r"([\w&. -]{2,50}?) (?:just )?(?:raised|cut|increased|reduced) its dividend "
+        r"(?:by )?\d+(?:\.\d+)?%(?: this year)?,? (?:while|but|whereas) "
+        r"([\w&. -]{2,50}?) (?:still )?(?:(?:raised|cut|increased|reduced) its (?:payout|dividend) "
+        r"(?:by )?(?:less than |more than )?\d+(?:\.\d+)?%|offers (?:retirees |investors )?"
+        r"a (?:bigger|higher|lower|smaller) (?:dividend )?yield)\.?", row.get('title') or '', re.I)
     if pair:
-        matches = [t for t in tickers if (names[t] or '').casefold().startswith(pair[1].casefold() + ' ')]
         from news_pipeline import _headline_verifies_ticker
-        peers = [t for t in tickers if _headline_verifies_ticker(t, names[t] or '', pair[2])]
-        if len(matches) == len(peers) == 1 and matches != peers:
-            return matches + peers
+
+        def candidates(subject):
+            short = re.fullmatch(r'[A-Z][a-zA-Z]{4,31}', subject)
+            return [t for t in tickers if _headline_verifies_ticker(t, names[t] or '', subject)
+                    or (short and subject.casefold() not in {'group', 'holdings', 'company', 'brands', 'international'}
+                        and subject.casefold() in re.findall(r'[a-z]+', (names[t] or '').casefold()))]
+
+        first, second = map(candidates, pair.groups())
+        if len(first) == len(second) == 1 and first != second:
+            return first + second
     return [ticker for ticker in tickers
             if _notification_subject(row, ticker, names[ticker],
                                      watchlist=True, allow_question=True)]
