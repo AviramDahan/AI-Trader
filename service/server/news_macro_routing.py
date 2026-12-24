@@ -269,9 +269,22 @@ def _standalone_release(pattern, title, excerpt):
     return bool(pattern.fullmatch(body))
 
 
+# Short calendar tickers lack an ACTUAL label. Only accept full, unit-bearing
+# releases, never forward-looking commentary or a second story in the body.
+_SHORT_PRINT = re.compile(
+    _FLAG + rf'(?:Dutch unemployment rate {_WIRE_MONTH}:? {_RATE_PERCENT}|'
+    rf'Philippines? central bank (?:holds?|keeps?|leaves?) (?:its )?(?:interest |policy )?rates? at {_RATE_PERCENT}|'
+    rf'Mainland Norway GDP Q[1-4](?: 20\d{{2}})?:? [+-]?\d+(?:\.\d+)?%|'
+    rf'(?:{_US} )?EIA (?:crude oil|gasoline|distillate) inventories {_MILLION_BARRELS}|'
+    rf'(?:NY Fed|New York Fed|{_US}) (?:standing repo facility|SRF|reverse repo)[: ]+'
+    r'\$\d+(?:\.\d+)?\s*(?:million|billion|bn|mln|m|b))' + _RELEASE_SUFFIX, re.I)
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    if _standalone_release(_SHORT_PRINT, title, facts['source_excerpt']):
+        return True
     # Issuer-specific sales measured in a country are not national releases.
     if ((_RETAIL_SERIES.match(title) or _REPORTED_SALES.match(title))
             and re.search(r'\bsales\b[^;:]{0,65}\b(?:at|for|by)\s+(?![+-]?\d|year\b|month\b|quarter\b)[A-Z][\w&.-]+', title)):

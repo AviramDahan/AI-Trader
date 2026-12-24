@@ -30,6 +30,12 @@ def topics(monkeypatch):
     'US Univ. Of Michigan Sentiment Dec F: 56.4 (est 55.8; prev 55.7)',
     'University of Michigan Sentiment Final December Report|FJ',
     'Thailand auto sales rise 17% on year in November on strong EV demand',
+    'Dutch Unemployment Rate Nov 4.1%',
+    'Philippines central bank holds interest rate at 4%',
+    'Mainland Norway GDP Q3 0.3%',
+    'US EIA Crude Oil Inventories -2.5M',
+    'NY Fed Standing Repo Facility $2 billion',
+    'US Reverse Repo $1 billion',
     'University of Michigan Consumer Sentiment Dec Final: 62.5',
     'South African PPI YoY Nov: 3.1%',
     'GfK German consumer climate index Jan: -17.3',
@@ -53,6 +59,10 @@ def test_macro_direct_and_digest(title):
 
 @pytest.mark.parametrize('title', [
     'Mastercard says its own holiday sales rose 5.7% in the US',
+    'NY Fed Standing Repo Facility $2 billion expected',
+    'US Reverse Repo $1 billion could push yields higher',
+    'US EIA Crude Oil Inventories -2.5%',
+    'Dutch Unemployment Rate Nov 4.1% could lift markets',
     'US vehicle sales rose 4% at Toyota',
     'US retail sales at Target rose 5%',
     'Toyota car sales in Thailand rose 17% in November',

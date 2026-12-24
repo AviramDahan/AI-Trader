@@ -192,3 +192,31 @@ def test_single_publication_is_due_immediately_and_keeps_legacy_receipts(pg, mon
     assert [deliver(row, {'telegram_enabled': True}, now, send) for row in pages] == ['cancelled','sent']
     assert sent == [('📰 ' + copy_other, 'market_news')]
     assert not _claim_telegram_outbox()
+
+
+def test_device_receipt_survives_commit_only_and_keeps_new_model(pg, monkeypatch):
+    from news_publication_receipts import evidence, duplicate, history, remember
+
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "-100123")
+    monkeypatch.setenv("TELEGRAM_MARKET_NEWS_THREAD_ID", "321")
+    at = datetime(2026, 12, 21, 16, tzinfo=timezone.utc)
+    later = at + timedelta(hours=38)
+
+    def receipt(title, when):
+        source = dict(title=title, provider="yahoo_priority", published_at=_z(when))
+        return evidence(source, title, "market_news", ["SYN"], 3)
+
+    first = receipt("Synthetic Wins FDA Clearance for Example 850 System", at)
+    second = receipt("SYN Gets FDA Clearance for New Example 850 System", later)
+    assert first and second
+    with get_db_connection() as conn:
+        remember(conn, [first], at)
+        conn.rollback()
+    with get_db_connection() as conn:
+        assert not duplicate(second, history(conn, later))
+        remember(conn, [first], at)
+        conn.commit()
+    with get_db_connection() as conn:
+        saved = history(conn, later)
+        assert duplicate(second, saved)
+        assert not duplicate(receipt("SYN Gets FDA Clearance for Example 860 System", later), saved)
