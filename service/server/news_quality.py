@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 
 from database import get_db_connection
 from news_call_context import call as news_call
+from news_copy_evidence import copy_feedback, fix_oil_terms
 from news_sa_ppi import contradictory_ppi_label, repair_ppi_label
 from news_takeover_rejection import reversed_roles, standalone_rejection
 
@@ -356,6 +357,9 @@ def _public_translation_feedback(reason, facts, draft):
         title = draft.get('title_he') or ''
         if feedback := _broken_term_feedback(title) or _broken_term_feedback(draft.get('summary_he')):
             return feedback
+        if feedback := copy_feedback(facts['title'], facts.get('source_excerpt') or '',
+                                     title + '\n' + (draft.get('summary_he') or '')):
+            return feedback
         if _inventory_scale_changed(facts, draft):
             return _SCALE_FEEDBACK
         if not re.search(r'[\u05d0-\u05ea]', title):
@@ -448,8 +452,14 @@ def translate_public_news(row, *, explain=False):
         if unvetoed and row.get('provider') == 'telegram_channels' and public_translation_only(row):
             _clarify_mainland(facts, result)
             repair_ppi_label(facts, result)
+        if unvetoed:
+            from news_copy_evidence import repair_reinvestment
+            repair_reinvestment(facts['title'], result)
+            fix_oil_terms(facts['title'], result)
         _validate_public_headline(facts, result)
         draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
+        if unvetoed and copy_feedback(facts['title'], facts['source_excerpt'], draft):
+            raise ValueError('news_public_translation_incomplete')
         if unvetoed and reversed_roles(facts['title'], draft):
             raise ValueError('news_public_takeover_roles_reversed')
         if not public_financial_terms(result['title_he'], facts['title']):
@@ -467,7 +477,9 @@ def translate_public_news(row, *, explain=False):
         'numbers, dates, attribution and uncertainty. Do not invent facts, price reactions, '
         'market impact, opinions, recommendations or an interpretation in the factual fields. If only a headline '
         'is available, do not imply that a complete article was read. '
-        + ('Write one complete headline. Put only additional source facts from the excerpt in '
+        + ('Keep issuer and analyst firm names in original script. Distinguish policy rates from bank rates, '
+           'net from total, approvals of tests from drug approvals and periods from announcement dates. '
+           'Write one complete headline. Put only additional source facts from the excerpt in '
            'summary_he. If there is no excerpt or it repeats the headline, return an empty summary_he. '
            'Do not put a shorter restatement of title_he in summary_he. Use Hebrew gershayim ״ or escaped '
            'quotation marks inside JSON values. Never stop a headline at an abbreviation. '
@@ -571,7 +583,9 @@ def translate_public_news(row, *, explain=False):
                 'return an empty interpretation_he. Return JSON.',
                 {'source': facts, 'translation': draft}, 450, schema=explanation_schema, task='translation')
             validate_object(explanation, explanation_schema)
-            interpretation = explanation['interpretation_he'].strip()[:220]
+            interpretation = explanation['interpretation_he'].strip()
+            if len(interpretation) > 220:
+                interpretation = ''
             if interpretation and not terminology_grounded({**draft, 'summary_he': interpretation}, facts):
                 interpretation = ''
         review = None

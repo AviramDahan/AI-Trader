@@ -69,6 +69,13 @@ def has_reported_results(title, excerpt=''):
     if re.search(r'\banalyst\b|price target|מחיר יעד',headline,re.I) and not ACTUAL.search(headline):return False
     if MACRO_REVENUE.search(text):return False
     if RESULTS.search(headline):return True
+    # Compact translated actuals may omit the verb "reports". Keep estimates,
+    # price reactions and conditional language out of the results lane.
+    if (PERIOD.search(headline) and not re.search(
+            r'צפי|תחזית|צפוי|צפויה|עשוי|אומדן|מניית|מחיר המניה|הערכ|לקראת|אם |לפי תחזיות', headline.split('לעומת', 1)[0])
+            and re.search(r'(?:רווח למניה|הפסד למניה|הכנסות|רווח נקי|EPS)\s+'
+                          r'(?:עלה|עלו|ירד|ירדו|גדל|גדלו|צמח|צמחו|זינק|זינקו|נפל|נפלו) ב[-־ ]?\d+(?:\.\d+)?%', headline)):
+        return True
     # Compact actual wire results often omit "reports", e.g. Q3 adjusted
     # earnings/revenue rise. Only an explicit period + financial metric +
     # realized result verb qualifies; future guidance alone does not.

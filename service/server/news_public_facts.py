@@ -322,6 +322,12 @@ def message_reason(row, text):
 
     from news_macro_release_groups import regional_copy_matches
 
+    from news_copy_evidence import copy_feedback
+    from news_analyst_routing import CONTROLS
+
+    shown = re.split(r'(?m)^\s*(?:מקור:|פורסם:|📣|משמעות אפשרית|פרשנות AI)', CONTROLS.sub('', text))[0]
+    if copy_feedback(title, _excerpt(row), shown):
+        return UNGROUNDED
     if swiss_trade_copy(row) and _trade_magnitudes(title) != _trade_magnitudes(text):
         return UNGROUNDED
     if not regional_copy_matches(title, text):
@@ -347,9 +353,6 @@ def message_reason(row, text):
         return None
     if reason := source_reason(row):
         return reason
-    from news_analyst_routing import CONTROLS
-
-    shown = re.split(r'(?m)^\s*(?:מקור:|פורסם:|📣|משמעות אפשרית|פרשנות AI)', CONTROLS.sub('', text))[0]
     shown_values = _numbers(shown)
     reference = _excerpt(row)
     source_values = _numbers(reference)

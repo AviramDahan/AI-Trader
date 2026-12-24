@@ -72,6 +72,10 @@ def _consistent_grades(title, rating, pattern):
     pair = {key.lower(): re.sub(r'[ -]', '', value.lower()) for key, value in grades}
     if len(grades) != 2 or len(pair) != 2:
         return False
+    # Firm-specific ordering only; still require the explicit action.
+    if (re.match(r'^Raymond James (?:upgrad|downgrad)(?:es?|ed)\b', title, re.I)
+            and set(pair.values()) == {'strongbuy', 'outperform'}):
+        return (pair['from'] == 'strongbuy') == (rating == 'down')
     for scale in _GRADE_SCALES:
         if pair['from'] in scale and pair['to'] in scale:
             delta = scale[pair['to']] - scale[pair['from']]
@@ -93,11 +97,98 @@ _NAMED = re.compile(
     rf"(?P<pct>[1-9]\d?(?:\.\d+)?)%(?i: ahead of earnings)?)")
 
 
+# Only full templates can safely replace model copy.
+_SOURCE_TARGET = re.compile(
+    rf'(?P<broker>{_NAME}) (?P<verb>Adjusts|Raises|Cuts?|Lowers) '
+    rf'(?:Price Target on (?P<on>{_NAME})|(?:Its )?(?P<pre>{_NAME}) (?:Price )?Target) '
+    rf'(?i:to) (?P<unit>(?:US|C|A)?[$€£])(?P<new>{_NUMBER}) (?i:from) (?P=unit)(?P<old>{_NUMBER})'
+    rf'(?:, (?:Maintains|Keeps) (?P<rating>(?i:{RATING})) Rating)?'
+    rf'(?:\. It Still Sees (?P<upside>\d+(?:\.\d+)?)% Upside)?\.?')
+
+
+def source_target(title):
+    if len(title) > 240 or re.search(r'\b(?:and|or|may|might|not|could|would|if|rumor|should|will|never|denies|reportedly)\b', title, re.I):
+        return None
+    match = _SOURCE_TARGET.fullmatch(title)
+    if not match or ('Price Target' not in title and not match['upside']):
+        return None
+    subject = match['on'] or match['pre']
+    if (subject.casefold() == match['broker'].casefold()
+            or re.search(r'\b(?:revenue|sales|production|spending|budget|profit|growth|earnings|output)\b', subject, re.I)):
+        return None
+    return match
+
+
+_RATED_STOCK = re.compile(
+    rf'(?P<firm>{_NAME}) (?P<action>Upgrades|Downgrades) (?P<issuer>{_NAME}) Stock to '
+    rf'(?P<grade>{RATING})(?: on (?:a |an )?[$€£][\d,.]+ (?:Billion|Million) [\w -]{{1,45}} Forecast)?', re.I)
+
+
+def rated_stock(title):
+    if len(title) > 220 or re.search(r'\b(?:if|may|not|could|denies|reportedly|and|or|might|would)\b', title, re.I):
+        return None
+    return _RATED_STOCK.fullmatch(title)
+
+
+def analyst_headline(original, translated):
+    rated = rated_stock(original or '')
+    if rated and translated and rated['firm'].casefold() not in translated.casefold():
+        return f"{rated['firm']} · {translated}"
+    match = source_target(original or '')
+    if not match:
+        return clear_target_comparison(translated)
+    key = analyst_change(original, None)
+    if key not in ('target_up', 'target_down'):
+        return clear_target_comparison(translated)
+    subject = match['on'] or match['pre']
+    verb = 'העלה' if key == 'target_up' else 'הוריד'
+    unit = match['unit']
+    text = (f"{match['broker']} {verb} את מחיר היעד של {subject} "
+            f"מ־{unit}{match['old']} ל־{unit}{match['new']}")
+    if match['rating']:
+        text += f". הדירוג נותר {match['rating']}"
+    if match['upside']:
+        text += f". לפי בית ההשקעות עדיין יש פוטנציאל עלייה של {match['upside']}%"
+    return text
+
+
+def supported_symbols(original, tickers, company_name):
+    """Related ticker metadata alone cannot select a specific security."""
+    from news_pipeline import ALPHABET_PREFERRED_TICKERS
+
+    rated = rated_stock(original)
+
+    def supported(symbol):
+        if rated:
+            from news_pipeline import _headline_verifies_ticker
+            if not _headline_verifies_ticker(symbol, company_name(symbol) or '', rated['issuer']):
+                return False
+        if re.search(rf'(?<!\w){re.escape(symbol)}(?!\w)', original):
+            return True
+        company = company_name(symbol) or ''
+        if symbol in ALPHABET_PREFERRED_TICKERS or re.search(r'\b(?:preferred|preference|pfd)\b', company, re.I):
+            return False
+        if re.search(r'\b(?:ADR|ADS|depositary)\b', company, re.I):
+            return bool(re.search(r'\b(?:ADR|ADS|depositary)\b', original, re.I))
+        return True
+
+    return [ticker for ticker in tickers if supported(ticker)]
+
+
 def named_analyst_change(title):
     if len(title) > 240 or re.search(
             r'\b(?:and|or|but|not|may|could|might|expects?|rumou?r|plans?|reportedly|seeks?|'
             r'pending|despite|denies|unless|while|without|considers?|if)\b', title, re.I):
         return None
+    if rated := rated_stock(title):
+        direction = analyst_change(title, None)
+        if direction in ('rating_up', 'rating_down'):
+            return direction, rated['issuer']
+    precise = source_target(title)
+    if precise:
+        direction = analyst_change(title, None)
+        if direction in ('target_up', 'target_down'):
+            return direction, precise['on'] or precise['pre']
     match = _NAMED.fullmatch(title)
     if not match:
         return None
@@ -128,10 +219,21 @@ def analyst_change(title, ticker):
                      title, maxsplit=1, flags=re.I)
     if ticker and len(actor) == 2 and re.search(rf'(?<!\w){re.escape(ticker)}(?!\w)', actor[0], re.I):
         return 'unclear'  # The ticker may identify the broker.
+    if ticker and (group := re.fullmatch(
+            rf'(?P<symbol>[A-Z][A-Z0-9.-]{{0,9}}) Stock (?:Surges|Falls|Rises|Drops)[^:;!?]{{0,55}}: '
+            rf'Why These (?:Two|Three|Four|Five|\d+) Analysts Have (?P<move>Hiked|Raised|Cut|Lowered) '
+            rf'Price Targets On {_NAME}', title)):
+        if group['symbol'] == ticker and not re.search(r'\b(?:and|or|not|but|except)\b', title, re.I):
+            return 'target_up' if group['move'] in ('Hiked','Raised') else 'target_down'
     ratings = re.findall(rf'\b(upgrad(?:es?|ed)|downgrad(?:es?|ed))\b.{{1,110}}?\bto\s+{RATING}\b', title, re.I)
     if re.search(r'\b(?:upgrades?|downgrades?|upgraded|downgraded)\b', title, re.I) and not ratings:
         return 'unclear'
+    from news_analyst_routing import short_equity_action
+    if direction := short_equity_action(title):
+        return 'target_' + direction
     targets = list(_TARGET.finditer(title))
+    if not targets and source_target(title):
+        targets = [re.search(r'\bTarget\b(?= to )', title, re.I)]
     if len(ratings) > 1 or len(targets) > 1:
         return 'unclear'
     rating = ('up' if ratings[0].lower().startswith('up') else 'down') if ratings else None

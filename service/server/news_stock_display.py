@@ -242,8 +242,12 @@ def display_impact(row, shown, stored):
     if len(shown) != 1 or shown != verified or row.get('scope') not in ('universe', 'watchlist'):
         return stored
     title = ' '.join(str(row.get('title') or '').split())
-    if not title or len(title) > 500 or _uncertain(title) or ';' in title:
+    if not title or len(title) > 500 or ';' in title:
         return stored
+    if _uncertain(title):
+        from news_analyst_routing import short_equity_action
+        if not short_equity_action(title):
+            return stored
     ticker = next(iter(shown))
     from news_analyst_presentation import analyst_change
     change = analyst_change(title, ticker)
