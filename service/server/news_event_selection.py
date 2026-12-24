@@ -22,6 +22,22 @@ _DATED = re.compile(r"\b(?:20\d\d|Q[1-4]|today|yesterday|quarter ended|payable|e
                     r"September|October|November|December|over (?:the )?(?:past |last )?\w+ (?:years?|months?|weeks?))\b", re.I)
 
 
+_PERFORMANCE_RECAP = re.compile(
+    r'\b(?:outperformed|underperformed)\b.{0,65}?\b(?:as|after|amid|despite|following|because)\b'
+    r'.{0,80}?\b(?:value|revenues?|earnings|sales|margins?|profits?|bookings|growth|demand|returns?)\b'
+    r'.{0,55}?\b(?:cross(?:es|ed)|exceed(?:s|ed)|surpass(?:es|ed)|hit|hits|grew|rose|fell|'
+    r'dropped|declined|increased|decreased|reached|topped)\b', re.I)
+_PERFORMANCE_PERIOD = re.compile(
+    r'\b(?:(?:first|second|third|fourth|this|last|past|previous|prior) (?:quarter|month|week|year)|'
+    r'year.to.date|YTD|[1-4]Q(?:\d{2,4})?|Q[1-4]\d{2,4}|(?:pre|after)[- ]market|'
+    r'(?:Monday|Tuesday|Wednesday|Thursday|Friday))\b', re.I)
+
+
+def unanchored_performance(title):
+    """A headline about relative performance needs a measurement window."""
+    return bool(_PERFORMANCE_RECAP.search(title) and not (_DATED.search(title) or _PERFORMANCE_PERIOD.search(title)))
+
+
 def undated_completion(title, excerpt):
     return (not excerpt.strip() and not _DATED.search(title) and
             bool(re.search(r'\bcompleted\b.{1,100}\b(?:deployment|installation|expansion|rollout|project)\b',
