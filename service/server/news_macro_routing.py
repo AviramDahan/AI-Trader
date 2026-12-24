@@ -280,12 +280,34 @@ _SHORT_PRINT = re.compile(
     r'\$\d+(?:\.\d+)?\s*(?:million|billion|bn|mln|m|b))' + _RELEASE_SUFFIX, re.I)
 
 
+_BILL = re.compile(r"US ([1-9]\d?)[ -]Week (?:Treasury )?Bill Auction", re.I)
+
+
+def bill_auction_copy(title, excerpt):
+    term = _BILL.fullmatch(title)
+    if not term or not excerpt.startswith(title + '\n'):
+        return None
+    figures = re.fullmatch(
+        r'High Yield (-?\d+(?:\.\d+)?)%\s+Bid-to-cover (\d+(?:\.\d+)?)\s+'
+        r'Sells \$(\d+(?:\.\d+)?) (bln|mln)\s+Awards (\d+(?:\.\d+)?)% of bids at high(?:\|FJ)?',
+        excerpt[len(title):].strip(), re.I)
+    if not figures or float(figures[5]) > 100:
+        return None
+    rate, ratio, amount, scale, awarded = figures.groups()
+    unit = 'מיליארד' if scale.lower() == 'bln' else 'מיליון'
+    return (f'מכרז שטרי אוצר אמריקאיים ל־{term[1]} שבועות בתשואה מרבית של {rate}%. '
+            f'נמכרו {amount} {unit} דולר. יחס הביקוש להיצע היה {ratio}. '
+            f'בתשואה המרבית הוקצו {awarded}% מההצעות.')
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
     if re.fullmatch(rf"{_COUNTRY}(?:['’]s)? (?:local |regional )?state-owned (?:enterprises|companies) "
                     r"(?:scrap|cancel|postpone) (?:[$€£]\d+(?:\.\d+)?\s*(?:bn|billion|million|mn) )?"
                     r"(?:in )?bond (?:sales|offerings|issuance)", title, re.I):
+        return True
+    if _BILL.fullmatch(title):
         return True
     if _standalone_release(_SHORT_PRINT, title, facts['source_excerpt']):
         return True

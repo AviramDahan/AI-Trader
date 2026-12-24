@@ -346,6 +346,34 @@ def _validate_public_headline(facts, draft):
         raise ValueError('news_public_translation_incomplete')
 
 
+def _treasury_copy(facts):
+    from news_macro_routing import bill_auction_copy
+
+    title, excerpt = facts['title'], facts['source_excerpt']
+    if excerpt:
+        return bill_auction_copy(title, excerpt)
+    # Only complete source clauses. Never splice a rejected translation into
+    # the source, or discard another clause, date, number or qualification.
+    parts = re.split(r'\s+[—–-]\s+', title)
+    if len(parts) != 2:
+        return None
+    change = re.fullmatch(
+        r"([A-Z][\w&.-]*(?: [A-Z][\w&.-]*){0,3}) (?i:(cuts|lowers|raises|increases) "
+        r"(stablecoin|revenue|sales|earnings) forecast by (\d+(?:\.\d+)?)%)", parts[0])
+    market = re.fullmatch(
+        r"(?:now )?(higher|rising) (?:US )?treasury yields (?:are vying|compete|are competing) "
+        r"for investors[’'] dollars\.?", parts[1], re.I)
+    if not change or not market:
+        return None
+    issuer, verb, metric, percent = change.groups()
+    action = 'הפחיתה' if verb.lower() in ('cuts', 'lowers') else 'העלתה'
+    subject = {'stablecoin': 'המטבעות היציבים', 'revenue': 'ההכנסות',
+               'sales': 'המכירות', 'earnings': 'הרווחים'}[metric.lower()]
+    direction = 'הגבוהות יותר' if market[1].lower() == 'higher' else 'העולות'
+    return (f'{issuer} {action} את תחזית {subject} ב־{percent}%. '
+            f'התשואות {direction} על איגרות החוב של ממשלת ארצות הברית מתחרות על כספי המשקיעים.')
+
+
 def _public_translation_feedback(reason, facts, draft):
     from news_macro_routing import missing_forecast_percent
     from news_public_facts import OMITTED, UNGROUNDED
@@ -367,6 +395,9 @@ def _public_translation_feedback(reason, facts, draft):
         missing = missing_forecast_percent(facts['title'], title)
         if missing is not None:
             return f'Include the original forecast of {missing}% with its sign in title_he.'
+        if re.search(r'(?:^|\s)אג["״]?[.!?…]?\s*$', title):
+            return ('Rewrite the entire title from the source. Spell out איגרות חוב without quotes. '
+                    'Treasury bills are שטרי אוצר. Preserve maturity and every remaining clause.')
         if len(re.findall(r'\w+', title)) < 3:
             return 'The translated headline is too short. Restore the full subject and action in Hebrew.'
         return 'The Hebrew headline ends at a truncated abbreviation. Spell it out and complete the headline.'
@@ -510,11 +541,17 @@ def translate_public_news(row, *, explain=False):
             'excerpt naming that issuer and its action. Otherwise use an empty string if unclear, '
             'speculative, instructions, another actor, unsupported, or quote exceeds 200 characters. '
             'Example: XYZ secures a patent -> positive|secures a patent.')
+    if unvetoed and re.search(r'\b(?:treasur(?:y|ies)|bonds?|bill auction)\b', facts['title'], re.I):
+        prompt += ' Avoid abbreviations with quotes. Use איגרות חוב for bonds and שטרי אוצר for Treasury bills.'
     budget = 1450 if combined else 1000
-    # Standalone takeovers supply no additional fact or interpretation. Keep
-    # ordinary validation, duplicate checks and all publication decisions.
+    # Complete source templates still undergo validation, duplicate and publication checks.
     rejection = standalone_rejection(facts) if unvetoed else None
-    if rejection:
+    treasury = _treasury_copy(facts) if unvetoed and gate_enabled() else None
+    if treasury:
+        draft = {'title_he': treasury, 'summary_he': ''}
+        if combined:
+            draft['interpretation_he'] = ''
+    elif rejection:
         draft = {'title_he': rejection.hebrew(), 'summary_he': ''}
         if combined:
             draft['interpretation_he'] = ''
@@ -567,7 +604,7 @@ def translate_public_news(row, *, explain=False):
             if (0 < len(note) <= 220 and re.search(r'[א-ת]', note) and numbers_grounded(check, facts)
                     and terminology_grounded(check, facts)):
                 interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
-        elif not rejection and not is_macro_story(row):
+        elif not rejection and not treasury and not is_macro_story(row):
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
                 'public_explanation', _optional_public_explanation,
