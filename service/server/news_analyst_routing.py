@@ -43,6 +43,16 @@ _FINANCIAL_FIRM = re.compile(
 _NON_EQUITY_UPGRADE = re.compile(r'\b(?:software|systems?|platform|product|infrastructure|network|technology|credit)\b', re.I)
 
 
+# Restrict forecast revisions to identified equity research sources.
+_RESEARCH_ACTOR = r'(?:[\w.& -]{1,60}(?:Securities|Capital Markets|Research|Analysts?)|Morgan Stanley|Jefferies|Goldman Sachs|Barclays|UBS|Citi|JPMorgan)'
+_ESTIMATE = re.compile(
+    rf'^(?:.{{1,85}} (?:profit|earnings|EPS) outlook (?:cut|raised|lowered|trimmed).{{0,105}}, {_RESEARCH_ACTOR} says'
+    rf'|.{{1,85}} (?:profit|earnings|EPS) outlook prompts {_RESEARCH_ACTOR} to (?:cut|raise|trim|lower) (?:forecasts|estimates))\.?$', re.I)
+_CURRENCY_PAIR = re.compile(
+    r'\b(?:price[ -]target|PT)\b.{0,85}?\b(?:to|from)\s*((?:US|C|A)?[$£€]|USD|CAD|AUD|GBP|EUR)\s*'
+    r'\d[\d,.]*\s+(?:to|from)\s*((?:US|C|A)?[$£€]|USD|CAD|AUD|GBP|EUR)\s*\d', re.I)
+
+
 def enabled():
     return os.getenv('TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED','false').lower()=='true'
 
@@ -61,10 +71,17 @@ def is_analyst_update(title, excerpt=''):
     if not lines:return False
     headline=next((line.split('כותרת:',1)[1] for line in lines if line.startswith('כותרת:')),lines[0])
     headline=TARGET_PRICE.sub('price target',headline)
+    headline = re.sub(r'[, ]+(?:but |yet )?(?:still )?sees (?:[\d.]+% )?upside potential\.?$', '', headline, flags=re.I)
     if (re.search(r'\b(?:could|might|may|would|will|should|potential|expects? to)\b|\?|ייתכן|עשוי|צפוי|האם',headline,re.I)
             or re.search(r'\b(?:my|our) (?:trade|trading|target)|\b(?:trading plan|entry target|take profit|buy zone|stop[ -]loss)\b|תוכנית מסחר|יעד הכניסה|הסטופ',headline,re.I)
             or re.search(r'\b(?:credit rating|government debt|sovereign|bond rating)\b|דירוג אשראי',headline,re.I)):
         return False
+    if _ESTIMATE.fullmatch(headline):
+        return True
+    units = _CURRENCY_PAIR.search(headline)
+    if units and units[1].upper() != units[2].upper():
+        # An independent rating action can qualify on its own.
+        return bool(re.search(r'\b(?:upgrad|downgrad)(?:es?|ed)\b.{1,110}?\bto\s+' + RATING + r'\b', headline, re.I))
     # Compare the reported values and direction. A trailing upside percentage
     # does not turn an explicit action into a forecast.
     if change := _MONETARY_TARGET_CHANGE.search(headline):

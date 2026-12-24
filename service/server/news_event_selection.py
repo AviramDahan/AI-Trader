@@ -12,6 +12,20 @@ _PORTFOLIO = re.compile(r"\b(?:shares? of|portfolio|makes up|stake in|holdings? 
 _BIO = re.compile(r"\b(?:billionaire|co-?founder|former CEO)\b.{1,64}?['’]s (?:firm|fund|office)\b", re.I)
 
 
+_LOOKBACK = re.compile(
+    r"^How (?:.{1,120}?\b(?:grew|increased|raised|cut|lost|fell|gained)\b.{0,80}?(?:%|\$))|"
+    r"\b(?:raises?|hikes?|boosts?|cuts?) (?:its )?(?:quarterly )?dividend (?:by )?\d+(?:\.\d+)?%"
+    r" (?:as|while|despite|even as|amid) ", re.I)
+_DATED = re.compile(r"\b(?:20\d\d|Q[1-4]|today|yesterday|quarter ended|payable|ex-dividend|record date|"
+                    r"announced|declared|effective|January|February|March|April|May|June|July|August|"
+                    r"September|October|November|December|over (?:the )?(?:past |last )?\w+ (?:years?|months?|weeks?))\b", re.I)
+
+
+def unanchored_recap(title):
+    """A publication timestamp does not establish the date of a recalled event."""
+    return bool(_LOOKBACK.search(title) and not _DATED.search(title))
+
+
 def editorial_hold(title):
     if _HIDDEN.search(title) and _PORTFOLIO.search(title):
         return 'unnamed_portfolio_holding'
@@ -56,6 +70,23 @@ _UNCERTAIN = re.compile(
 def buyback_issuer(title):
     match = _COMPLETION.fullmatch(title.strip())
     return match['issuer'] if match and not _UNCERTAIN.search(match['issuer']) else ''
+
+
+_AUTHORIZATION = re.compile(
+    rf"(?P<issuer>{_NAME}) (?i:(?:board (?:of directors )?)?(?:approves|authorizes|renews|reauthorizes) "
+    r"(?:(?:a|its|the|new|additional|up to) )*(?:[$€£][\d,.]+ ?(?:billion|million|bn|m|b)? )?"
+    r"(?:stock|share) (?:buyback|repurchase) program(?:me)?\.?)")
+
+
+_CAPACITY = re.compile(
+    rf"(?P<issuer>{_NAME}) (?i:(?:tops up|increases|expands) (?:its )?(?:stock|share) "
+    r"(?:buyback|repurchase) (?:capacity|authorization) (?:to|by) (?:up to )?"
+    r"[$€£][\d,.]+ ?(?:billion|million|bn|m|b)\.?)")
+
+
+def authorized_buyback(title):
+    match = _AUTHORIZATION.fullmatch(title.strip()) or _CAPACITY.fullmatch(title.strip())
+    return bool(match and not _UNCERTAIN.search(match['issuer']))
 
 
 def acquisition(title):

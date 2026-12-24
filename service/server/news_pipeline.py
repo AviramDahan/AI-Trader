@@ -1685,7 +1685,7 @@ def _stock_broadcast_alert_message(row: dict[str, Any]) -> str:
     if (analyst_enabled() and is_analyst_update(row['title'], excerpt)
             and not is_company_report(row['title'], excerpt)
             and (row.get('title_he') or row.get('summary_he'))):
-        from news_analyst_presentation import compact_parts
+        from news_analyst_presentation import analyst_headline, compact_parts
         ticker = row['ticker']
         if news_only():
             from news_only_editorial import analyst_subject_symbol, qualified_copy
@@ -1694,6 +1694,8 @@ def _stock_broadcast_alert_message(row: dict[str, Any]) -> str:
                                             row.get('summary_he'))
         else:
             title, summary = row.get('title_he'), row.get('summary_he')
+        if news_only():
+            title = analyst_headline(row.get('title'), title)
         parts = compact_parts(title, summary, ticker)
         if not news_only():
             parts.append('פורסם: '+_publication_time_he(row['published_at']))
@@ -1881,15 +1883,17 @@ def _queue_general_bulletin(cur, row, result, current, stamp, *, translation_onl
         interpretation = ''
     from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
     compact_analyst = not report and analyst_enabled() and is_analyst_update(row.get('title'),source_excerpt)
-    parts = [(REPORT_PREFIX if report else "📰 ") + title[:350]]
+    parts = [(REPORT_PREFIX if report else "📰 ") + title]
     summary = complementary_text(title, summary)
     from news_public_facts import enabled as require_public_facts, release_type
     if (telegram_post or not row.get("headline_only") or
             (require_public_facts() and source_excerpt and release_type(row.get('title')))) and summary:
-        parts.append(summary[:450])
+        parts.append(summary)
     if compact_analyst:
-        from news_analyst_presentation import compact_parts
+        from news_analyst_presentation import analyst_headline, compact_parts
         from news_only_editorial import analyst_subject_symbol
+        if news_only():
+            title = analyst_headline(row.get('title'), title)
         parts = compact_parts(title,summary, analyst_subject_symbol(row.get('title')) if news_only() else '')
     interpretation = complementary_text(title, interpretation, summary)
     if interpretation and not compact_analyst and len(interpretation) <= 220:

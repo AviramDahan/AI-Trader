@@ -91,6 +91,26 @@ def _binding(topic, direction):
     return _hash(f'{chat}:{thread}:{lane}')
 
 
+_FDA_DEVICE = re.compile(
+    r"(?P<issuer>[\w&.' -]{1,75}?)(?: \((?P<symbol>[A-Z][A-Z0-9.-]{0,14})\))? "
+    r"(?i:wins|gets|secures|obtains|receives) (?:U\.S\. )?FDA (?i:clearance for) "
+    r"(?i:(?:its |the )?(?:new )?)(?P<product>[\w -]{3,100} (?i:system|device|platform|monitor|implant))\.?")
+
+
+def _device_key(title, tickers):
+    # The displayed subject has already passed issuer attribution. Do not
+    # substitute the discovery ticker, which may be a different issuer.
+    if len(tickers) != 1:
+        return ''
+    match = _FDA_DEVICE.fullmatch(title.strip())
+    if (not match or (match['symbol'] and match['symbol'] != tickers[0])
+            or not re.search(r'\d', match['product'])
+            or re.search(r'\b(?:not|may|if|as|after|and|before|rumor|reportedly|why|could|expects?)\b',
+                         match['issuer'], re.I)):
+        return ''
+    return 'device:' + _hash(tickers[0] + '|' + _plain(match['product']))
+
+
 def evidence(row, shown, topic, tickers, epoch, direction=None):
     """Snapshot only exact original facts and visible copy, without raw text."""
     if topic not in _PUBLIC | _PERSONAL or row.get('provider') == 'global_voices':
@@ -124,11 +144,19 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     deal = deal_key(facts['title'], row) if topic in ('market_news', 'stock_news') and not detail else None
     audience = sorted(set(tickers)) if topic in _PERSONAL else []
     payment = _watchlist_payment(title, visible, audience) if topic == 'watchlist_news' and not detail else ''
-    if not (deal or comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
+    macro_key = None
+    if topic == 'macro_news' and not detail:
+        from news_macro_identity import release_key
+        macro_key = release_key(facts['title'], published_at.year)
+        if macro_key and macro_key[0] == 'us-holiday':
+            # The Hebrew preposition in ב-5.7% uses a hyphen, not a minus sign.
+            visible = re.sub(r'(?<!\w)ב-(?=\d)', 'ב', visible)
+    device = _device_key(facts['title'], tickers) if not detail and topic in ('market_news','stock_news') else ''
+    if not (device or macro_key or deal or comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
         return None
     if not payment and not _numbers(title) <= _numbers(visible):
         return None
-    structured = ''
+    structured = device
     if deal:
         identity = _hash(json.dumps(deal[:-1]))
         structured = 'deal:' + identity + ':' + (_hash(str(deal[-1])) if deal[-1] else '')
@@ -140,6 +168,8 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
         # even when it describes the same entity and action.
         figures = '|'.join(str(number.normalize()) for number in sorted(_numbers(title)))
         structured = _hash('|'.join((market_event.kind, *market_event.identity, figures)))
+    if macro_key:
+        structured = 'macro:' + _hash(json.dumps(macro_key[:-1])) + ':' + (_hash(macro_key[-1]) if macro_key[-1] else '')
     return dict(binding=binding, epoch=epoch, day=published_at.date().isoformat(),
                 audience=audience,
                 title=_hash(payment or title), detail=_hash(detail) if detail else '',
@@ -168,8 +198,10 @@ def history(conn, now):
             value = json.loads(row['value_json'])
             if isinstance(value, list):
                 start, end = _stamp(now - _WINDOW), _stamp(now)
+                device_start = _stamp(now - timedelta(hours=48))
                 return [item for item in value[-_LIMIT:] if isinstance(item, dict)
-                        and isinstance(item.get('sent_at'), str) and start <= item['sent_at'] <= end]
+                        and isinstance(item.get('sent_at'), str) and item['sent_at'] <= end
+                        and (device_start if str(item.get('structured')).startswith('device:') else start) <= item['sent_at']]
         except (ValueError, TypeError):
             pass
     return []
@@ -198,7 +230,15 @@ def duplicate(candidate, confirmed):
     if not candidate:
         return False
     for item in confirmed:
-        if any(candidate[key] != item.get(key) for key in ('binding', 'epoch', 'day', 'audience')):
+        if any(candidate[key] != item.get(key) for key in ('binding', 'epoch', 'audience')):
+            continue
+        # Period-specific facts may cross midnight within the bounded receipt window.
+        if candidate['structured'].startswith(('macro:', 'device:')) and candidate['structured'] == item.get('structured'):
+            return True
+        if (candidate['structured'].startswith('macro:') and candidate['structured'].endswith(':')
+                and str(item.get('structured')).startswith(candidate['structured'])):
+            return True
+        if candidate['day'] != item.get('day'):
             continue
         if candidate['structured'] and candidate['structured'] == item.get('structured'):
             return True

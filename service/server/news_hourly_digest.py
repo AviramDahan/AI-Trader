@@ -121,12 +121,14 @@ def _impact_article(n, article, destination, increment, company):
         if len(shown) == 1:
             sentiment = display_impact({**n, 'company': company,
                                         '_impact_review': article.get('impact_review')}, shown, sentiment)
-        elif (len(shown) == 2 and destination == 'analyst_update' and unvetoed_public_flow()
+        elif (len(shown) >= 2 and destination == 'analyst_update' and unvetoed_public_flow()
               and n.get('scope') in ('universe', 'watchlist')):
-            from news_analyst_presentation import named_analyst_change
-            named = named_analyst_change(n.get('title') or '')
+            from news_analyst_presentation import named_analyst_change, source_target
+            original = n.get('title') or ''
+            named = named_analyst_change(original) if len(shown) == 2 or source_target(original) else None
             if named:
-                return {**article, 'display_stock_impact': named[0], 'impact_subject': named[1]}
+                return {**article, 'display_stock_impact': named[0], 'impact_subject': named[1],
+                        'tickers': [] if source_target(original) else article['tickers']}
     return {**article, 'display_stock_impact': sentiment}
 
 
@@ -189,8 +191,9 @@ def _stamp(at):
 
 def _route(row, kind, title):
     if _required(row):
-        from news_event_selection import buyback_issuer
-        if kind in ('stock_news', 'market_news') and buyback_issuer(row.get('title') or ''):
+        from news_event_selection import authorized_buyback, buyback_issuer
+        original = row.get('title') or ''
+        if kind in ('stock_news', 'market_news') and (buyback_issuer(original) or authorized_buyback(original)):
             return 'buyback_activity'
         from news_analyst_routing import BROAD_TYPES, enabled as analyst_enabled, is_analyst_update
         from news_quality import source_facts
@@ -295,9 +298,9 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     if decision is not None and kind == 'stock_news' and destination in {'market_news', 'buyback_activity'}:
         tickers = _market_headline_tickers(cur, row, tickers)
     if destination == 'analyst_update':
-        from news_analyst_presentation import clear_target_comparison
+        from news_analyst_presentation import analyst_headline
 
-        title = clear_target_comparison(title)
+        title = analyst_headline(row.get('title'), title)
     binding = _destination(destination)
     if not binding:
         return immediate()
@@ -747,13 +750,15 @@ def _delivery_content(conn, row, now):
                 article = {**article, 'title': article['title'] + ' — ' + ' '.join(detail.split())}
                 if not fits(render(payload['group'], close, current+[article]+articles[index+1:],compact=gated)):
                     continue
+        if destination == 'analyst_update':
+            from news_analyst_presentation import supported_symbols, clear_target_comparison
+            from news_pipeline import _company_for_ticker
+
+            symbols = supported_symbols(n['title'], article['tickers'], lambda t: _company_for_ticker(conn.cursor(), t))
+            article = {**article, 'title': clear_target_comparison(article['title']), 'tickers': symbols}
         guard_enabled = require_facts()
         if guard_enabled and message_reason(n, article['title']):
             continue
-        if destination == 'analyst_update':
-            from news_analyst_presentation import clear_target_comparison
-
-            article = {**article, 'title': clear_target_comparison(article['title'])}
         increment = None
         if track_receipts and destination in {'market_news','macro_news'}:
             from news_macro_release_groups import digest_increment

@@ -11,7 +11,7 @@ _COUNTRY = (
     r'Japan(?:ese)?|China|Chinese|German(?:y)?|France|French|Ital(?:y|ian)|Spain|Spanish|'
     r'Canada|Canadian|Australia(?:n)?|New Zealand|Switzerland|Swiss|Sweden|Swedish|Norway|Norwegian|'
     r'India(?:n)?|Brazil(?:ian)?|Mexico|Mexican|South Korea(?:n)?|Israel(?:i)?|Turkey|Turkish|'
-    r'Argentina|Venezuela|South Africa|Taiwan|Singapore|Hong Kong|Poland|Denmark|Netherlands|'
+    r'Argentina|Venezuela|South Africa(?:n)?|Taiwan|Singapore|Hong Kong|Poland|Denmark|Netherlands|'
     r'Russia(?:n)?|Chile(?:an)?|Indonesia(?:n)?|Portugal|Portuguese|Ireland|Irish|Finland|Finnish|'
     r'Greece|Greek|Belgium|Belgian|Austria(?:n)?|Saudi Arabia|Saudi)'
 )
@@ -176,6 +176,37 @@ _NORGES_LINE = re.compile(
     rf'(?:,? {_NORGES_COMPARISON}| \((?:{_NORGES_COMPARISON}|{_PROJECTION_MONTH}: {_RATE_PERCENT})\))?\.?', re.I)
 
 
+# Report subjects and published survey attributions, not stock commentary.
+# Do not extend the jurisdiction set of the strict standalone wire parsers.
+_AREA_NAME = rf"(?:{_COUNTRY}|{_GDP_JURISDICTION}|NZ)(?:['’]s)?"
+_SALES = r'(?:(?:holiday|seasonal|domestic|new|total|national|monthly) ){0,2}(?:retail|auto|car|motor vehicle|vehicle) sales'
+_CHANGE = r'(?:rises?|rose|grows?|grew|up|gain(?:ed|s)?|increase[ds]?|jump(?:ed|s)?|falls?|fell|drop(?:ped|s)?|down|decline[ds]?|slip(?:ped|s)?|surge[ds]?|climb(?:ed|s)?)'
+_REPORTED_SALES = re.compile(
+    _FLAG + r'(?:(?:[A-Z][\w&.-]+ (?:SpendingPulse|survey|report))[: ]+)?'
+    rf'{_AREA_NAME}[: ]+(?:{_WIRE_MONTH} )?{_SALES}\s*:?\s*(?:{_CHANGE} |actual )?(?:by )?[+−-]?\d', re.I)
+_MEASURE = re.compile(
+    _FLAG + rf'(?:{_AREA_NAME}[: ]+)?(?:{_WIRE_MONTH} )?(?:'
+    r'personal (?:income and outlays|consumption expenditures(?: price index)?)|'
+    r'(?:import|export) price(?:s| index)|building permits|pending home sales|housing starts|'
+    r'mainland GDP|GDP mainland Norway|GfK (?:German |Germany )?consumer (?:confidence|climate)|'
+    r'(?:Univ\.?|University) (?:of )?Michigan (?:consumer )?(?:sentiment|inflation expectations))\b'
+    r'(?! (?:Corp|Inc|Holdings|Stock|shares|LLC|Ltd)\b)', re.I)
+_BANK_FORECAST = re.compile(
+    _FLAG + r'(?:the )?(?:Bundesbank|Banque de France|Bank of Italy|Banca d[’\x27]Italia|'
+    r'Bank of France|Swiss government|SECO|Swiss economic experts)\b.{0,90}'
+    r'\b(?:inflation|interest rates?|GDP|economic growth|growth forecast|economic outlook)\b', re.I)
+_ENERGY_PRINT = re.compile(
+    _FLAG + rf'(?:{_US} )?(?:(?:ICE |NYMEX )?(?:WTI|Brent)(?: crude)?(?: oil)?(?: futures)? '
+    rf'(?:settle[sd]?|trade[sd]?|{_CHANGE})\b.{{0,50}}(?:\$\d|\d+(?:\.\d+)? (?:cents|dollars)|\d%)|'
+    r'EIA:? (?:weekly )?(?:natural gas|natgas) (?:storage|inventories|stocks|change)\b'
+    r'(?=.{0,65}\bBCF\b)(?=.{0,100}\d))', re.I)
+_POLICY = re.compile(
+    _FLAG + rf'(?:{_US} )?(?:(?:Fed(?:eral Reserve)? (?:funds |rate )?futures|'
+    r'(?:traders|markets) (?:now )?(?:price in|see|expect)\b.{0,45}Fed)\b.{0,90}\b(?:cuts?|hikes?|bps|rates?)\b|'
+    r'(?:Treasury|government|Ministry of Finance) (?:buys? back|repurchases?|bond buyback|buyback of)\b'
+    r'.{0,80}\b(?:bonds?|debt|notes?|securities|Treasur(?:y|ies))\b)', re.I)
+
+
 def norges_projection(title, excerpt):
     """Identify one annual series, never an actual or a deduplication key."""
     title = _PREFIX.sub('', ' '.join(title.split())).replace('−', '-')
@@ -241,9 +272,16 @@ def _standalone_release(pattern, title, excerpt):
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    # Issuer-specific sales measured in a country are not national releases.
+    if ((_RETAIL_SERIES.match(title) or _REPORTED_SALES.match(title))
+            and re.search(r'\bsales\b[^;:]{0,65}\b(?:at|for|by)\s+(?![+-]?\d|year\b|month\b|quarter\b)[A-Z][\w&.-]+', title)):
+        return False
     if (_SERIES.search(title) or _RETAIL_SERIES.search(title)
             or (_BANK.search(title) and not _ISSUER_DEAL.search(title))
             or _FX.search(title) or _FORECAST.search(title)):
+        return True
+    if not _ISSUER_DEAL.search(title) and any(rule.match(title) for rule in (
+            _REPORTED_SALES, _MEASURE, _BANK_FORECAST, _ENERGY_PRINT, _POLICY)):
         return True
     from news_macro_release_groups import parse
     from news_macro_bulletins import releases
