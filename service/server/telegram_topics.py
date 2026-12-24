@@ -145,12 +145,10 @@ def with_stock_impact(message: str, impact: str | None, *, subject: str | None =
             label += ' · ' + subject
         lines.insert(index, label)
 
-    if label in (_STOCK_IMPACT_LABELS["positive"], _STOCK_IMPACT_LABELS["negative"],
-                 _STOCK_IMPACT_LABELS["unclear"]):
-        body = index + 1
-        while body < len(lines) and not _DISPLAY_CONTROLS.sub("", lines[body]).strip():
-            body += 1
-        lines[index + 1:body] = [""] if body < len(lines) else []
+    body = index + 1
+    while body < len(lines) and not _DISPLAY_CONTROLS.sub("", lines[body]).strip():
+        body += 1
+    lines[index + 1:body] = [""] if body < len(lines) else []
     return "\n".join(lines)
 
 

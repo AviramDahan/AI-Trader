@@ -80,3 +80,14 @@ def test_program_authorization_is_not_completion():
 ])
 def test_undated_retrospective_without_current_event(title):
     assert decide(source(title), "stock_news").disposition == "hold"
+
+
+def test_all_display_labels_normalize_body_spacing(monkeypatch):
+    from telegram_topics import with_stock_impact, _STOCK_IMPACT_LABELS
+    monkeypatch.setenv("TELEGRAM_STOCK_IMPACT_LABELS_ENABLED", "true")
+    for impact in _STOCK_IMPACT_LABELS:
+        header = with_stock_impact("עדכון", impact, subject="Issuer")
+        assert not header.endswith("\n")
+        for gap in ("\n", "\n\n", "\n\n\n"):
+            body = "<i>פרטים</i>"
+            assert with_stock_impact(header + gap + body, None) == header + "\n\n" + body
