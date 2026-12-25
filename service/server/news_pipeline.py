@@ -284,12 +284,21 @@ def _canonical_key(item: dict[str, Any]) -> str:
     return "event:" + _sha(f"{_article_title(title)}|{tickers}|{day}")
 
 
+def _version_excerpt(provider, excerpt):
+    from news_copy import without_relay_credits
+
+    text = str(excerpt or "")
+    if provider == "telegram_channels":
+        text = without_relay_credits(text)
+    return _article_title(text)
+
+
 def _event_version(item: dict[str, Any]) -> str:
     # Provider feeds routinely correct publication timestamps without changing
     # the story.  A timestamp-only change must not create another Telegram
     # alert for the same article.
     return _sha("|".join((_article_title(item["title"]),
-                          _article_title(str(item.get("source_excerpt") or "")))))[:20]
+                          _version_excerpt(item.get("provider"), item.get("source_excerpt")))))[:20]
 
 
 def _request(url: str, state: dict[str, Any], user_agent: str) -> tuple[bytes | None, dict[str, Any]]:
@@ -1143,9 +1152,11 @@ def _ingest_regular_items(cur, items: list[dict[str, Any]], current: datetime) -
             # only when the published facts have actually changed.
             old_facts = _loads(existing["source_facts_json"], {})
             same_published_content = (
+                # Pre-upgrade hashes include credits. Compare both retained and
+                # incoming facts so a footer edit never resets an existing job.
                 _article_title(str(old_facts.get("title") or existing["title"] or "")) == _article_title(item["title"])
-                and _article_title(str(old_facts.get("source_excerpt") or "")) ==
-                _article_title(str(item.get("source_excerpt") or ""))
+                and _version_excerpt(existing["provider"], old_facts.get("source_excerpt"))
+                == _version_excerpt(item["provider"], item.get("source_excerpt"))
             )
             # Missing excerpt in a refresh is not a correction of known facts.
             # Changed titles and nonempty corrections still create revisions.

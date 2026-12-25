@@ -85,3 +85,50 @@ def test_watchlist_payment_requires_same_source_facts_and_visible_amount(monkeyp
     assert proof(title, shown.replace('מיליארד', '2 מיליארד')) is None
     assert proof(title.replace('$1', '$2')) is None
     assert proof(title.replace('$1', '€1')) is None
+
+
+def test_market_facts_in_body_require_exact_evidence_and_confirmed_audience(monkeypatch):
+    monkeypatch.setenv('TELEGRAM_CHAT_ID', '-100123')
+    monkeypatch.setenv('TELEGRAM_MARKET_NEWS_THREAD_ID', '21')
+    title = 'Regional power supply under pressure during the winter cold spell'
+    body = 'The region opened 4 facilities in the north.'
+    shown = 'אספקת החשמל באזור תחת לחץ בשל גל הקור'
+
+    def proof(text=body, headline=title, epoch=8, date='2026-12-24', provider='telegram_channels'):
+        story = source(headline, text, date + 'T07:00:00Z')
+        return evidence(dict(story, provider=provider), shown, 'market_news', (), epoch)
+
+    first = proof('JUST IN: ' + title + '\n' + body + '\n@LocalFeed', 'JUST IN: ' + title)
+    assert first and first['structured'].startswith('exact:')
+    assert duplicate(proof(provider='other_wire'), [first])
+    assert duplicate(proof(body + '\nSource: News Channel\n@OtherFeed', 'Breaking: ' + title), [first])
+    long_body = body + ' Details.' * 240
+    original = proof(long_body)
+    assert not original or not duplicate(proof(long_body + ' Correction: only two facilities.'), [original])
+    assert not duplicate(proof(epoch=9), [first])
+    assert not duplicate(proof(date='2026-12-25'), [first])
+    assert not duplicate(proof(headline=title.replace('winter', 'spring')), [first])
+    for changed in (body.replace('4', '5'), body.replace('north', 'south'),
+                    body.replace('opened', 'has not opened'), 'Correction: ' + body,
+                    body + '\n@OtherFeed\nTwo more are planned.', body + '\nSource: 4 more sites opened'):
+        assert not duplicate(proof(changed), [first])
+    monkeypatch.setenv('TELEGRAM_MARKET_NEWS_THREAD_ID', '23')
+    assert not duplicate(proof(), [first])
+
+
+def test_credit_normalization_is_telegram_only_and_preserves_substantive_edits():
+    from news_pipeline import _event_version
+    title = 'Regional power supply update'
+    body = 'The utility opened a new facility.'
+    def version(text, provider='telegram_channels'):
+        return _event_version(dict(title=title, source_excerpt=text, provider=provider))
+
+    for suffix in ('\n@MarketFeed', '\n🟢 Source: Local News Channel\n\n@MarketFeed'):
+        assert version(body) == version(body + suffix)
+        assert version(body, 'wire') != version(body + suffix, 'wire')
+    for update in ('\n@MarketFeed denied the report.', '\nSource: new information', '\nAdditional details.'):
+        assert version(body) != version(body + update)
+
+    # A handle can be a fact (the new account), not a relay signature.
+    for clause in ('The new account:', 'The company now uses', 'Follow updates at'):
+        assert version(clause + '\n@AlphaCorp') != version(clause + '\n@BetaCorp')
