@@ -27,6 +27,23 @@ def repair_reinvestment(source, draft):
                                 'משקיעים שהשקיעו מחדש ', draft[key])
 
 
+def repair_wire_terms(source, draft):
+    """Correct attested mistranslations without dating a relayed quote."""
+    title = draft.get('title_he') if isinstance(draft, dict) else None
+    if not isinstance(title, str):
+        return
+    if re.search(r'\banthracite coal\b', source, re.I):
+        title = re.sub(r'פחם אנתריט\b', 'פחם אנתרציט', title)
+    if re.search(r'\bsuffer(?:s|ed)? (?:a )?cyber[- ]?attack\b', source, re.I):
+        title = re.sub(r'\bסטתה למתקפת סייבר\b', 'נפלה קורבן למתקפת סייבר', title)
+    # The feed timestamp does not establish the signing date. Keep the
+    # speaker's first person inside the attributed statement.
+    if re.match(r'^(?:President )?Trump:\s*(?:I )?have just signed\b', source, re.I):
+        title = re.sub(r'^(טראמפ|הנשיא טראמפ):\s*(חתמתי זה עתה .+)$',
+                       r'לפי הדיווח, \1 אמר: ״\2״', title)
+    draft['title_he'] = title
+
+
 def fix_oil_terms(source, draft):
     """Only replace mistranslated units explicitly present in a single oil quote."""
     if not _BRENT.search(source) or not isinstance(draft, dict):

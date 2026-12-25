@@ -280,6 +280,16 @@ _SHORT_PRINT = re.compile(
     r'\$\d+(?:\.\d+)?\s*(?:million|billion|bn|mln|m|b))' + _RELEASE_SUFFIX, re.I)
 
 
+# Aggregate weekly assets, not an issuer, fund product or rate forecast.
+_FUND_AMOUNT = r'\$\d+(?:,\d{3})*(?:\.\d+)?\s*(?:trillion|billion|million|bln|mln|tn|bn|mn|[tbm])'
+_WEEKLY_MONEY_FUNDS = re.compile(
+    r'(?:ICI:\s*)?(?:total )?(?:U\.?S\.? )?money market fund(?:s| assets) '
+    rf'(?:rose|fell|grew|increased|decreased|declined) (?:by )?{_FUND_AMOUNT}(?: to {_FUND_AMOUNT})? '
+    r'(?:for|in) (?:the )?week (?:ended|ending) (?:Wednesday,? )?'
+    rf'{_PERIOD}\.? (?:0?[1-9]|[12]\d|3[01])(?:st|nd|rd|th)?(?:,? 20\d{{2}})?'
+    r'(?:\s*[-–—]\s*(?:ICI|Investment Company Institute))?\.?(?:\s*\|FJ)?', re.I)
+
+
 _BILL = re.compile(r"US ([1-9]\d?)[ -]Week (?:Treasury )?Bill Auction", re.I)
 
 
@@ -300,14 +310,24 @@ def bill_auction_copy(title, excerpt):
             f'בתשואה המרבית הוקצו {awarded}% מההצעות.')
 
 
+# A policy action by a public authority, not a company's tariff exposure.
+_IMPORT_DUTY = re.compile(
+    rf"^(?:(?:{_COUNTRY}|White House|European Commission|Trump)(?: government)?(?:\s*:\s*|\s+))"
+    r"(?:(?:(?:I |we )?(?:have |has )?(?:just )?signed (?:documents|an order|a decree) imposing)"
+    r"|imposes?|announces?|imposed|announced) (?:a |an )?\d+(?:\.\d+)?% (?:import )?tariffs? on "
+    r"(?:imports?\b|(?:[\w-]+ ){1,5}imports?\b)", re.I)
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    if _IMPORT_DUTY.match(title):
+        return True
     if re.fullmatch(rf"{_COUNTRY}(?:['’]s)? (?:local |regional )?state-owned (?:enterprises|companies) "
                     r"(?:scrap|cancel|postpone) (?:[$€£]\d+(?:\.\d+)?\s*(?:bn|billion|million|mn) )?"
                     r"(?:in )?bond (?:sales|offerings|issuance)", title, re.I):
         return True
-    if _BILL.fullmatch(title):
+    if _BILL.fullmatch(title) or _WEEKLY_MONEY_FUNDS.fullmatch(title):
         return True
     if _standalone_release(_SHORT_PRINT, title, facts['source_excerpt']):
         return True

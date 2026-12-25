@@ -8,7 +8,7 @@ from datetime import timedelta, timezone
 from decimal import Decimal
 
 from news_confirmed_market_event import confirmed_market_event
-from news_copy import has_source_detail
+from news_copy import has_source_detail, without_relay_credits
 from news_events.factual_evidence import FACT
 from news_publication_review import release_comparison
 from news_quality import source_facts
@@ -133,13 +133,10 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
     if not published_at or not visible.strip():
         return None
     detail = _plain(excerpt) if has_source_detail(facts['title'], excerpt) else ''
+    cleaned = excerpt
     if row.get('provider') == 'telegram_channels' and detail:
-        # Drop only standalone relay credits. Never discard a substantive line.
-        cleaned = '\n'.join(line for line in excerpt.splitlines() if not re.fullmatch(
-            r'\s*(?:@[a-zA-Z0-9_]{4,32}|[🔴🟢🔵]?\s*Source:\s*(?:@[a-zA-Z0-9_]{4,32}|[\w -]{1,48} (?:Terminal|Channel)))\s*',
-            line, re.I)).strip()
-        if not cleaned or _headline(cleaned) == title:
-            detail = ''
+        cleaned = without_relay_credits(excerpt)
+        detail = _plain(cleaned) if cleaned and _headline(cleaned) != title else ''
     from news_event_selection import deal_key
     deal = deal_key(facts['title'], row) if topic in ('market_news', 'stock_news') and not detail else None
     audience = sorted(set(tickers)) if topic in _PERSONAL else []
@@ -152,11 +149,27 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
             # The Hebrew preposition in ב-5.7% uses a hyphen, not a minus sign.
             visible = re.sub(r'(?<!\w)ב-(?=\d)', 'ב', visible)
     device = _device_key(facts['title'], tickers) if not detail and topic in ('market_news','stock_news') else ''
-    if not (device or macro_key or deal or comparison or market_event or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
-        return None
     if not payment and not _numbers(title) <= _numbers(visible):
         return None
     structured = device
+    if not (device or macro_key or deal or comparison or market_event
+            or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
+        # Some general broadcasts qualify via a fact in the body alone.
+        # Match the complete source, never a similar headline or translation.
+        # source_facts caps excerpts at 2,000 characters. Never claim exact
+        # equality when a correction may have been clipped from the tail.
+        if topic != 'market_news' or tickers or len(title.split()) < 8 or not detail or len(excerpt) >= 2000:
+            return None
+        original = facts['title']
+        body = cleaned
+        first, _, rest = body.strip().partition('\n')
+        if first.strip() == original.strip():
+            body = rest
+        if not body.strip():
+            return None
+        title = _plain(_RELAY_SUFFIX.sub('', _RELAY_PREFIX.sub('', original.strip())))
+        detail = ' '.join(body.split())
+        structured = 'exact:' + _hash(json.dumps([title, detail]))
     if deal:
         identity = _hash(json.dumps(deal[:-1]))
         structured = 'deal:' + identity + ':' + (_hash(str(deal[-1])) if deal[-1] else '')

@@ -322,8 +322,11 @@ def decide(row, topic, *, watched=()):
         return Decision('hold', topic, 'scheduled_release_without_actuals')
     if reason := public_noise_reason(row):
         return Decision('hold', topic, reason)
-    from news_event_selection import editorial_hold, acquisition, buyback_issuer, authorized_buyback, unanchored_recap
-    if provider in YAHOO_PROVIDERS and not excerpt and unanchored_recap(title):
+    from news_event_selection import (editorial_hold, acquisition, buyback_issuer, authorized_buyback,
+                                      unanchored_recap, unanchored_performance)
+    if provider in YAHOO_PROVIDERS and (
+            (not excerpt and unanchored_recap(title))
+            or (unanchored_performance(title) and not has_source_detail(title, excerpt))):
         return Decision('hold', topic, 'retrospective_without_current_result', title, 'historical_event')
     if topic in BROAD_TYPES and (reason := editorial_hold(title)):
         return Decision('hold', topic, reason)

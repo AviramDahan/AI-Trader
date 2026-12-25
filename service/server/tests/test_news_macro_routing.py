@@ -131,8 +131,25 @@ def test_retail_mentions_in_company_news_do_not_move(title, monkeypatch):
     assert _route(dict(title=title), 'market_news', 'US Retail Sales +0.5%') == 'market_news'
 
 
+_ICI = 'Total money market funds rose by $13.45b for week ended Dec. 23rd - ICI|FJ'
+
+
+@pytest.mark.parametrize('title,expected', [
+    (_ICI, True),
+    ('Total money market fund assets decreased by $321 million for the week ended January 7 - ICI', True),
+    ('ICI: Money market fund assets fell by $1.1 billion for week ending Mar 5', True),
+    ('Acme money market funds rose by $13.45b for week ended Dec. 23rd - ICI|FJ', False),
+    ('Acme shares fall as ' + _ICI, False),
+    ('Money market funds may rise by $5 billion next week', False),
+    ('Total money market fund assets rose by $5 billion at Example Capital for week ended March 5', False),
+])
+def test_weekly_money_market_series(title, expected):
+    assert is_macro_story(dict(title=title)) is expected
+
+
 @pytest.mark.parametrize('digest', [False, True])
-def test_retail_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, monkeypatch, digest):
+@pytest.mark.parametrize('money_market', [False, True])
+def test_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, monkeypatch, digest, money_market):
     import scanner_engine
     from news_hourly_digest import queue_or_send
 
@@ -141,7 +158,7 @@ def test_retail_release_uses_one_macro_send_and_keeps_original_key(isolated, dis
         'TELEGRAM_MACRO_NEWS_THREAD_ID': '212', 'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true',
         'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
         'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
-        'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': 'false', 'TELEGRAM_NEWS_NOT_BEFORE': '',
+        'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED': str(money_market and digest), 'TELEGRAM_NEWS_NOT_BEFORE': '',
         'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': str(digest),
         'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': str(digest),
     }.items():
@@ -152,13 +169,15 @@ def test_retail_release_uses_one_macro_send_and_keeps_original_key(isolated, dis
 
     at = datetime.now(timezone.utc) - timedelta(seconds=2)
     stamp = at.isoformat().replace('+00:00', 'Z')
-    shown = 'המכירות הקמעונאיות בקנדה עלו ב-0.4%'
+    original = _ICI if money_market else '🇨🇦 Canada: Core Retail Sales MoM +0.4%'
+    shown = ('נכסי הקרנות הכספיות עלו ב־13.45 מיליארד דולר בשבוע שהסתיים ב־23 בדצמבר'
+             if money_market else 'המכירות הקמעונאיות בקנדה עלו ב-0.4%')
     with isolated() as conn:
         cur = conn.cursor()
         cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
             provider,content_hash,analysis_status) VALUES('fixture','market',?,'Synthetic','https://example.test/',
-            ?,?,?,?,'public_translated')""", ('🇨🇦 Canada: Core Retail Sales MoM +0.4%', stamp, stamp,
-            'yahoo_priority' if digest else 'telegram_channels', 'a' * 20))
+            ?,?,?,?,'public_translated')""", (original, stamp, stamp,
+            'yahoo_priority' if digest and not money_market else 'telegram_channels', 'a' * 20))
         row = dict(conn.execute('SELECT * FROM scanner_news WHERE id=?', (cur.lastrowid,)).fetchone())
         key = f"market-news:{row['id']}:{row['content_hash']}"
         assert queue_or_send(cur, row, key, 'market_news', shown, at, title=shown)

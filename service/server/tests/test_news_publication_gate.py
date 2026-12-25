@@ -3,6 +3,7 @@ import json
 import pytest
 
 from news_publication_gate import decide
+from test_sec_public_editorial import isolated
 
 
 def item(title, excerpt='', provider='telegram_channels', **extra):
@@ -560,3 +561,56 @@ def test_digest_folds_attributed_financing_updates_without_dropping_new_figures(
     assert first.market_identity == better.market_identity and first.market_identity
     assert _fold_story(first, original, [(better, added)], '') == (added, '')
     assert _fold_story(better, added, [(first, original)], '') == (original, added['title'])
+
+
+_NOW = 'ServiceNow (NOW) Outperformed as AI Contract Value Crosses $1 Billion Threshold'
+
+
+@pytest.mark.parametrize('headline', [
+    _NOW,
+    'Synthetic Underperformed as Quarterly Sales Dropped 12%',
+    'Example Outperformed the Index After Contract Value Exceeded $2 Billion',
+])
+def test_unanchored_performance_recap_does_not_become_current_news(headline):
+    for excerpt in ('', headline):
+        source = item(headline, excerpt, provider='yahoo_priority', published_at='2026-12-24T16:37:35Z')
+        result = decide(source, 'stock_news')
+        assert (result.disposition, result.reason) == ('hold', 'retrospective_without_current_result')
+
+
+@pytest.mark.parametrize('headline', [
+    _NOW + ' in Q3 2026',
+    'Synthetic Outperformed Today as Sales Grew 5%',
+    'Example Outperformed in the Third Quarter as Revenue Fell 5%',
+    'Example Outperformed as FDA Approved Its New Drug',
+    'Analyst upgrades Example to Outperform with a price target of $90',
+    'Example AI Contract Value Crosses $1 Billion Threshold',
+])
+def test_dated_performance_and_fresh_events_are_not_undated_recaps(headline):
+    assert decide(item(headline, provider='yahoo_priority'), 'stock_news').reason != 'retrospective_without_current_result'
+
+
+def test_undated_relative_performance_never_queues_a_general_notice(isolated, monkeypatch):
+    from datetime import datetime, timezone
+    from news_hourly_digest import queue_or_send
+    from news_publication_gate import FLAG, publication_decision
+
+    for key, value in {
+        'AI_TRADER_OPERATION_MODE': 'news_only', 'NEWS_EVENTS_RUNTIME': 'false',
+        'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED': 'true',
+        'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED': 'false',
+        'TELEGRAM_MARKET_NEWS_THREAD_ID': '21', 'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED': 'true',
+        'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED': 'true', 'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED': 'true',
+        'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED': 'true', FLAG: 'true',
+    }.items():
+        monkeypatch.setenv(key, value)
+    row = item(_NOW, provider='yahoo_priority', id=55, scope='universe', ticker='NOW',
+               published_at='2026-12-24T16:37:35Z', content_hash='v1')
+    shown = 'ServiceNow הציגה ביצועי יתר כאשר ערך חוזי הבינה המלאכותית חצה מיליארד דולר'
+    with isolated() as conn:
+        cur = conn.cursor()
+        verdict = publication_decision(cur, row, 'stock_news', ['NOW'])
+        assert verdict and verdict.disposition == 'hold'
+        assert not queue_or_send(cur, row, 'stock-news:55:v1:NOW', 'stock_news', shown,
+                                 datetime(2026, 12, 24, 19, 17, tzinfo=timezone.utc), title=shown, tickers=['NOW'])
+        assert not conn.execute("SELECT 1 FROM scanner_telegram_outbox WHERE event_type IN ('stock_news','news_digest')").fetchone()
