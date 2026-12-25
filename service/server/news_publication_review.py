@@ -65,6 +65,41 @@ def release_comparison(title):
     return None
 
 
+_EXECUTIVE = r'(?:CEO|chief executive(?: officer)?)'
+_APPOINTMENT = re.compile(
+    rf'(?P<issuer>{_NAME}) appoints (?P<person>[\w .’\x27-]{{2,58}}) as '
+    rf'(?:(?:its|new|first|female|male) ){{0,3}}{_EXECUTIVE}\.?', re.I)
+_BANK_OUTAGE = re.compile(
+    r'(?:JUST IN: |BREAKING: )?(?:[\U0001F1E6-\U0001F1FF]{2} )?'
+    r'(?:Bank of [\w -]{2,40}|[\w -]{2,40} Bank) hit by (?:repeated |a )?cyber[ -]?attacks?, '
+    r'(?:temporarily )?suspends (?:online|mobile) banking(?: and mobile app transactions)?\.?', re.I)
+_DOUBT = re.compile(
+    r'\b(?:denies|denied|false|unconfirmed|possible|suspected|precaution|investigating|'
+    r'last year|previously|correction|retracted|20\d\d)\b', re.I)
+
+
+def wire_evidence(title, excerpt):
+    """Rescue explicit service outages and corroborated executive changes only."""
+    if _DOUBT.search(title) or _TENTATIVE.search(title):
+        return None
+    body = ' '.join(excerpt.removeprefix(title).split())
+    if _DOUBT.search(body) or _TENTATIVE.search(body):
+        return None
+    if _BANK_OUTAGE.fullmatch(title):
+        return 'automatic_review_bank_outage', 'reported_disruption'
+    match = _APPOINTMENT.fullmatch(title)
+    if not match or not body:
+        return None
+    report = re.match(
+        rf'{re.escape(match["issuer"])}(?: International| Inc\.?| Ltd\.?)? '
+        rf'(?:on (?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day )?appointed '
+        rf'(?P<name>[\w’\x27-]+(?: [\w’\x27-]+){{1,4}})(?:, [^,.!?;]{{1,90}},)? '
+        rf'as (?:its )?(?:new )?{_EXECUTIVE}(?=[.,]|$)', body, re.I)
+    if report and match['person'].casefold() in ('company veteran', report['name'].casefold()):
+        return 'automatic_review_ceo_appointment', 'reported_appointment'
+    return None
+
+
 def evidence(title):
     """Only explicit new developments qualify on the second pass."""
     if release_comparison(title):
