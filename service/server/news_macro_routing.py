@@ -300,9 +300,19 @@ def bill_auction_copy(title, excerpt):
             f'בתשואה המרבית הוקצו {awarded}% מההצעות.')
 
 
+# A policy action by a public authority, not a company's tariff exposure.
+_IMPORT_DUTY = re.compile(
+    rf"^(?:(?:{_COUNTRY}|White House|European Commission|Trump)(?: government)?(?:\s*:\s*|\s+))"
+    r"(?:(?:(?:I |we )?(?:have |has )?(?:just )?signed (?:documents|an order|a decree) imposing)"
+    r"|imposes?|announces?|imposed|announced) (?:a |an )?\d+(?:\.\d+)?% (?:import )?tariffs? on "
+    r"(?:imports?\b|(?:[\w-]+ ){1,5}imports?\b)", re.I)
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    if _IMPORT_DUTY.match(title):
+        return True
     if re.fullmatch(rf"{_COUNTRY}(?:['’]s)? (?:local |regional )?state-owned (?:enterprises|companies) "
                     r"(?:scrap|cancel|postpone) (?:[$€£]\d+(?:\.\d+)?\s*(?:bn|billion|million|mn) )?"
                     r"(?:in )?bond (?:sales|offerings|issuance)", title, re.I):
