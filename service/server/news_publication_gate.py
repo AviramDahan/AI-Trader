@@ -494,6 +494,10 @@ def decide(row, topic, *, watched=()):
         for part in clauses:
             if _FACT_CLAUSE.search(part) and _DETAIL.search(part) and not _UNCERTAINTY.search(part):
                 return decision('digest', 'reported_development_with_detail', part)
+        if topic == 'market_news' and provider == 'telegram_channels':
+            from news_publication_review import wire_evidence
+            if wire := wire_evidence(title, excerpt):
+                return decision('digest', wire[0], title, wire[1])
         if topic in BROAD_TYPES and (evidence := review_evidence(title)):
             reason, status = evidence
             return decision('digest', reason, title, status)
