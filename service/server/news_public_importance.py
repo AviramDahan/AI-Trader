@@ -137,6 +137,11 @@ def outbox_publication_check(row, *, general_stock=False):
 
                 if reason := public_noise_reason(record):
                     return False,reason
+                from news_source_signals import estimated_amounts_supported
+                from news_quality import source_facts
+                facts = source_facts(record)
+                if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], row.get('message') or ''):
+                    return False,'news_incident_qualifier_missing'
                 if (record.get('quality_version') == PUBLIC_EDITORIAL_VERSION
                         and not public_headline_complete(record.get('title'), record.get('title_he'))):
                     return False,'public_news_incomplete_translation'

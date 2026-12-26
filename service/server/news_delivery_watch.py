@@ -7,6 +7,7 @@ KEY = 'news_delivery_quality_v1'
 MINUTES = 10
 LABELS = {
     'silent': 'קליטה ללא פרסומים',
+    'general_silent': 'החדשות הכלליות אינן נמסרות למרות פעילות בנושאים אחרים',
     'watch': 'אירועי מעקב ללא מסירה',
     'queue': 'תור חדשות מתיישן',
     'sources': 'מקורות שאינם מתעדכנים',
@@ -36,15 +37,20 @@ def _fallback_ready(conn, now):
 
     if not (enabled() and openrouter_fallback_enabled()):
         return False
-    model = os.getenv('OPENROUTER_NEWS_MODEL') or os.getenv('OPENROUTER_MODEL')
-    if not model or model.startswith('ollama/'):
+    from ai_provider import configured_model
+
+    analysis_model, translation_model = (configured_model(task) for task in ('news','translation'))
+    analysis_model = analysis_model if analysis_model and not analysis_model.startswith('ollama/') else None
+    translation_model = translation_model if translation_model and not translation_model.startswith('ollama/') else None
+    if not (analysis_model or translation_model):
         return False
     start = (now - timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S')
     end = (now + timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S')
     latest = conn.execute("""SELECT timestamp,success,generation_id FROM ai_call_usage
-        WHERE parent_task IN ('news_translation','news_analysis') AND model=?
+        WHERE ((parent_task='news_analysis' AND model=?)
+            OR (parent_task='news_translation' AND model=?))
         AND timestamp>=? AND timestamp<? ORDER BY timestamp DESC,call_id DESC LIMIT 1""",
-        (model, start, end)).fetchone()
+        (analysis_model, translation_model, start, end)).fetchone()
     # Require an observed validated provider completion. Unknown or failed
     # latest usage is not a positive readiness signal.
     if not latest or latest['success'] != 1 or not _recent(now, latest['timestamp'], 900):
@@ -53,10 +59,80 @@ def _fallback_ready(conn, now):
     return bool(isinstance(generation, str) and generation and not generation.startswith('ollama:'))
 
 
+def _general_candidate(row, watched, now):
+    """Count only evidenced, recent sources actually eligible for General."""
+    from news_publication_gate import decide, covers_general_stock
+    from news_hourly_digest import _route
+    from news_pipeline import _loads, watchlist_issuer_tickers, _int_env
+
+    row = dict(row)
+    max_age = min(6, _int_env('STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS',6,1,24))*3600
+    if (row['scope'] not in {'market','universe'} or row.get('duplicate_of')
+            or row.get('signal_id') or row['analysis_status'] == 'stale_skipped'
+            or not _recent(now, row['published_at'], max_age)):
+        return False
+    # An issuer being watched, or an unavailable/malformed mapping, should
+    # not inflate the expected-supply count for general news.
+    kind = 'market_news' if row['scope']=='market' else 'stock_news'
+    if kind=='market_news' and _loads(row.get('verified_tickers_json'), []):
+        return False
+    if kind=='stock_news':
+        if not covers_general_stock(row):
+            return False
+        symbols = _loads(row.get('verified_tickers_json'), [])
+        if not isinstance(symbols, list) or not symbols or any(not isinstance(t,str) for t in symbols):
+            return False
+        if any(member in watched for ticker in symbols for member in
+               watchlist_issuer_tickers(ticker,title=row['title'])):
+            return False
+    verdict = decide(row,kind)
+    return verdict.disposition in {'direct','digest'} and _route(row,kind,row['title'])=='market_news'
+
+
+def _direct_delivery_topic(notice, sources):
+    """Resolve known direct reroutes using the retained exact news version.
+
+    Legacy broad rows do not persist their resolved Telegram destination.
+    Unknown or changed source provenance stays unknown, never proof of General
+    silence. Digests store a separate explicit destination in their payload.
+    """
+    kind = notice['event_type']
+    if kind not in {'market_news','stock_news'}:
+        return kind
+    from news_analyst_routing import enabled as analyst_enabled, is_analyst_update
+    from news_report_routing import results_only_enabled, is_company_report, delivery_type
+    from news_macro_routing import enabled as macro_enabled, is_macro_story
+    from news_direction_routing import enabled as directional_enabled
+    from news_quality import source_facts
+
+    parts = notice['dedupe_key'].split(':')
+    if (len(parts) != (3 if kind=='market_news' else 4)
+            or parts[0] != ('market-news' if kind=='market_news' else 'stock-news')
+            or not parts[1].isdigit()):
+        return None
+    source = sources.get(parts[1])
+    if (not source or (source.get('content_hash') or 'v1') != parts[2]
+            or source.get('duplicate_of') or source.get('analysis_error')
+            or source.get('analysis_status') not in {'analyzed','public_translated'}):
+        return None
+    facts = source_facts(source)
+    analyst = is_analyst_update(facts['title'],facts['source_excerpt']) if analyst_enabled() else None
+    report = (is_company_report(facts['title'],facts['source_excerpt'])
+              and is_company_report(notice['message'])) if results_only_enabled() else None
+    if (kind=='stock_news' and directional_enabled() and source.get('quality_version') in (2,3)
+            and source.get('analysis_status')=='analyzed' and not (analyst or report)):
+        return None  # Directional routing depends on the reviewed result.
+    if not (analyst or report) and macro_enabled() and is_macro_story(source):
+        kind = 'macro_news'
+    return delivery_type(kind,notice['message'],analyst_update=analyst,company_report=report)
+
+
 def _metrics(conn, now):
     from news_source_signals import incident, issuer_action
     from news_pipeline import _headline_verifies_ticker, watchlist_issuer_tickers
     from news_events.control import state
+    from news_publication_gate import enabled as gate_enabled
+    from telegram_topics import thread_id_for_event
 
     start = (now - timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%S')
     end = now.strftime('%Y-%m-%dT%H:%M:%S')
@@ -66,13 +142,15 @@ def _metrics(conn, now):
     local_ready = relay.get('status') == 'ready' and _recent(now, relay.get('last_check_at'), 900)
     ready = local_ready or _fallback_ready(conn, now)
     rows = conn.execute("""SELECT n.id,n.title,n.scope,n.ticker,n.published_at,n.fetched_at,
-        n.analysis_status,j.status AS job_status,j.last_error FROM scanner_news n
+        n.analysis_status,n.provider,n.source_kind,n.source_facts_json,n.original_publisher,
+        n.publisher,n.url,n.signal_id,n.verified_tickers_json,n.quality_version,n.duplicate_of,
+        n.canonical_key,n.content_hash,n.analysis_error,j.status AS job_status,j.last_error FROM scanner_news n
         LEFT JOIN scanner_news_jobs j ON n.id=j.news_id
         WHERE n.fetched_at>=? AND n.fetched_at<? AND n.scope IN ('market','watchlist','universe')
         ORDER BY n.id DESC LIMIT 1001""", (start, end)).fetchall()
     notices = conn.execute("""SELECT event_type,message,dedupe_key FROM scanner_telegram_outbox
         WHERE status='sent' AND sent_at>=? AND sent_at<? AND event_type IN
-        ('news_digest','market_news','watchlist_news','stock_news','analyst_update','company_report')
+        ('news_digest','market_news','macro_news','watchlist_news','stock_news','analyst_update','company_report')
         ORDER BY id DESC LIMIT 401""", (start, end)).fetchall()
     watched = {r['ticker']: r['company'] for r in conn.execute(
         'SELECT ticker,company FROM scanner_news_watchlist WHERE enabled=1 LIMIT 100')}
@@ -80,12 +158,52 @@ def _metrics(conn, now):
              unclear=0, scored=0, copies=0, short=0, sec=False, ready=ready,
              bounded=len(rows) <= 1000 and len(notices) <= 400, phase1=state(conn)['mode']=='phase1')
     m['destinations'] = {}
+    market_thread = thread_id_for_event('market_news')
+    m['general_enabled'] = bool(market_thread and gate_enabled())
+    m['general_sent'] = 0
+    m['general_delivery_unknown'] = 0
+    m['general_candidates'] = 0
+    general_candidates = set()
+    sources = {str(row['id']):dict(row) for row in rows}
+    # A post sent during the observation window might have been collected
+    # earlier. Resolve those direct notices in one bounded exact-ID read.
+    missing = set()
+    for raw_notice in notices:
+        if raw_notice['event_type'] not in {'market_news','stock_news'}:
+            continue
+        parts = raw_notice['dedupe_key'].split(':')
+        if (len(parts) in (3,4) and parts[1].isdigit() and 0 < len(parts[1]) <= 18
+                and parts[1] not in sources):
+            missing.add(int(parts[1]))
+    if missing:
+        slots = ','.join('?' for _ in missing)
+        sources.update((str(n['id']),dict(n)) for n in conn.execute(
+            f'SELECT id,title,content_hash,source_facts_json,provider,analysis_status,quality_version,'
+            f'duplicate_of,analysis_error FROM scanner_news WHERE id IN ({slots})',tuple(sorted(missing))))
     delivered, copies = set(), set()
-    for notice in notices:
-        page = json.loads(notice['message']) if notice['event_type'] == 'news_digest' else {}
-        topic = page.get('destination') or notice['event_type']
+    for raw_notice in notices:
+        notice = dict(raw_notice)
+        if notice['event_type'] == 'news_digest':
+            try:
+                page = json.loads(notice['message'])
+                if not isinstance(page,dict):
+                    page = {}
+            except (TypeError,ValueError):
+                page = {}
+            topic = page.get('destination')
+            if topic not in {'market_news','macro_news','watchlist_news','stock_news',
+                             'analyst_update','company_report','buyback_activity'}:
+                topic = None
+        else:
+            page = {}
+            topic = _direct_delivery_topic(notice,sources)
+        if topic is None:
+            m['general_delivery_unknown'] += 1
         if topic in {'market_news','macro_news','watchlist_news','stock_news','analyst_update','company_report'}:
             m['destinations'][topic] = m['destinations'].get(topic, 0) + 1
+        if topic=='market_news' or (topic=='stock_news' and market_thread
+                                    and thread_id_for_event('stock_news')==market_thread):
+            m['general_sent'] += 1
         if notice['event_type'] != 'news_digest':
             key = notice['dedupe_key'].split(':')
             if len(key) > 1 and key[0] in {'market-news','stock-news','watchlist-news'}:
@@ -105,6 +223,12 @@ def _metrics(conn, now):
     for row in rows:
         if _recent(now, row['fetched_at'], 1800) or str(row['id']) in delivered:
             continue
+        if (m['general_enabled'] and m['ready'] and m['bounded'] and m['phase1']
+                and m['general_candidates'] < 10 and _general_candidate(row, watched, now)):
+            # Avoid amplifying source repeats, and stop expensive eligibility
+            # checks after the conservative threshold has already been reached.
+            general_candidates.add(' '.join(row['title'].casefold().split()))
+            m['general_candidates'] = len(general_candidates)
         if row['job_status'] in {'pending', 'retry'}:
             m['aged'] += 1
         if (not str(row['last_error']).startswith(('publication_gate_hold:', 'publication_gate_review:'))
@@ -158,6 +282,14 @@ def advance(previous, m, now, market_open):
     if m['ready'] and m['bounded'] and m['phase1']:
         if market_open and m['received'] >= 100 and m['sent'] == 0:
             flags.add('silent')
+        # Specialist successes may hide a General-topic outage. Require
+        # at least 10 distinct, source-eligible items older than 30 minutes
+        # and a configured general lane; pure analyst or macro supply is
+        # not evidence that General ought to have posted anything.
+        if (market_open and m.get('general_enabled') and m.get('general_candidates', 0) >= 10
+                and m['sent'] > 0 and m.get('general_sent') == 0
+                and m.get('general_delivery_unknown', 0) == 0):
+            flags.add('general_silent')
         if m['aged'] >= 10:
             flags.add('queue')
         if m['missed'] >= 2:

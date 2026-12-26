@@ -490,8 +490,9 @@ def translate_public_news(row, *, explain=False):
             fix_oil_terms(facts['title'], result)
         _validate_public_headline(facts, result)
         draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
-        from news_source_signals import incident_copy_supported
-        if unvetoed and not incident_copy_supported(facts['title'], result['title_he']):
+        from news_source_signals import incident_copy_supported, estimated_amounts_supported
+        if unvetoed and (not incident_copy_supported(facts['title'], result['title_he'])
+                         or not estimated_amounts_supported(facts['title'], facts['source_excerpt'], draft)):
             raise ValueError('news_incident_qualifier_missing')
         if unvetoed and copy_feedback(facts['title'], facts['source_excerpt'], draft):
             raise ValueError('news_public_translation_incomplete')
@@ -626,7 +627,9 @@ def translate_public_news(row, *, explain=False):
             check = {'title_he': draft['title_he'], 'summary_he': note}
             if (0 < len(note) <= 220 and re.search(r'[א-ת]', note) and numbers_grounded(check, facts)
                     and terminology_grounded(check, facts)):
-                interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
+                from news_source_signals import estimated_amounts_supported
+                if estimated_amounts_supported(facts['title'], facts['source_excerpt'], note):
+                    interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
         elif not rejection and not treasury and not is_macro_story(row):
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
@@ -646,7 +649,9 @@ def translate_public_news(row, *, explain=False):
             interpretation = explanation['interpretation_he'].strip()
             if len(interpretation) > 220:
                 interpretation = ''
-            if interpretation and not terminology_grounded({**draft, 'summary_he': interpretation}, facts):
+            from news_source_signals import estimated_amounts_supported
+            if interpretation and (not terminology_grounded({**draft, 'summary_he': interpretation}, facts)
+                                   or not estimated_amounts_supported(facts['title'], facts['source_excerpt'], interpretation)):
                 interpretation = ''
         review = None
     else:

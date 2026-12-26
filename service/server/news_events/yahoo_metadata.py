@@ -38,8 +38,17 @@ def normalize_news(payload,ticker,company,max_age_hours,at, *, issuer_tickers=No
         # Nested cards can refer to another article. Never borrow their summary.
         if isinstance(nested, dict) and nested.get('title') == title:
             canonical = nested.get('canonicalUrl')
-            if (row.get('uuid') and row['uuid'] == nested.get('id')) or (
-                    isinstance(canonical, dict) and canonical.get('url') == link):
+            canonical = canonical.get('url') if isinstance(canonical, dict) else None
+            outer_id, inner_id = row.get('uuid'), nested.get('id')
+            id_match = bool(isinstance(outer_id, str) and outer_id and outer_id == inner_id)
+            url_match = bool(isinstance(canonical, str) and canonical and canonical == link)
+            id_conflict = (bool(outer_id and inner_id and outer_id != inner_id)
+                           or any(value is not None and not isinstance(value, str)
+                                  for value in (outer_id, inner_id)))
+            url_conflict = bool(canonical and canonical != link)
+            # A matching URL must not override conflicting article IDs (or vice
+            # versa). Missing secondary metadata is okay only with another match.
+            if (id_match or url_match) and not (id_conflict or url_conflict):
                 candidates.extend((nested.get('summary'), nested.get('description')))
         for value in candidates:
             if isinstance(value, str) and value.strip() and value.strip() != title:

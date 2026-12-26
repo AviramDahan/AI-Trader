@@ -96,9 +96,11 @@ def public_noise_reason(row):
     if ownership_filing_stub(row):
         return 'public_news_sec_ownership_metadata'
     title = str(row.get('title') or '').strip()
-    from news_event_timing import secondary_recap_reason
+    from news_event_timing import secondary_recap_reason, supplier_bankruptcy_subject
     from news_quality import source_facts
 
+    if supplier_bankruptcy_subject(title) == '':
+        return 'public_news_indirect_bankruptcy_subject'
     if row.get('provider') in {'yahoo_priority', 'scanner_yahoo'}:
         excerpt = row.get('source_excerpt')
         if not isinstance(excerpt, str):

@@ -8,20 +8,27 @@ import re
 from datetime import date
 
 _YAHOO = {'yahoo_priority', 'scanner_yahoo'}
-_BANKRUPTCY = r'(?:files?|filed) for (?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?'
+_BANKRUPTCY = r'(?:(?:has |have )?file[sd]?|seeks?|sought) (?:for )?(?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?'
 _ISSUER = r"[\w&.'’ -]{2,90}?"
-_RELATION = r'(?:supplier|vendor|distributor)'
+_CUSTOMERS = r"[\w&.'’, -]{2,120}?"
+_RELATION = r'(?:(?:major|key|jewelry|retail|parts|equipment) )?(?:supplier|vendor|distributor)'
+_PROPER_DEBTOR = r"[A-Z][\w&.'’-]*(?: [A-Z][\w&.'’-]*){0,6}"
 _MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July',
            'August', 'September', 'October', 'November', 'December')
 _MONTH = r'(?:' + '|'.join(month + '|' + month[:3] + r'\.?' for month in _MONTHS) + r')'
 _DATE = rf'(?:20\d{{2}}-\d{{2}}-\d{{2}}|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+20\d{{2}})?|\d{{1,2}}\s+{_MONTH}(?:,?\s+20\d{{2}})?)'
 _DATE_TAIL = rf'(?: on (?P<when>{_DATE}))?'
 _UNNAMED_SUPPLIER = re.compile(
-    rf"(?P<customers>{_ISSUER})(?:['’]s)? (?:jewelry |retail |parts |equipment )?{_RELATION} {_BANKRUPTCY}{_DATE_TAIL}\.?$",
+    rf"(?P<customers>{_CUSTOMERS})(?:['’]s)? {_RELATION} {_BANKRUPTCY}{_DATE_TAIL}\.?$",
     re.I)
+_UNNAMED_RELATION_FIRST = re.compile(
+    rf"(?:a |an |the )?{_RELATION} (?:to|of|for) {_CUSTOMERS} {_BANKRUPTCY}{_DATE_TAIL}\.?$", re.I)
 _NAMED_SUPPLIER = re.compile(
-    rf"(?P<debtor>{_ISSUER}), (?:an? |the )?(?:jewelry |retail |parts |equipment )?{_RELATION}"
-    rf" (?:to|of|for) {_ISSUER}, {_BANKRUPTCY}{_DATE_TAIL}\.?$", re.I)
+    rf"(?P<debtor>{_ISSUER}), (?:an? |the )?{_RELATION}"
+    rf" (?:to|of|for) {_CUSTOMERS}, {_BANKRUPTCY}{_DATE_TAIL}\.?$", re.I)
+_NAMED_CUSTOMER_FIRST = re.compile(
+    rf"(?i:{_CUSTOMERS}(?:['’]s)? {_RELATION}) (?P<debtor>{_PROPER_DEBTOR})"
+    rf" (?i:{_BANKRUPTCY}{_DATE_TAIL})\.?$")
 _NAMED_FILING = re.compile(rf"(?P<debtor>{_ISSUER}) {_BANKRUPTCY}{_DATE_TAIL}\.?$", re.I)
 _TRIAL_RECAP = re.compile(
     r"^.{2,95}?\b(?:cut|reduced|lowered|decreased)\b.{2,130}?\d+(?:\.\d+)?%"
@@ -31,14 +38,27 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 
 
 
+def _supplier_bankruptcy(title):
+    title = ' '.join(str(title or '').split())
+    # Named relation-first ("supplier to X") is deliberately not guessed from
+    # the customer list. It needs a separately bound debtor in the headline.
+    for pattern in (_NAMED_SUPPLIER, _NAMED_CUSTOMER_FIRST):
+        if match := pattern.fullmatch(title):
+            return match['debtor'], match
+    for pattern in (_UNNAMED_SUPPLIER, _UNNAMED_RELATION_FIRST):
+        if match := pattern.fullmatch(title):
+            return '', match
+    return None, None
+
+
 def supplier_bankruptcy_subject(title):
     """Return named debtor, empty when unnamed, None for other headline forms."""
-    title = ' '.join(str(title or '').split())
-    if match := _NAMED_SUPPLIER.fullmatch(title):
-        return match['debtor']
-    if _UNNAMED_SUPPLIER.fullmatch(title):
-        return ''
-    return None
+    return _supplier_bankruptcy(title)[0]
+
+
+def clinical_trial_recap(title):
+    """A completed-trial result may be a newly verified primary release."""
+    return bool(_TRIAL_RECAP.fullmatch(title) and not _RELEASE.search(title))
 
 
 def _date(value, published):
@@ -93,16 +113,16 @@ def secondary_recap_reason(row, title, excerpt):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
         return None
-    debtor = supplier_bankruptcy_subject(title)
+    debtor, match = _supplier_bankruptcy(title)
     if debtor == '':
         return 'public_news_indirect_bankruptcy_subject'
-    match = _NAMED_SUPPLIER.fullmatch(title) if debtor else _NAMED_FILING.fullmatch(title)
     if debtor is None:
+        match = _NAMED_FILING.fullmatch(title)
         debtor = match['debtor'] if match else None
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
-    if _TRIAL_RECAP.fullmatch(title) and not _RELEASE.search(title):
+    if clinical_trial_recap(title):
         # A percentage describing an already completed trial isn't a dated
         # new release. Verified issuer-wire copies are a separate source
         # lane; never bless a secondary re-dating merely from the article.

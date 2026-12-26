@@ -1,5 +1,6 @@
 """Bounded source-only rules shared by intake, queue selection and publication."""
 import re
+from decimal import Decimal, InvalidOperation
 
 
 _AWARD = re.compile(r"\b(?:wins?|won|named|voted|crowned)\b.{0,42}\b(?:CEO|executive|leader|entrepreneur|brand|company) of the year\b", re.I)
@@ -52,16 +53,90 @@ def incident(title, excerpt=''):
     return None
 
 
+_ESTIMATOR = r'(?:analysts?|researchers?|(?:security|industry) experts?)'
+_ESTIMATE_VERB = r'(?:estimat(?:e[sd]?|ing)|trac(?:e[sd]?|ing)|track(?:s|ed|ing)?|calculat(?:e[sd]?|ing))'
+_ESTIMATE_ACTOR = re.compile(rf"\b{_ESTIMATOR} (?:have |has )?{_ESTIMATE_VERB}\b", re.I)
+_ESTIMATE_PASSIVE = re.compile(rf"\b(?:was |were )?{_ESTIMATE_VERB} by {_ESTIMATOR}\b", re.I)
+_LOSS_CONTEXT = re.compile(r'\b(?:cash|funds?|assets?|loss(?:es)?|lost|stol(?:e|en)|steal|'
+                           r'breach|theft|hack\w*|cyber[ -]?attack)\b', re.I)
+_AMOUNT = re.compile(
+    r'(?<![\d.,])(?P<currency>[$€£])?\s*(?P<value>\d[\d,]*(?:\.\d+)?)'
+    r'\s*(?P<scale>billion|million|thousand|bn|mn|[KMB]|מיליארד(?:ים)?|מיליון(?:ים)?|מליון(?:ים)?|אלפים?|אלף)?'
+    r'\s*(?P<suffix>USD|dollars?|euros?|pounds?|דולר(?:ים)?|אירו|ליש״ט)?(?!\w|[.,]\d)', re.I)
+_HE_ESTIMATE = re.compile(
+    r'לפי\s+(?:הערכות|הערכת|הערכה|אומדן|אנליסטים|חוקרים)|'
+    r'(?:אנליסטים|חוקרים|מומחים|חברות מחקר).{0,18}?'
+    r'(?:מתחק|עוקב|איתר|מעריכ|זיהו|העריכ|אומד|אמד|אומדים|מחשבים)')
+_HE_CONFIRM = re.compile(r'אישר(?:ה|ו)?|אומת|מאומת|אישור|ודאי|בוודאות|אובדן מוכח|הפסד מוכח')
+_CLAUSE = re.compile(r'[;!?\n]|(?<!\d)\.(?!\d)')
+
+
+def _amounts(text):
+    for match in _AMOUNT.finditer(text):
+        if not (match['currency'] or match['scale'] or match['suffix']):
+            continue
+        unit = (match['scale'] or '').casefold()
+        scale = (10**9 if unit.startswith(('b','מיליארד')) else
+                 10**6 if unit.startswith(('m','מיליון','מליון')) else
+                 10**3 if unit.startswith(('k','thousand','אלף','אלפים')) else 1)
+        try:
+            yield match, Decimal(match['value'].replace(',', '')) * scale
+        except InvalidOperation:
+            continue
+
+
+def estimated_amounts_supported(title, excerpt, translated):
+    """Every occurrence of a quoted analyst-estimated loss must keep its qualifier.
+
+    Bind to the reported amount itself; a distant mention of an analyst or a
+    qualifier in another sentence cannot turn the issuer's confirmed loss into
+    an estimate. Never infer a loss amount merely from an unrelated percentage.
+    """
+    title, excerpt = title[:600], (excerpt or '')[:2000]
+    if not _LOSS_CONTEXT.search(title + ' ' + excerpt):
+        return True
+    values = set()
+    for sentence in (title, excerpt):
+        for clause in _CLAUSE.split(sentence):
+            # A revenue/valuation estimate in the same article isn't evidence
+            # about the loss. Only use its own loss clause or a tracing clause
+            # in the context of an actual loss named in the headline.
+            if (not _LOSS_CONTEXT.search(clause) and
+                    (not _LOSS_CONTEXT.search(title) or re.search(
+                        r'\b(?:revenue|valuation|price target|earnings|market cap|sales|guidance)\b',clause,re.I))):
+                continue
+            for match in _ESTIMATE_ACTOR.finditer(clause):
+                values.update(value for _, value in _amounts(clause[match.end():match.end()+100]))
+            for match in _ESTIMATE_PASSIVE.finditer(clause):
+                values.update(value for _, value in _amounts(clause[max(0,match.start()-100):match.start()]))
+    if not values:
+        return True
+    from news_analyst_routing import CONTROLS
+    for clause in _CLAUSE.split(CONTROLS.sub('', translated or '')):
+        for match, value in _amounts(clause):
+            if value not in values:
+                continue
+            # Prefer a nearby preceding attribution, otherwise an explicit
+            # trailing "according to analysts"; never cross another claim.
+            preceding = list(_HE_ESTIMATE.finditer(clause[max(0,match.start()-75):match.start()]))
+            before = clause[max(0,match.start()-75):match.start()]
+            if preceding and not _HE_CONFIRM.search(before[preceding[-1].end():]):
+                continue
+            after = clause[match.end():match.end()+45]
+            if (re.match(r'[,\s־-]*לפי\s+(?:הערכת|הערכות|הערכה|אומדן|אנליסטים|חוקרים)', after)
+                    and not _HE_CONFIRM.search(before)):
+                continue
+            return False
+    return True
+
+
 def incident_copy_supported(title, translated):
     """Prevent the headline from converting an estimate or risk into confirmed loss."""
     kind = incident(title)
     if kind == 'reported_attack_possible_exposure':
-        return bool(re.search(r"(?:עלול|עשוי|ייתכן|חשש|סיכון|אפשרות|פוטנציאל|ייתכנו|אולי)", translated))
-    if kind and re.search(r"\banalysts? (?:trace|estimate|track)\b", title, re.I):
-        if not re.search(r"\d", translated):
-            return True
-        return bool(re.search(r"(?:אנליסטים|חוקרים|לפי הערכות).{0,45}(?:מתחק|עוקב|איתר|מעריכ|זיהו|העריכ|אומד)", translated))
-    return True
+        if not re.search(r"(?:עלול|עשוי|ייתכן|חשש|סיכון|אפשרות|פוטנציאל|ייתכנו|אולי)", translated):
+            return False
+    return estimated_amounts_supported(title, '', translated)
 
 
 _RENEWAL = re.compile(
@@ -86,6 +161,16 @@ def renewal(title):
     return (*parties, match['type'], match['term'])
 
 
+_CONTRACT_LINK = re.compile(r'\b(?:contract|order|agreement) (?:with|from|to) $', re.I)
+_GENERIC_PARTNER = re.compile(
+    r'^(?:(?:a|an|the|its|their|another|one|major|leading|global|local|large|'
+    r'regional|international|strategic|existing|new|key|unnamed|undisclosed) )*'
+    r'(?:supplier|vendor|customer|client|partner|distributor|company|contractor|retailer|manufacturer|firm)\b', re.I)
+_CONTRACT_SCALE = re.compile(r'(?:[$€£]\s*\d[\d,.]*\s*(?:million|billion|mn|bn|[MB])\b|'
+                             r'\b(?:multi[- ]year|long[- ]term|exclusive|government contract)\b|'
+                             r'\bfor (?:[1-9]\d?|two|three|four|five) years\b)', re.I)
+
+
 def issuer_action(title, subject):
     if len(title) > 300 or _DOUBT.search(title) or _CONTEXT.search(title):
         return False
@@ -101,6 +186,11 @@ def issuer_action(title, subject):
         return False
     if re.search(r"\b(?:explore|unnamed|potential|an? customer|undisclosed|in talks)\b", terms, re.I):
         return False
+    # A generic supplier/customer is not a material event merely because
+    # the lead issuer is watched. Keep named counterparties or actual terms.
+    if _CONTRACT_LINK.search(title[:action.start('terms')]) and _GENERIC_PARTNER.search(terms):
+        if not _CONTRACT_SCALE.search(title):
+            return False
     if subject(actor):
         return True
     # Counterparty must be explicitly bound to the contract, not a peer in the tail.

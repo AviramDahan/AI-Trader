@@ -255,6 +255,10 @@ def decision(row, ticker, company, *, allow_wire_integration=True):
     def subject(text):
         return news_pipeline._headline_verifies_ticker(ticker, company or '', text, watchlist=True)
 
+    from news_event_timing import supplier_bankruptcy_subject
+    debtor = supplier_bankruptcy_subject(title)
+    if debtor is not None and (not debtor or not subject(debtor)):
+        return 'watchlist_incidental_subject', None
     lead, *tail = SUBORDINATE.split(title, maxsplit=1)
     if MARKET_WRAP.search(title):
         return 'watchlist_market_recap', None

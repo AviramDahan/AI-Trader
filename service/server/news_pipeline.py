@@ -866,15 +866,22 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
             successful += 1
             for item in fetched:
                 received += 1
-                verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
-                if not verified and ticker in watched and (editorial or ticker in WATCHLIST_COMPANY_ALIASES):
+                from news_event_timing import supplier_bankruptcy_subject
+                debtor = supplier_bankruptcy_subject(item['title'])
+                if debtor is not None:
                     verified = _notification_subject(item, ticker, company, watchlist=True)
+                else:
+                    verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
+                    if not verified and ticker in watched and (editorial or ticker in WATCHLIST_COMPANY_ALIASES):
+                        verified = _notification_subject(item, ticker, company, watchlist=True)
                 if not verified:
                     rejected_assignment += 1
                     continue
                 excerpt = _strip_markup(item.get('source_excerpt') or '')[:2000]
                 release = ''
-                related = item.get('provider_tickers') or [ticker]
+                # Only the queried, headline-verified debtor is covered. The
+                # supplier's publisher-related customer tickers are not filers.
+                related = [ticker] if debtor is not None else item.get('provider_tickers') or [ticker]
                 sparse_release = enrich_releases and source_reason({**item, 'source_facts_json': _json({
                     'source_excerpt': excerpt})})
                 watchlist_release = editorial and wire_integration_headline(item['title']) and any(
@@ -888,8 +895,14 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                                for member in watchlist_issuer_tickers(value, title=item['title'])}
                     watchlist_release = any(issuer_action(item['title'], lambda part: _headline_verifies_ticker(
                         symbol, watched[symbol], part, watchlist=True)) for symbol in watched.keys() & issuers)
-                if sparse_release or watchlist_release:
-                    candidate = {**item, 'source_excerpt': ''} if sparse_release else item
+                from news_event_timing import clinical_trial_recap
+                # A secondary result recap is held unless the bounded primary
+                # wire verifier establishes the same release. Try that verifier
+                # for fresh wire candidates even when Yahoo has a short summary.
+                from news_quality import unvetoed_public_flow
+                trial_release = (editorial or unvetoed_public_flow()) and clinical_trial_recap(item['title'])
+                if sparse_release or watchlist_release or trial_release:
+                    candidate = {**item, 'source_excerpt': ''} if sparse_release or trial_release else item
                     if key := yahoo_press_release.candidate(candidate):
                         if key not in release_attempts and len(release_attempts) < 3:
                             release_attempts[key] = yahoo_press_release.load(key)

@@ -20,6 +20,7 @@ from sec_transport import fetch
 
 POLICY = "sec-intelligence-v1"
 PARSER = "sec-structured-v2"
+INDEX_OBSERVATION_VERSION = "index-observation-v2"
 MAX_PENDING = 600
 INITIAL_DISCOVERY_DAYS = 90
 SUBMISSIONS_MAX_BYTES = 8_000_000
@@ -404,11 +405,16 @@ def save_universe(universe: dict, mapping: dict, at: datetime) -> tuple[str, dic
                          "issuer_cik": verified.get(ticker),
                          "mapping": "verified" if ticker in verified else "unknown_or_ambiguous"}
                for ticker, value in universe.items()}
-    snapshot_id = _hash(at.date().isoformat(), members)
+    observed_at = _z(at)
+    provenance = {"provenance": INDEX_OBSERVATION_VERSION, "observed_at": observed_at,
+                  "sources": ["sp500", "nasdaq100"]}
+    # Separate from legacy date-only IDs so a trustworthy observation of the
+    # same members cannot collide with a potentially re-dated legacy snapshot.
+    snapshot_id = _hash(provenance, members)
     with get_db_connection() as conn:
         conn.execute("""INSERT INTO si_universe_snapshots(id,observed_at,sources_json,members_json)
             VALUES(?,?,?,?) ON CONFLICT(id) DO NOTHING""",
-            (snapshot_id, _z(at), _json(["sp500", "nasdaq100"]), _json(members)))
+            (snapshot_id, observed_at, _json(provenance), _json(members)))
         conn.commit()
     return snapshot_id, verified
 
@@ -468,18 +474,32 @@ def _user_agent() -> str:
 
 
 def _prior_issuers(now):
-    # Never re-date a snapshot or promote historical index membership into trading inputs.
+    # Old rows stored index names and the discovery time, not the original
+    # index observation; legacy caches may have already been re-dated. Keep
+    # those immutable historical rows for existing filing jobs but do not
+    # guess their age or use them as new fallback discovery membership.
     with get_db_connection() as conn:
-        row = conn.execute("""SELECT id,observed_at,members_json FROM si_universe_snapshots
-            WHERE observed_at>=? AND observed_at<=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
-            (_z(now - timedelta(days=7)), _z(now))).fetchone()
+        row = conn.execute("""SELECT id,observed_at,sources_json,members_json FROM si_universe_snapshots
+            WHERE observed_at>=? AND observed_at<=? AND sources_json LIKE ?
+            ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (_z(now - timedelta(days=7)), _z(now),
+             '%"provenance":"' + INDEX_OBSERVATION_VERSION + '"%')).fetchone()
     if not row:
         return None, {}
-    members = json.loads(row['members_json'])
-    if _hash(_time(row['observed_at']).date().isoformat(), members) != row['id']:
+    try:
+        observed = _time(row['observed_at'])
+        provenance = json.loads(row['sources_json'])
+        members = json.loads(row['members_json'])
+        if (not now - timedelta(days=7) <= observed <= now
+                or provenance != {"provenance": INDEX_OBSERVATION_VERSION,
+                                  "observed_at": _z(observed), "sources": ["sp500", "nasdaq100"]}
+                or not isinstance(members, dict)
+                or _hash(provenance, members) != row['id']):
+            return None, {}
+    except (TypeError, ValueError, KeyError, IndexError):
         return None, {}
     return row['id'], {symbol: member['issuer_cik'] for symbol, member in members.items()
-                       if member.get('mapping') == 'verified'
+                       if isinstance(member, dict) and member.get('mapping') == 'verified'
                        and re.fullmatch(r'[0-9]{10}', str(member.get('issuer_cik') or ''))}
 
 
