@@ -238,6 +238,11 @@ def _notification_subject(row, ticker, company, *, watchlist=False, allow_questi
     from news_public_importance import source_importance
 
     title = row.get("title") or ""
+    from news_event_timing import supplier_bankruptcy_subject
+
+    debtor = supplier_bankruptcy_subject(title)
+    if debtor is not None:
+        return bool(debtor and _headline_verifies_ticker(ticker, company, debtor, watchlist=watchlist))
     _, reason = source_importance(title)
     if reason == "public_quality_opinion_or_promotion" and not allow_question:
         return False

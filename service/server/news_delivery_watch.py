@@ -30,6 +30,29 @@ def _recent(now, stamp, seconds):
     return age is not None and 0 <= age < seconds
 
 
+def _fallback_ready(conn, now):
+    """Use the existing cost ledger, never probe or enable paid inference."""
+    from ai_routing import enabled, openrouter_fallback_enabled
+
+    if not (enabled() and openrouter_fallback_enabled()):
+        return False
+    model = os.getenv('OPENROUTER_NEWS_MODEL') or os.getenv('OPENROUTER_MODEL')
+    if not model or model.startswith('ollama/'):
+        return False
+    start = (now - timedelta(minutes=15)).strftime('%Y-%m-%dT%H:%M:%S')
+    end = (now + timedelta(seconds=1)).strftime('%Y-%m-%dT%H:%M:%S')
+    latest = conn.execute("""SELECT timestamp,success,generation_id FROM ai_call_usage
+        WHERE parent_task IN ('news_translation','news_analysis') AND model=?
+        AND timestamp>=? AND timestamp<? ORDER BY timestamp DESC,call_id DESC LIMIT 1""",
+        (model, start, end)).fetchone()
+    # Require an observed validated provider completion. Unknown or failed
+    # latest usage is not a positive readiness signal.
+    if not latest or latest['success'] != 1 or not _recent(now, latest['timestamp'], 900):
+        return False
+    generation = latest['generation_id']
+    return bool(isinstance(generation, str) and generation and not generation.startswith('ollama:'))
+
+
 def _metrics(conn, now):
     from news_source_signals import incident, issuer_action
     from news_pipeline import _headline_verifies_ticker, watchlist_issuer_tickers
@@ -40,7 +63,8 @@ def _metrics(conn, now):
     local = conn.execute('SELECT value_json FROM scanner_settings WHERE key=?',
                          ('ollama_connectivity_watch_v1',)).fetchone()
     relay = json.loads(local['value_json']) if local else {}
-    ready = relay.get('status') == 'ready' and _recent(now, relay.get('last_check_at'), 900)
+    local_ready = relay.get('status') == 'ready' and _recent(now, relay.get('last_check_at'), 900)
+    ready = local_ready or _fallback_ready(conn, now)
     rows = conn.execute("""SELECT n.id,n.title,n.scope,n.ticker,n.published_at,n.fetched_at,
         n.analysis_status,j.status AS job_status,j.last_error FROM scanner_news n
         LEFT JOIN scanner_news_jobs j ON n.id=j.news_id
@@ -104,12 +128,23 @@ def _metrics(conn, now):
     if mode() in {'shadow','paper'} and not killed():
         latest = conn.execute('SELECT MAX(last_checked_at) AS stamp FROM si_checkpoints').fetchone()
         m['sec'] = bool(latest['stamp'] and not _recent(now, latest['stamp'], 3600))
+        m['sec_empty'] = not bool(latest['stamp'])
     return m
 
 
 def advance(previous, m, now, market_open):
     consecutive = _recent(now, previous.get('at'), 20 * 60)
     flags = set()
+    empty_since = None
+    if m.get('sec_empty'):
+        # A new installation needs time to discover its first issuer. Only
+        # count consecutive, persisted observations with the SEC lane enabled.
+        empty_since = previous.get('sec_empty_since') if consecutive else None
+        age = _age(now, empty_since)
+        if age is None or age < 0:
+            empty_since, age = now.isoformat(), 0
+        if age >= 3600:
+            flags.add('sec')
     if m['sources']:
         flags.add('sources')
     if m['sec']:
@@ -138,7 +173,7 @@ def advance(previous, m, now, market_open):
     alert = confirmed if set(confirmed) - reported else []
     reported.update(confirmed)
     return dict(at=now.isoformat(), metrics=m, streaks=streaks, clear=clear,
-                active=bool(reported), reported=sorted(reported)), alert
+                active=bool(reported), reported=sorted(reported), sec_empty_since=empty_since), alert
 
 
 def check(now=None):

@@ -496,15 +496,24 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
     """Round robin over the entire configured universe, never a watchlist."""
     research_controls()  # Reject invalid policy before network or checkpoint writes.
     now = now or datetime.now(timezone.utc)
-    from stock_scanner import load_universe
+    from stock_scanner import UniverseSnapshot, load_universe
     from news_pipeline import _sec_ticker_map
 
     from operation_mode import news_only
 
     fallback = False
+    observed_at = now
     if universe is None:
         try:
             universe = load_universe()
+            if isinstance(universe, UniverseSnapshot):
+                observed_at = datetime.fromtimestamp(universe.fetched_at, tz=timezone.utc)
+                # A successful request can finish just after the cycle starts.
+                # Never clamp a future disk timestamp or re-date cached members.
+                if universe.fetched:
+                    observed_at = min(now, observed_at)
+                if universe.degraded or not now - timedelta(days=7) <= observed_at <= now:
+                    raise RuntimeError("index_cache_not_fresh")
         except (OSError, RuntimeError, ValueError):
             if not news_only():
                 raise
@@ -518,7 +527,7 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
     if fallback:
         verified = _revalidate_prior(prior, mapping)
     else:
-        snapshot_id, verified = save_universe(universe, mapping, now)
+        snapshot_id, verified = save_universe(universe, mapping, observed_at)
     ciks = sorted(set(verified.values()))
     if not ciks:
         return {"status": "degraded", "reason": "no_verified_issuer_mapping", "queued": 0}

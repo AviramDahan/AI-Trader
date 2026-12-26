@@ -3,6 +3,7 @@ import re
 
 
 _AWARD = re.compile(r"\b(?:wins?|won|named|voted|crowned)\b.{0,42}\b(?:CEO|executive|leader|entrepreneur|brand|company) of the year\b", re.I)
+_AWARD_COMPARISON = re.compile(r"\b(?:last|previous|prior) winner[’']s (?:stock|shares?)\b", re.I)
 _SCHOOL = re.compile(r"\b(?:test scores|student achievement|school rankings|reading proficiency)\b", re.I)
 _ADVICE = re.compile(r"\b(?:now is|is (?:not |never )?(?:the |a )?(?:right |wrong |good |best )?time to|should you|why (?:I|you) (?:would|should))\s+(?:not |still )?(?:buy|sell|hold)\b", re.I)
 _ACTION = re.compile(r"\b(?:upgrades?|downgrades?|raises?|cuts?|lowers?)\s+[^?!.;]{1,65}\s+(?:from |to |price target)|\b(?:earnings|operating profit|revenue|contracts?|acquisition|regulator|layoffs?|funding|guidance)\b", re.I)
@@ -25,6 +26,10 @@ def noise(title, excerpt=''):
     text = title[:600]
     if not (_AWARD.search(text) or _SCHOOL.search(text) or _ADVICE.search(text)):
         return None
+    # Financial history in the body is not a new issuer event in a
+    # headline framed as an award and last-winner stock comparison.
+    if _AWARD.search(text) and _AWARD_COMPARISON.search(text) and not _ACTION.search(text):
+        return 'public_news_award_comparison'
     if _ACTION.search(text) or _ACTION.search((excerpt or '')[:1000]):
         return None
     if _AWARD.search(text):

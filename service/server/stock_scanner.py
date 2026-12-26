@@ -303,6 +303,16 @@ def _clean_company(value: str) -> str:
     return re.sub(r"\s+(Common Stock|Class [A-Z] Common Stock)$", "", str(value)).strip()
 
 
+class UniverseSnapshot(dict):
+    """Mapping-compatible index members with their original observation time."""
+
+    def __init__(self, members, fetched_at, *, degraded=False, fetched=False):
+        super().__init__(members)
+        self.fetched_at = fetched_at
+        self.degraded = degraded
+        self.fetched = fetched
+
+
 def _fetch_universe() -> dict[str, dict[str, Any]]:
     wanted = set(settings()["universe"])
     members: dict[str, dict[str, Any]] = {}
@@ -343,26 +353,30 @@ def _fetch_universe() -> dict[str, dict[str, Any]]:
     payload = {"fetched_at": time.time(), "sources": [SP500_URL, NASDAQ100_URL], "members": members}
     UNIVERSE_FILE.parent.mkdir(exist_ok=True)
     UNIVERSE_FILE.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
-    return members
+    return UniverseSnapshot(members, payload["fetched_at"], fetched=True)
+
+
+def _cached_universe(max_age, *, degraded=False):
+    try:
+        cached = json.loads(UNIVERSE_FILE.read_text(encoding="utf-8"))
+        fetched_at, members = float(cached["fetched_at"]), cached["members"]
+        age = time.time() - fetched_at
+        if (math.isfinite(fetched_at) and 0 <= age <= min(7 * 86400, max_age)
+                and isinstance(members, dict) and len(members) >= 90):
+            return UniverseSnapshot(members, fetched_at, degraded=degraded)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        pass
+    return None
 
 
 def load_universe() -> dict[str, dict[str, Any]]:
-    try:
-        cached = json.loads(UNIVERSE_FILE.read_text(encoding="utf-8"))
-        if (time.time() - float(cached["fetched_at"]) <= settings()["universe_cache_ttl"]
-                and len(cached["members"]) >= 90):
-            return cached["members"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
+    if cached := _cached_universe(settings()["universe_cache_ttl"]):
+        return cached
     try:
         return _fetch_universe()
     except Exception:
-        try:
-            cached = json.loads(UNIVERSE_FILE.read_text(encoding="utf-8"))
-            if time.time() - float(cached["fetched_at"]) <= 7 * 86400 and len(cached["members"]) >= 90:
-                return cached["members"]
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+        if cached := _cached_universe(7 * 86400, degraded=True):
+            return cached
         raise
 
 

@@ -33,3 +33,44 @@ def test_backoff_and_private_warning(pg, monkeypatch):
     with database.get_db_connection() as conn:
         assert conn.execute("SELECT COUNT(*) n FROM admin_alerts WHERE dedupe_key LIKE 'news-quality:%'").fetchone()['n']==1
         assert not conn.execute('SELECT * FROM scanner_telegram_outbox').fetchall()
+
+
+def test_observed_fallback_and_uninitialized_sec_use_private_alerts(pg, monkeypatch):
+    """Exercise the real usage ledger and persisted grace, without any AI/HTTP."""
+    import scanner_engine
+    from news_publication_gate import FLAG
+
+    now = datetime(2026,12,23,16,tzinfo=timezone.utc)
+    for key, value in {
+        FLAG: 'true', 'AI_TRADER_OPERATION_MODE':'news_only', 'AI_INFERENCE_MODE':'ollama_first',
+        'AI_OPENROUTER_FALLBACK_ENABLED':'true','OPENROUTER_NEWS_MODEL':'fixture/provider-model',
+        'NEWS_EVENTS_RUNTIME':'false', 'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+        'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+        'SEC_INTELLIGENCE_MODE':'paper', 'AI_TRADER_ROLE':'telegram', 'AI_TRADER_CLOUD':'true',
+    }.items():
+        monkeypatch.setenv(key,value)
+    monkeypatch.setattr(scanner_engine,'market_session_state',lambda _: {'is_open':True})
+    seen = (now-timedelta(minutes=30)).isoformat()
+    with database.get_db_connection() as conn:
+        for i in range(100):
+            conn.execute("""INSERT INTO scanner_news
+                (fingerprint,scope,title,publisher,url,published_at,fetched_at,analysis_status)
+                VALUES(?,'market','Fixture','Synthetic','https://example.test/',?,?,'rejected')""",
+                (f'fixture-{i}',seen,seen))
+    for step in range(10):
+        current=now+timedelta(minutes=10*step)
+        with database.get_db_connection() as conn:
+            conn.execute("""INSERT INTO ai_call_usage
+                (call_id,task,parent_task,model,latency,timestamp,success,generation_id)
+                VALUES(?,?,?,?,?,?,?,?)""",
+                (str(step),'news_translation','news_translation','fixture/provider-model',0.0,
+                 (current-timedelta(seconds=2)).isoformat(),1,f'gen-fixture-{step}'))
+        state=news_delivery_watch.check(current)
+        assert state['metrics']['ready']
+        with database.get_db_connection() as conn:
+            count=conn.execute("SELECT count(*) n FROM admin_alerts WHERE dedupe_key LIKE 'news-quality:%'").fetchone()['n']
+            assert count==int(step>=2)+int(step>=8)
+            assert not conn.execute('SELECT 1 FROM scanner_telegram_outbox').fetchone()
+    monkeypatch.setenv('AI_OPENROUTER_FALLBACK_ENABLED','false')
+    with database.get_db_connection() as conn:
+        assert not news_delivery_watch._metrics(conn,current)['ready']

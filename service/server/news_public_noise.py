@@ -96,6 +96,15 @@ def public_noise_reason(row):
     if ownership_filing_stub(row):
         return 'public_news_sec_ownership_metadata'
     title = str(row.get('title') or '').strip()
+    from news_event_timing import secondary_recap_reason
+    from news_quality import source_facts
+
+    if row.get('provider') in {'yahoo_priority', 'scanner_yahoo'}:
+        excerpt = row.get('source_excerpt')
+        if not isinstance(excerpt, str):
+            excerpt = source_facts(row)['source_excerpt']
+        if reason := secondary_recap_reason(row, title, excerpt):
+            return reason
     if (row.get('provider') == 'sec_edgar' and row.get('source_kind') == 'filing_metadata'
             and _PERIODIC_INDEX_TITLE.fullmatch(title)):
         from news_quality import source_facts
