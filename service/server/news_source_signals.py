@@ -59,9 +59,33 @@ def incident_copy_supported(title, translated):
     return True
 
 
+_RENEWAL = re.compile(
+    r"^(?P<first>[A-Z][\w&.'-]*(?: [A-Z][\w&.'-]*){0,4}) "
+    r"(?i:renews|extends|has renewed|has extended) "
+    r"(?P<type>(?i:(?:non-US |global |exclusive )?(?:search(?: distribution)?|distribution|"
+    r"supply|manufacturing|licensing|cloud services|content licensing|procurement))) "
+    r"(?i:deal|agreement|contract) (?i:with) "
+    r"(?P<second>[A-Z][\w&.'-]*(?: [A-Z][\w&.'-]*){0,4}) "
+    r"(?P<term>(?i:(?:through|until) next year|for (?:[1-9]\d?|two|three|four|five) years))\.?$")
+
+
+def renewal(title):
+    """Require two named parties, the contract object and an explicit renewal term."""
+    match = _RENEWAL.fullmatch(title)
+    if not match or _DOUBT.search(title) or _CONTEXT.search(title):
+        return None
+    parties = (match['first'], match['second'])
+    if any(re.search(r'\b(?:client|supplier|partner|subsidiary|rival|company|vendor|customer|firm|banking group)\b',
+                     party, re.I) for party in parties) or parties[0].casefold() == parties[1].casefold():
+        return None
+    return (*parties, match['type'], match['term'])
+
+
 def issuer_action(title, subject):
     if len(title) > 300 or _DOUBT.search(title) or _CONTEXT.search(title):
         return False
+    if event := renewal(title):
+        return any(subject(party) for party in event[:2])
     action = _COMMERCIAL.fullmatch(title.strip())
     if not action:
         return False

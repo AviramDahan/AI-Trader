@@ -32,7 +32,7 @@ def _recent(now, stamp, seconds):
 
 def _metrics(conn, now):
     from news_source_signals import incident, issuer_action
-    from news_pipeline import _headline_verifies_ticker
+    from news_pipeline import _headline_verifies_ticker, watchlist_issuer_tickers
     from news_events.control import state
 
     start = (now - timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%S')
@@ -88,10 +88,11 @@ def _metrics(conn, now):
             continue
         if incident(row['title']):
             m['missed'] += 1
-        symbol = row['ticker']
-        if row['scope'] == 'watchlist' and symbol in watched and issuer_action(
-                row['title'], lambda text: _headline_verifies_ticker(symbol, watched[symbol], text, watchlist=True)):
-            m['watch'] += 1
+        if row['scope'] == 'watchlist' and row['ticker']:
+            issuers = watchlist_issuer_tickers(row['ticker'], title=row['title'])
+            if any(issuer_action(row['title'], lambda text: _headline_verifies_ticker(
+                    symbol, watched[symbol], text, watchlist=True)) for symbol in issuers if symbol in watched):
+                m['watch'] += 1
     for source in conn.execute("""SELECT cadence_seconds,last_success_at,last_attempt_at,consecutive_failures
             FROM scanner_news_providers WHERE status NOT IN ('disabled','retired') LIMIT 64"""):
         limit = max(1800, 4 * int(source['cadence_seconds'] or 0))

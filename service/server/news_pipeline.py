@@ -879,8 +879,10 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                     )
                 if editorial and not excerpt and not watchlist_release:
                     from news_source_signals import issuer_action
+                    issuers = {member for value in related
+                               for member in watchlist_issuer_tickers(value, title=item['title'])}
                     watchlist_release = any(issuer_action(item['title'], lambda part: _headline_verifies_ticker(
-                        symbol, watched[symbol], part, watchlist=True)) for symbol in watched.keys() & set(related))
+                        symbol, watched[symbol], part, watchlist=True)) for symbol in watched.keys() & issuers)
                 if sparse_release or watchlist_release:
                     candidate = {**item, 'source_excerpt': ''} if sparse_release else item
                     if key := yahoo_press_release.candidate(candidate):

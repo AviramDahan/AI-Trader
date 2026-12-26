@@ -303,3 +303,55 @@ def test_independent_alert_while_one_component_is_stalled():
     for i in range(7):
         state,alert=watch.advance(state,dict(m,aged=15 if i>=3 else 0),NOW+timedelta(minutes=i*10),True)
         assert bool(alert)==(i in {2,5})
+
+
+@pytest.mark.parametrize('reverse',[False,True])
+def test_dated_distribution_renewal_reaches_watchlist_once(feed, monkeypatch,reverse):
+    import scanner_engine
+    monkeypatch.setenv('TELEGRAM_PERSONAL_NEWS_THREAD_ID','22')
+    monkeypatch.setenv('TELEGRAM_NEWS_SINGLE_POSTS_ENABLED','true')
+    send=Mock(return_value='sent')
+    monkeypatch.setattr('stock_scanner.send_telegram',send)
+    monkeypatch.setattr(scanner_engine,'now_z',lambda:pipeline._z(feed.clock))
+    clock=Mock(wraps=datetime)
+    clock.now.return_value=feed.clock
+    monkeypatch.setattr(scanner_engine,'datetime',clock)
+    scanner_engine.set_news_watchlist('GOOGL','Alphabet Inc.')
+    monkeypatch.setattr('stock_scanner.settings',lambda:{'telegram_enabled':True})
+    stories=[
+        ('Opera and Google Renew Search Distribution Agreement','אופרה וגוגל חידשו את הסכם הפצת החיפוש'),
+        ('Opera Renews Non-US Search Deal With Google Through Next Year',
+         'אופרה חידשה את הסכם החיפוש עם גוגל מחוץ לארה״ב עד סוף השנה הבאה'),
+    ]
+    for i,(title,he) in enumerate(stories[::-1] if reverse else stories):
+        item=dict(feed.item('yahoo_priority',f'https://example.test/article/{i}','GOOGN'),
+                  tickers=['GOOGN','OPRA'],title=title,source_excerpt='')
+        pipeline.ingest_items([item],feed.clock)
+        pipeline.analyze_news_jobs(analyzer=lambda rows:[
+            dict(id=n['id'],title_he=he,summary_he='',interpretation_he='',related=True,
+                 quality_version=news_quality.PUBLIC_EDITORIAL_VERSION) for n in rows],at=feed.clock)
+        scanner_engine.process_telegram_outbox()
+    assert send.call_count==1, feed.rows('SELECT status,last_error FROM scanner_news_jobs')
+    assert send.call_args.args[2]=='watchlist_news'
+    assert 'השנה הבאה' in send.call_args.args[0] and 'GOOGN' not in send.call_args.args[0]
+
+
+@pytest.mark.parametrize('title',[
+    'Vector may renew a distribution agreement with Nova through next year',
+    'Vector renews search distribution agreement with Nova Supplier for two years',
+    'Vector renews licensing agreement with Nova through 2020',
+    'Vector renews supply agreement with Nova',
+])
+def test_renewal_requires_confirmed_term_and_named_parties(title):
+    assert signals.renewal(title) is None
+
+
+def test_renewal_key_separates_term_product_and_counterparty():
+    from news_watchlist_editorial import decision
+    def key(title):
+        return decision(dict(title=title),'NOVA','Nova Corporation')[1].identity
+    first='Vector Renews Distribution Deal with Nova for Five Years'
+    assert key(first)==key(first.replace('Renews','Extends').replace('Deal','Agreement'))
+    assert key(first)!=key(first.replace('Five','Two'))
+    assert key(first)!=key(first.replace('Distribution','Supply'))
+    assert key(first)!=key(first.replace('Vector','Acme'))

@@ -120,6 +120,10 @@ def _material_key(title, subject):
     # Exclude commentary on the price reaction from the reported event itself.
     lead = re.split(r'\b(?:shares?|stock)\s+(?:soars?|rises?|jumps?|falls?|drops?|surges?)\b',
                     title, maxsplit=1, flags=re.I)[0]
+    from news_source_signals import renewal
+    renewed = renewal(lead)
+    if renewed and any(subject(party) for party in renewed[:2]):
+        return MaterialEvent(('renewal', *(v.casefold() for v in renewed)), _value_set(lead))
     if match := _GUIDANCE.search(lead):
         scope = f'{match["scope"]} {lead[match.end():]}'
         period = _period(scope)
