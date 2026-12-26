@@ -467,6 +467,31 @@ def _user_agent() -> str:
     return value
 
 
+def _prior_issuers(now):
+    # Never re-date a snapshot or promote historical index membership into trading inputs.
+    with get_db_connection() as conn:
+        row = conn.execute("""SELECT id,observed_at,members_json FROM si_universe_snapshots
+            WHERE observed_at>=? AND observed_at<=? ORDER BY observed_at DESC,id DESC LIMIT 1""",
+            (_z(now - timedelta(days=7)), _z(now))).fetchone()
+    if not row:
+        return None, {}
+    members = json.loads(row['members_json'])
+    if _hash(_time(row['observed_at']).date().isoformat(), members) != row['id']:
+        return None, {}
+    return row['id'], {symbol: member['issuer_cik'] for symbol, member in members.items()
+                       if member.get('mapping') == 'verified'
+                       and re.fullmatch(r'[0-9]{10}', str(member.get('issuer_cik') or ''))}
+
+
+def _revalidate_prior(prior, mapping):
+    current = {}
+    for cik, symbols in mapping.items():
+        for ticker in symbols:
+            if ticker in prior:
+                current.setdefault(ticker, set()).add(cik)
+    return {symbol: cik for symbol, cik in prior.items() if current.get(symbol) == {cik}}
+
+
 def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) -> dict:
     """Round robin over the entire configured universe, never a watchlist."""
     research_controls()  # Reject invalid policy before network or checkpoint writes.
@@ -474,9 +499,26 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
     from stock_scanner import load_universe
     from news_pipeline import _sec_ticker_map
 
-    universe = universe if universe is not None else load_universe()
-    mapping = mapping if mapping is not None else _sec_ticker_map(_user_agent(), now)
-    snapshot_id, verified = save_universe(universe, mapping, now)
+    from operation_mode import news_only
+
+    fallback = False
+    if universe is None:
+        try:
+            universe = load_universe()
+        except (OSError, RuntimeError, ValueError):
+            if not news_only():
+                raise
+            snapshot_id, prior = _prior_issuers(now)
+            if not prior:
+                raise
+            fallback = True
+            universe = prior
+    if mapping is None:
+        mapping = _sec_ticker_map(_user_agent(), now, universe=universe)
+    if fallback:
+        verified = _revalidate_prior(prior, mapping)
+    else:
+        snapshot_id, verified = save_universe(universe, mapping, now)
     ciks = sorted(set(verified.values()))
     if not ciks:
         return {"status": "degraded", "reason": "no_verified_issuer_mapping", "queued": 0}
@@ -629,7 +671,8 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
                     'last_cycle': {'at':_z(now), 'checked':checked, 'queued':queued,
                                    'failure_details':failure_details[:8]}}), _z(now)))
         conn.commit()
-    return {"status": "degraded" if errors else "ok", "queued": queued,
+    return {"status": "degraded" if errors or fallback else "ok", "queued": queued,
+            "universe_source": "revalidated_prior" if fallback else "index",
             "checked": checked, "issuer_count": len(ciks), "errors": list(dict.fromkeys(errors))[:5],
             "failure_details": failure_details[:8],
             "universe_snapshot_id": snapshot_id}

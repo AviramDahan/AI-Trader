@@ -112,6 +112,13 @@ def public_noise_reason(row):
         excerpt = row.get('source_excerpt') or source_facts(row)['source_excerpt']
         if not any(_NEW_DIVIDEND_TERMS.search(text) for text in (title, excerpt)):
             return 'public_news_dividend_history_without_new_terms'
+    from news_source_signals import noise
+    from news_quality import source_facts
+
+    if noise(title):
+        excerpt = row.get('source_excerpt') or source_facts(row)['source_excerpt']
+        if reason := noise(title, excerpt):
+            return reason
     if _CONFERENCE_NOTICE.search(title):
         reason = 'public_news_conference_notice'
     elif _OPINION.search(title):

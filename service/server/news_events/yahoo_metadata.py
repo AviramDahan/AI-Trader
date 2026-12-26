@@ -33,7 +33,18 @@ def normalize_news(payload,ticker,company,max_age_hours,at, *, issuer_tickers=No
               'url':link,'published_at':datetime.fromtimestamp(published,timezone.utc).isoformat(),
               'age_hours':round(age,2),'relevance':round(relevance,3),
               'provider_tickers':related,'tickers':related}
-        if isinstance(row.get('summary'),str) and row['summary'].strip():item['source_excerpt']=row['summary'].strip()[:2000]
+        nested = row.get('content')
+        candidates = [row.get('summary'), row.get('description')]
+        # Nested cards can refer to another article. Never borrow their summary.
+        if isinstance(nested, dict) and nested.get('title') == title:
+            canonical = nested.get('canonicalUrl')
+            if (row.get('uuid') and row['uuid'] == nested.get('id')) or (
+                    isinstance(canonical, dict) and canonical.get('url') == link):
+                candidates.extend((nested.get('summary'), nested.get('description')))
+        for value in candidates:
+            if isinstance(value, str) and value.strip() and value.strip() != title:
+                item['source_excerpt'] = value.strip()[:2000]
+                break
         items.append(item)
     items.sort(key=lambda v:v['published_at'],reverse=True)
     return items[:5]

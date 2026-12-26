@@ -860,6 +860,8 @@ def _delivery_content(conn, row, now):
         parents[article['news_id']] = anchor
         receipt = {key: article[key] for key in ('news_id', 'version', 'title', 'tickers')}
         receipt['published_copy'] = published_copy
+        if 'display_stock_impact' in article:
+            receipt['display_stock_impact'] = article['display_stock_impact']
         prior.append((story, receipt))
         included.append(receipt)
         if proof:

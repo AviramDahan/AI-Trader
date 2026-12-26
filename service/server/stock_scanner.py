@@ -1802,12 +1802,19 @@ async def stock_sec_intelligence_loop() -> None:
     while True:
         if mode() in {"shadow", "paper"} and not killed():
             try:
-                discovery = await asyncio.to_thread(discover_cycle)
+                try:
+                    discovery = await asyncio.to_thread(discover_cycle)
+                except (OSError, RuntimeError, ValueError) as exc:
+                    from operation_mode import news_only
+                    if not news_only() or killed():
+                        raise
+                    discovery = {"status": "degraded", "universe_source": type(exc).__name__}
                 processing = await asyncio.to_thread(process_jobs)
                 coverage = await asyncio.to_thread(coverage_status)
                 status = ("degraded" if discovery["status"] == "degraded" or processing["failed"]
                           or coverage["mapping_or_provider_errors"] else "ok")
                 set_service_status("sec_intelligence", status,
+                                   f"universe={discovery.get('universe_source', 'unknown')} "
                                    f"checked={discovery.get('checked', 0)} queued={discovery.get('queued', 0)} "
                                    f"processed={processing['processed']} failures={processing['failed']} "
                                    f"unsupported={coverage['unsupported_filings']} pending={coverage['pending_filings']}",
@@ -1875,6 +1882,12 @@ async def stock_news_feed_loop() -> None:
         try:
             if feed_settings()["enabled"]:
                 await asyncio.to_thread(run_feed_cycle)
+                from news_pipeline import maintain_offline_queue
+                try:
+                    await asyncio.to_thread(maintain_offline_queue)
+                except Exception as exc:
+                    from scanner_engine import set_service_status
+                    set_service_status('news_ai', 'degraded', 'offline_screen:' + type(exc).__name__)
         except Exception as exc:
             from scanner_engine import set_service_status
             set_service_status("news_feed", "error", type(exc).__name__)

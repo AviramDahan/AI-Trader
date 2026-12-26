@@ -264,7 +264,9 @@ def decision(row, ticker, company, *, allow_wire_integration=True):
             material = None
         elif excerpt:
             material = replace(material, values=material.values | _value_set(excerpt))
-    direct_consequence = _direct_consequence(title, subject)
+    from news_source_signals import issuer_action
+    explicit_action = issuer_action(title, subject)
+    direct_consequence = _direct_consequence(title, subject) or explicit_action
     consequence = has_material_event or direct_consequence
     comparison = re.search(r'\b(?:trades? like|compared (?:with|to)|unlike)\b', title, re.I)
     if tail and (PRICE_MOVE.search(lead) or comparison) and not subject(lead) and not consequence:
@@ -280,7 +282,7 @@ def decision(row, ticker, company, *, allow_wire_integration=True):
         return 'watchlist_price_only', None
     from news_topic_materiality import watchlist_has_material_fact
 
-    if not watchlist_has_material_fact(title, subject=subject, named_event=has_material_event or bool(leadership),
+    if not watchlist_has_material_fact(title, subject=subject, named_event=has_material_event or explicit_action or bool(leadership),
                                       direct_consequence=direct_consequence):
         if not allow_wire_integration or not _verified_wire_integration(row, title, subject):
             return 'watchlist_material_fact_missing', None
