@@ -24,6 +24,9 @@ import news_source_signals as signals
     'אנליסטים העריכו את חומרת האירוע והחברה הפסידה 80 מיליון דולר',
     'החברה דיווחה על הפסד של 80,000 אלפי דולרים',
     'אנליסטים העריכו, החברה הפסידה 80 מיליון דולר',
+    'לפי הערכת אנליסטים, ההפסד הוא 80 מיליון דולר והחברה אישרה את הסכום',
+    'אנליסטים העריכו את חומרת האירוע, וההפסד הוא 80 מיליון דולר',
+    'אנליסטים מעריכים שהחברה אישרה שההפסד הוא 80 מיליון דולר',
 ])
 def test_estimate_cannot_be_company_fact_at_translation_and_delivery(bad, news, isolated, monkeypatch):
     import news_quality
@@ -73,10 +76,17 @@ def test_source_estimate_paraphrases_preserve_attribution(source):
     assert signals.estimated_amounts_supported(source, '', 'לפי הערכת אנליסטים, נגנבו 80 מיליון דולר')
 
 
-def test_qualified_estimate_still_translates_and_passes_retained_gate(news, isolated, monkeypatch):
+@pytest.mark.parametrize('good', [
+    'לפי החברה נגנבו כספים ואנליסטים מתחקים אחר 80 מיליוני דולרים',
+    'לפי הערכת אנליסטים, ההפסד הוא כ־80 מיליון דולר',
+    'לפי הערכת אנליסטים, ההפסד כ־80 מיליון דולר',
+    'אנליסטים מעריכים שהגניבה היא כ־80 מיליון דולר',
+    'לפי הערכת אנליסטים, הנזקים הם כ־80 מיליון דולר',
+    'לפי הערכת אנליסטים, הגניבות הן כ־80 מיליון דולר',
+])
+def test_qualified_estimate_still_translates_and_passes_retained_gate(good, news, isolated, monkeypatch):
     import news_quality
     from news_public_importance import outbox_publication_check
-    good = 'לפי החברה נגנבו כספים ואנליסטים מתחקים אחר 80 מיליוני דולרים'
     monkeypatch.setattr(news_quality, 'news_call', Mock(return_value=dict(
         title_he=good, summary_he='', interpretation_he='')))
     monkeypatch.setattr(news_quality, '_public_duplicate', lambda *a: 0)
