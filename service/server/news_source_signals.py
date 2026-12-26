@@ -14,7 +14,7 @@ _SECTOR = re.compile(r"\b(?:[1-9]\d{1,3}) (?:\w+ ){0,2}(?:payment firms|banks|in
 _EXPOSURE = re.compile(r"\b(?:telecom|banking|insurance|payment) (?:company|group|operator|provider) [‘'\"]?[A-Z][\w.-]+[’'\"]? (?:was )?hit by (?:a )?cyberattack,? potentially exposing (?:its )?customers?[’']? .{0,80}\b(?:account numbers|passwords|payment details)\b")
 _COMMERCIAL = re.compile(
     r"^(?P<actor>[\w&.' -]{2,65}?)\s+(?:"
-    r"(?:signs?|wins?|secures?|awards?) (?:a |an )?(?:multi-year |[\$€£][\d,.]+(?:[BMK]| (?:million|billion)) )*(?:supply |purchase |licensing )?(?:contract|agreement|order) (?:with|to|from) |"
+    r"(?:signs?|wins?|secures?|awards?) (?:a |an )?(?:(?:multi|[1-9]\d?|one|two|three|four|five)[- ]year |[\$€£][\d,.]+(?:[BMK]| (?:million|billion)) )*(?:supply |purchase |licensing )?(?:contract|agreement|order) (?:with|to|from) |"
     r"(?:selects|chooses) (?=[^.;?!]{2,65} (?:as (?:its )?(?:sole |exclusive )?supplier|to supply))|"
     r"(?:receives|obtains|loses) (?:an? )?(?:export licen[cs]e|regulatory approval) (?:for|to) |"
     r"(?:begins|starts) (?:commercial |volume )?shipments of |"
@@ -53,21 +53,42 @@ def incident(title, excerpt=''):
     return None
 
 
-_ESTIMATOR = r'(?:analysts?|researchers?|(?:security|industry) experts?)'
-_ESTIMATE_VERB = r'(?:estimat(?:e[sd]?|ing)|trac(?:e[sd]?|ing)|track(?:s|ed|ing)?|calculat(?:e[sd]?|ing))'
+_ESTIMATOR = r'(?:(?:security|industry|financial|independent) )?(?:analysts?|researchers?|experts?)'
+_ESTIMATE_VERB = r'(?:estimat(?:e[sd]?|ing)|trac(?:e[sd]?|ing)|track(?:s|ed|ing)?|calculat(?:e[sd]?|ing)|project(?:s|ed|ing)?|put(?:s|ting)?|peg(?:s|ged|ging)?)'
 _ESTIMATE_ACTOR = re.compile(rf"\b{_ESTIMATOR} (?:have |has )?{_ESTIMATE_VERB}\b", re.I)
 _ESTIMATE_PASSIVE = re.compile(rf"\b(?:was |were )?{_ESTIMATE_VERB} by {_ESTIMATOR}\b", re.I)
+_ESTIMATE_ATTRIBUTION = re.compile(
+    rf"\b(?:according to {_ESTIMATOR}|{_ESTIMATOR}[’']s? (?:estimate|calculation|projection)(?:s)?)\b", re.I)
 _LOSS_CONTEXT = re.compile(r'\b(?:cash|funds?|assets?|loss(?:es)?|lost|stol(?:e|en)|steal|'
                            r'breach|theft|hack\w*|cyber[ -]?attack)\b', re.I)
 _AMOUNT = re.compile(
     r'(?<![\d.,])(?P<currency>[$€£])?\s*(?P<value>\d[\d,]*(?:\.\d+)?)'
-    r'\s*(?P<scale>billion|million|thousand|bn|mn|[KMB]|מיליארד(?:ים)?|מיליון(?:ים)?|מליון(?:ים)?|אלפים?|אלף)?'
+    r'\s*(?P<scale>billion|million|thousand|bn|mn|[KMB]|מיליארד(?:ים|י)?|מיליו(?:ן|נ(?:ים|י))|מליו(?:ן|נ(?:ים|י))|אלפ(?:ים|י)|אלף)?'
     r'\s*(?P<suffix>USD|dollars?|euros?|pounds?|דולר(?:ים)?|אירו|ליש״ט)?(?!\w|[.,]\d)', re.I)
+# Match a complete estimator predicate, and then require an amount-specific
+# link. A distant mention of estimates (of the attack, not of dollars)
+# is not evidence that a separate corporate assertion is an estimate.
 _HE_ESTIMATE = re.compile(
-    r'לפי\s+(?:הערכות|הערכת|הערכה|אומדן|אנליסטים|חוקרים)|'
-    r'(?:אנליסטים|חוקרים|מומחים|חברות מחקר).{0,18}?'
-    r'(?:מתחק|עוקב|איתר|מעריכ|זיהו|העריכ|אומד|אמד|אומדים|מחשבים)')
-_HE_CONFIRM = re.compile(r'אישר(?:ה|ו)?|אומת|מאומת|אישור|ודאי|בוודאות|אובדן מוכח|הפסד מוכח')
+    r'(?:לפי|על פי)\s+(?:הערכות|הערכת|הערכה|אומדן)(?:\s+(?:ה?אנליסטים|ה?חוקרים|ה?מומחים))?|'
+    r'(?:לפי|על פי)\s+(?:ה?אנליסטים|ה?חוקרים|ה?מומחים)|'
+    r'להערכת\s+(?:ה?אנליסטים|ה?חוקרים|ה?מומחים)|'
+    r'(?:ה?אנליסטים|ה?חוקרים|ה?מומחים|חברות מחקר)\s+'
+    r'(?:מתחקים|מתחקות|עוקבים|עוקבות|איתרו|מעריכים|מעריכות|זיהו|העריכו|אומדים|אמדו|מחשבים|חישבו|סבורים|צופים)')
+_HE_CONFIRM = re.compile(
+    r'אישר(?:ה|ו)?|אומת|מאומת|אישור|ודאי|בוודאות|אובדן מוכח|הפסד מוכח|'
+    r'דיווח(?:ה|ו)?|הודיע(?:ה|ו)?|מסר(?:ה|ו)?|פרסמ(?:ה|ו)|אימת(?:ה|ו)?|הוד(?:ה|תה|ו)')
+_HE_AMOUNT_LINK = re.compile(
+    r'\s*[,]?\s*(?:(?:את|אחר|של|על|סך|הכול|הכל|גובה|בסך|בסכום|בהיקף|בשווי|בסביבות|בערך|כ|בכ|עד|לפחות|'
+    r'(?:ש?ה?)(?:הפסד(?:ים|ה)?|נזק(?:ים)?|אובדן|סכום|שווי|היקף|כספים|כסף|נכסים|גניבה|'
+    r'נגנב(?:ו|ה)?|אבד(?:ו|ה)?|נלקח(?:ו|ה)?|מוערך|נאמד|חברה|כולל(?:ת|ים)?)|'
+    r'עומד(?:ים|ת)?|מגיע(?:ים|ה)?|מסתכם|מסתכמים|הסתכם|הסתכמו|איבדה|הפסידה|'
+    r'שנגנב(?:ו|ה)?|שאבד(?:ו|ה)?|שנלקח(?:ו|ה)?|שהסתכם|'
+    r'ב|בכ|לכ|כ)[\s־-]+){0,12}\s*')
+_HE_CONFIRMED_AMOUNT = re.compile(
+    r'(?:אישר(?:ה|ו)?|אימת(?:ה|ו)?|דיווח(?:ה|ו)?|הודיע(?:ה|ו)?|מסר(?:ה|ו)?)'
+    r'.{0,24}?(?:הסכום|הנתון|המספר|ההפסד|האובדן|ההערכה|האומדן)|'
+    r'(?:הסכום|הנתון|המספר|ההפסד|האובדן|ההערכה|האומדן).{0,20}?'
+    r'(?:אושר|אומת|מאומת|ודאי|מוכח)')
 _CLAUSE = re.compile(r'[;!?\n]|(?<!\d)\.(?!\d)')
 
 
@@ -77,8 +98,8 @@ def _amounts(text):
             continue
         unit = (match['scale'] or '').casefold()
         scale = (10**9 if unit.startswith(('b','מיליארד')) else
-                 10**6 if unit.startswith(('m','מיליון','מליון')) else
-                 10**3 if unit.startswith(('k','thousand','אלף','אלפים')) else 1)
+                 10**6 if unit.startswith(('m','מיליו','מליו')) else
+                 10**3 if unit.startswith(('k','thousand','אלף','אלפ')) else 1)
         try:
             yield match, Decimal(match['value'].replace(',', '')) * scale
         except InvalidOperation:
@@ -105,8 +126,10 @@ def estimated_amounts_supported(title, excerpt, translated):
                     (not _LOSS_CONTEXT.search(title) or re.search(
                         r'\b(?:revenue|valuation|price target|earnings|market cap|sales|guidance)\b',clause,re.I))):
                 continue
-            for match in _ESTIMATE_ACTOR.finditer(clause):
+            for match in (*_ESTIMATE_ACTOR.finditer(clause), *_ESTIMATE_ATTRIBUTION.finditer(clause)):
                 values.update(value for _, value in _amounts(clause[match.end():match.end()+100]))
+                if _ESTIMATE_ATTRIBUTION.fullmatch(match.group()) and match.group().casefold().startswith('according to'):
+                    values.update(value for _, value in _amounts(clause[max(0,match.start()-100):match.start()]))
             for match in _ESTIMATE_PASSIVE.finditer(clause):
                 values.update(value for _, value in _amounts(clause[max(0,match.start()-100):match.start()]))
     if not values:
@@ -116,14 +139,24 @@ def estimated_amounts_supported(title, excerpt, translated):
         for match, value in _amounts(clause):
             if value not in values:
                 continue
-            # Prefer a nearby preceding attribution, otherwise an explicit
-            # trailing "according to analysts"; never cross another claim.
-            preceding = list(_HE_ESTIMATE.finditer(clause[max(0,match.start()-75):match.start()]))
-            before = clause[max(0,match.start()-75):match.start()]
-            if preceding and not _HE_CONFIRM.search(before[preceding[-1].end():]):
-                continue
-            after = clause[match.end():match.end()+45]
-            if (re.match(r'[,\s־-]*לפי\s+(?:הערכת|הערכות|הערכה|אומדן|אנליסטים|חוקרים)', after)
+            # The attribution must govern the amount grammatically, not merely
+            # occur near it. Do not allow a subsequent confirmation of that
+            # same amount, or a company statement re-labelled as an estimate.
+            before = clause[max(0,match.start()-120):match.start()]
+            after = clause[match.end():match.end()+80]
+            if _HE_CONFIRMED_AMOUNT.search(after):
+                return False
+            preceding = list(_HE_ESTIMATE.finditer(before))
+            if preceding:
+                link = before[preceding[-1].end():]
+                # A comma directly after a stand-alone estimator verb is
+                # ambiguous; an explicit 'according to' phrase can introduce
+                # a comma-delimited attributed proposition.
+                comma_bound = (not link.lstrip().startswith(',') or
+                               preceding[-1].group().startswith(('לפי', 'על פי', 'להערכת')))
+                if comma_bound and not _HE_CONFIRM.search(link) and _HE_AMOUNT_LINK.fullmatch(link + ' '):
+                    continue
+            if (re.match(r'[,\s־-]*(?:לפי|על פי)\s+(?:הערכת|הערכות|הערכה|אומדן|אנליסטים|חוקרים)', after)
                     and not _HE_CONFIRM.search(before)):
                 continue
             return False
@@ -162,12 +195,43 @@ def renewal(title):
 
 
 _CONTRACT_LINK = re.compile(r'\b(?:contract|order|agreement) (?:with|from|to) $', re.I)
-_GENERIC_PARTNER = re.compile(
-    r'^(?:(?:a|an|the|its|their|another|one|major|leading|global|local|large|'
-    r'regional|international|strategic|existing|new|key|unnamed|undisclosed) )*'
-    r'(?:supplier|vendor|customer|client|partner|distributor|company|contractor|retailer|manufacturer|firm)\b', re.I)
+_COUNTERPARTY_ROLE = re.compile(
+    r'\b(?:supplier|vendor|customer|client|partner|distributor|company|contractor|retailer|'
+    r'manufacturer|firm|provider|reseller|operator)\b', re.I)
+_PARTY_PREFIX = re.compile(r'^(?:a|an|the|its|their|another|one|unnamed|undisclosed)\b', re.I)
+_PARTY_MODIFIERS = re.compile(
+    r'^(?:(?:major|leading|global|local|large|regional|international|strategic|existing|new|key|'
+    r'longtime|chip|software|cloud|technology|equipment|electronics|semiconductor|services)\s+)*$', re.I)
+
+
+def _generic_counterparty(terms):
+    # Inspect the noun phrase before contract terms, not just the first word.
+    # "a chip supplier" and "its longstanding software vendor" have no
+    # identified party. A named role followed by a proper name is different.
+    party = re.split(r'\s+(?:as|to|for|on|in|with|and|after|from|over|under)\s+|[,;:]', terms, 1, flags=re.I)[0].strip(' .')
+    role = _COUNTERPARTY_ROLE.search(party)
+    if not role:
+        # A definite article may introduce a named public body; don't
+        # turn 'the Department of Defense' into an anonymous supplier.
+        if party.casefold().startswith('the '):
+            return not bool(re.match(r'the [A-Z]', party))
+        return bool(_PARTY_PREFIX.match(party))
+    tail = party[role.end():].strip()
+    if tail:
+        named = re.sub(r'^(?:named|called)\s+', '', tail, flags=re.I)
+        return not bool(re.fullmatch(r"[A-Z][\w&.'-]*(?: [A-Z][\w&.'-]*){0,5}", named))
+    prefix = party[:role.start()].strip()
+    # Preserve a properly named legal company, not a descriptive role.
+    legal_name = re.sub(r'^The ', '', prefix)
+    if (role.group() == 'Company' and legal_name
+            and not _PARTY_PREFIX.match(legal_name) and not _PARTY_MODIFIERS.fullmatch(legal_name + ' ')
+            and re.fullmatch(r"[A-Z][\w&.'-]*(?: [A-Z][\w&.'-]*){0,6}", legal_name)):
+        return False
+    return True
+
+
 _CONTRACT_SCALE = re.compile(r'(?:[$€£]\s*\d[\d,.]*\s*(?:million|billion|mn|bn|[MB])\b|'
-                             r'\b(?:multi[- ]year|long[- ]term|exclusive|government contract)\b|'
+                             r'\b(?:(?:multi|[1-9]\d?|one|two|three|four|five)[- ]year|long[- ]term|exclusive|government contract)\b|'
                              r'\bfor (?:[1-9]\d?|two|three|four|five) years\b)', re.I)
 
 
@@ -188,7 +252,7 @@ def issuer_action(title, subject):
         return False
     # A generic supplier/customer is not a material event merely because
     # the lead issuer is watched. Keep named counterparties or actual terms.
-    if _CONTRACT_LINK.search(title[:action.start('terms')]) and _GENERIC_PARTNER.search(terms):
+    if _CONTRACT_LINK.search(title[:action.start('terms')]) and _generic_counterparty(terms):
         if not _CONTRACT_SCALE.search(title):
             return False
     if subject(actor):

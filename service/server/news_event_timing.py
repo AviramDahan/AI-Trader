@@ -11,13 +11,18 @@ _YAHOO = {'yahoo_priority', 'scanner_yahoo'}
 _BANKRUPTCY = r'(?:(?:has |have )?file[sd]?|seeks?|sought) (?:for )?(?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?'
 _ISSUER = r"[\w&.'’ -]{2,90}?"
 _CUSTOMERS = r"[\w&.'’, -]{2,120}?"
-_RELATION = r'(?:(?:major|key|jewelry|retail|parts|equipment) )?(?:supplier|vendor|distributor)'
+_RELATION = r'(?:[\w-]+ ){0,3}?(?:supplier|vendor|distributor)'
 _PROPER_DEBTOR = r"[A-Z][\w&.'’-]*(?: [A-Z][\w&.'’-]*){0,6}"
 _MONTHS = ('January', 'February', 'March', 'April', 'May', 'June', 'July',
            'August', 'September', 'October', 'November', 'December')
 _MONTH = r'(?:' + '|'.join(month + '|' + month[:3] + r'\.?' for month in _MONTHS) + r')'
 _DATE = rf'(?:20\d{{2}}-\d{{2}}-\d{{2}}|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?(?:,?\s+20\d{{2}})?|\d{{1,2}}\s+{_MONTH}(?:,?\s+20\d{{2}})?)'
-_DATE_TAIL = rf'(?: on (?P<when>{_DATE}))?'
+# Venue/jurisdiction is an adjunct to the filing, not part of the debtor.
+# Keep the optional event date bound even when a court or place intervenes;
+# do not consume a second independent event after a semicolon.
+_VENUE = r'(?:in|at|with|before) (?:(?<!\w)(?:(?-i:[A-Z])\.){1,4}|[^.;!?\n]){1,100}?'
+_DATE_TAIL = (rf'(?:,? {_VENUE})?(?:,? on (?P<when>{_DATE}))?'
+              r'(?:,? (?:on|amid|after|following|under|over|as|due to|because of|according to|seeking) [^;!?]{1,150})?')
 _UNNAMED_SUPPLIER = re.compile(
     rf"(?P<customers>{_CUSTOMERS})(?:['’]s)? {_RELATION} {_BANKRUPTCY}{_DATE_TAIL}\.?$",
     re.I)
@@ -29,6 +34,8 @@ _NAMED_SUPPLIER = re.compile(
 _NAMED_CUSTOMER_FIRST = re.compile(
     rf"(?i:{_CUSTOMERS}(?:['’]s)? {_RELATION}) (?P<debtor>{_PROPER_DEBTOR})"
     rf" (?i:{_BANKRUPTCY}{_DATE_TAIL})\.?$")
+_UNRESOLVED_SUPPLIER = re.compile(
+    rf"(?i:{_CUSTOMERS}(?:['’]s)? {_RELATION}) {_ISSUER} (?i:{_BANKRUPTCY}{_DATE_TAIL})\.?$")
 _NAMED_FILING = re.compile(rf"(?P<debtor>{_ISSUER}) {_BANKRUPTCY}{_DATE_TAIL}\.?$", re.I)
 _TRIAL_RECAP = re.compile(
     r"^.{2,95}?\b(?:cut|reduced|lowered|decreased)\b.{2,130}?\d+(?:\.\d+)?%"
@@ -45,7 +52,7 @@ def _supplier_bankruptcy(title):
     for pattern in (_NAMED_SUPPLIER, _NAMED_CUSTOMER_FIRST):
         if match := pattern.fullmatch(title):
             return match['debtor'], match
-    for pattern in (_UNNAMED_SUPPLIER, _UNNAMED_RELATION_FIRST):
+    for pattern in (_UNNAMED_SUPPLIER, _UNNAMED_RELATION_FIRST, _UNRESOLVED_SUPPLIER):
         if match := pattern.fullmatch(title):
             return '', match
     return None, None
@@ -99,7 +106,7 @@ def _dated_filing_is_old(debtor, excerpt, published_at, title_date=None):
         rf"(?<!\w){re.escape(debtor)}(?=\W|$)"
         rf"(?: and its parent(?: company)?)? (?:has )?filed "
         rf"(?:for (?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?|(?:voluntary )?petitions?)"
-        rf"(?: on)? (?P<when>{_DATE})(?![\w-])", re.I)
+        rf"(?: {_VENUE})?(?: on)? (?P<when>{_DATE})(?![\w-])", re.I)
     dates = [_date(m['when'], published) for m in filing.finditer(excerpt[:2000])]
     if title_date:
         dates.append(_date(title_date, published))
