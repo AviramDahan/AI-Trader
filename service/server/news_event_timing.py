@@ -45,8 +45,7 @@ _TRIAL_RECAP = re.compile(
     r"(?: clinical)? (?:study|trial)\.?$", re.I)
 _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|published|releases?|released)\b", re.I)
 
-# A recent article timestamp alone cannot date a past-tense outlook
-# change framed around a trend. Keep this rule to unsupported headlines.
+# A publication timestamp alone cannot date a past-tense outlook change.
 _RAISE = {'raised', 'raises', 'lifted', 'lifts', 'increased', 'increases', 'boosted', 'boosts'}
 _LOWER = {'lowered', 'lowers', 'reduced', 'reduces', 'trimmed', 'trims'}
 _ACTION = re.compile(
@@ -65,13 +64,15 @@ _NARRATION = re.compile(
     r'look(?:s|ing)? back|previously|last|in|on|after|before|has|have|today)\b', re.I)
 
 
-def guidance_recap(title):
-    """Select past-tense trend headlines independently of the intervening terms."""
-    text = ' '.join(title.split())
-    change = _ACTION.search(text)
-    if change and not change['verb'].lower().endswith('s') and _REASON.search(text, change.end()):
-        return change
-    return None
+# Strip only a verified wire's location banner. Do not consume dates,
+# company identifiers, or narrative before the issuer.
+_WIRE_LOCATION = re.compile(
+    r"^[A-Z][A-Z.'’ -]{1,48}(?:, [A-Za-z.]{2,18})? *(?:--|—) *\(BUSINESS WIRE\) *(?:--|—) *")
+
+
+def guidance_claim(title):
+    """Select claims before evaluating tense, amounts or supporting evidence."""
+    return _ACTION.search(' '.join(title.split()))
 
 
 # Parse amounts once for both titles and leads. Infer shared units within
@@ -108,7 +109,8 @@ _SCALAR = rf'(?:{_CURRENCY})?{_DIGITS}(?:{_UNIT})?'
 _BAND = rf'{_SCALAR}(?:(?:{_RANGE.pattern}){_SCALAR})?'
 _TERMS = re.compile(
     rf'(?P<today> today\b)?(?: from (?P<prior>{_SCALAR})(?= to ))?'
-    rf'(?: (?P<mode>to|by|between) (?:a range of )?(?P<amount>{_BAND}))?'
+    rf'(?: (?P<mode>to between|between|to|by) (?:a range of )?(?P<amount>{_BAND})'
+    rf'(?: from (?P<previous>{_BAND}))?)?'
     rf'(?: (?:on )?(?P<when>{_DATE})| (?P<post>today))?', re.I)
 _COMPARISON = re.compile(
     rf',? (?P<kind>up from|down from|compared with|compared to|versus) (?P<value>{_BAND})', re.I)
@@ -156,8 +158,14 @@ def _revision(change, published):
     terms = _TERMS.match(text, change.end())
     raised = change['verb'].lower() in _RAISE
     amount = _values(terms['amount']) if terms['amount'] else None
-    prior = _values(terms['prior']) if terms['prior'] else None
-    if (terms['amount'] and not amount) or (terms['prior'] and not (amount and prior)):
+    mode = (terms['mode'] or '').lower()
+    if 'between' in mode and (not amount or len(amount) != 2):
+        return None
+    if terms['prior'] and terms['previous']:
+        return None
+    baseline = terms['prior'] or terms['previous']
+    prior = _values(baseline) if baseline else None
+    if (terms['amount'] and not amount) or (baseline and not (amount and prior)):
         return None
     pos = terms.end()
     comparison = _COMPARISON.match(text, pos)
@@ -171,19 +179,24 @@ def _revision(change, published):
         prior = prior or previous
     elif pos < len(text) and not (_STOP.match(text, pos) or _REASON.match(text, pos)):
         return None
-    if terms['mode'] and terms['mode'].lower() == 'by':
+    if mode == 'by':
         amount = None  # A delta is not a target.
-    if amount and prior and amount[0][0] == prior[0][0]:
+    if amount and prior:
+        if amount[0][0] != prior[0][0]:
+            return None
         if (raised and amount[-1][1] <= prior[0][1]) or (not raised and amount[0][1] >= prior[-1][1]):
             return None
     dates = [d for d in (subject['date'], subject['before'], terms['when']) if d]
+    relative = subject['today'] or subject['relative'] or terms['today'] or terms['post']
+    if not published and (dates or relative or subject['dateline']):
+        return None
     if any(_date(d, published) != published for d in dates):
         return None
     if subject['dateline'] and _date(subject['dateline'], published) != published:
         return None
-    announcement = subject['dateline'] and change['verb'].lower().endswith('s')
-    current = bool(dates or subject['today'] or subject['relative'] or terms['today']
-                   or terms['post'] or announcement)
+    # A direct present-tense announcement still needs every consistency check.
+    announcement = change['verb'].lower().endswith('s')
+    current = bool(dates or relative or announcement)
     period = (change['period'] or '').lower().replace(' ', '').replace('-', '')
     return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
                      raised, current, amount, 'annual' if period == 'fullyear' else period or None)
@@ -193,12 +206,13 @@ def _guidance_evidence(match, row, excerpts):
     from news_events.yahoo_press_release import SOURCE_KIND, WIRES
 
     try:
-        published = date.fromisoformat(str(row.get('published_at'))[:10])
+        stamp = row.get('published_at')
+        published = date.fromisoformat(str(stamp)[:10]) if stamp else None
     except ValueError:
         return False
     publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
     wire = row.get('source_kind') == SOURCE_KIND or publisher in WIRES
-    if wire and not _verified_wire(row):
+    if wire and (not published or not _verified_wire(row)):
         return False
 
     headline = _revision(match, published)
@@ -207,7 +221,9 @@ def _guidance_evidence(match, row, excerpts):
     leads = {' '.join(value.split()) for value in excerpts if value and value.strip()}
     records = [headline]
     for lead in leads:
-        evidence = _revision(_ACTION.search(lead), published)
+        if wire and publisher == 'business wire':
+            lead = _WIRE_LOCATION.sub('', lead, count=1)
+        evidence = _revision(guidance_claim(lead), published)
         if not evidence or not evidence.current:
             return False
         records.append(evidence)
@@ -317,7 +333,7 @@ def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
-    guidance = guidance_recap(title)
+    guidance = guidance_claim(title)
     if guidance and not _guidance_evidence(guidance, row, (excerpt, retained_excerpt)):
         return 'public_news_guidance_recap_without_new_release'
     if clinical_trial_recap(title) and not _verified_wire(row):

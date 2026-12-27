@@ -895,13 +895,13 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                                for member in watchlist_issuer_tickers(value, title=item['title'])}
                     watchlist_release = any(issuer_action(item['title'], lambda part: _headline_verifies_ticker(
                         symbol, watched[symbol], part, watchlist=True)) for symbol in watched.keys() & issuers)
-                from news_event_timing import clinical_trial_recap, guidance_recap
+                from news_event_timing import clinical_trial_recap, guidance_claim
                 # A secondary result recap is held unless the bounded primary
                 # wire verifier establishes the same release. Try that verifier
                 # for fresh wire candidates even when Yahoo has a short summary.
                 from news_quality import unvetoed_public_flow
                 recap_release = (editorial or unvetoed_public_flow()) and (
-                    clinical_trial_recap(item['title']) or guidance_recap(item['title']))
+                    clinical_trial_recap(item['title']) or guidance_claim(item['title']))
                 if sparse_release or watchlist_release or recap_release:
                     candidate = {**item, 'source_excerpt': ''} if sparse_release or recap_release else item
                     if key := yahoo_press_release.candidate(candidate):

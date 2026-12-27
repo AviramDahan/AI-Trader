@@ -301,3 +301,68 @@ def test_amount_and_reason_at_queue(news, isolated, amount, tail, publish):
 ])
 def test_amount_wire_ingress(feed, monkeypatch, body, allowed):
     _check_wire(feed, monkeypatch, True, '', body, allowed, _headline(' to $6 Billion'))
+
+_WIRE_PREFIX = 'SAN JOSE, Calif.--(BUSINESS WIRE)--'
+_ISSUER = 'Cadence Design Systems, Inc. (NASDAQ: CDNS) '
+
+
+@pytest.mark.parametrize('verb', ['Raises', 'Raised'])
+@pytest.mark.parametrize('terms', ['', ' to $6 Billion'])
+@pytest.mark.parametrize('intro', ['', 'Today, ', 'On October 26, 2026, '])
+def test_claim_grid(news, verb, terms, intro):
+    title = intro + TITLE.replace('Raised', verb).replace('Guidance', 'Guidance' + terms)
+    valid = 'Cadence Design Systems today raised revenue guidance to $6 billion from $5 billion.'
+    for publisher, kind in [('Reuters', 'headline_summary'), ('Business Wire', wire.SOURCE_KIND)]:
+        for lead, matches in [
+            (valid, True),
+            (valid.replace('today', 'on October 26, 2026'), False),
+            (valid.replace('today', '(NASDAQ: CBOE) today'), False),
+            (valid.replace('raised', 'lowered').replace('from $5', 'from $7'), False),
+            (valid.replace('revenue', 'earnings'), False),
+            (valid.replace('from $5', 'from $7'), False),
+        ]:
+            row = item(title, publisher=publisher, source_kind=kind, source_excerpt=lead)
+            allowed = matches and not intro.startswith('On October')
+            assert (decide(row, 'market_news').disposition in ('digest', 'direct')) == allowed, row
+
+
+@pytest.mark.parametrize('body, allowed', [
+    ('Cadence Design Systems (NASDAQ: CBOE) lowered revenue guidance in October.', False),
+    ('Cadence Design Systems lowered revenue guidance to $5 billion on October 26, 2026.', False),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion from $5 billion.', True),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion from $5 billion on October 26, 2026.', False),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion, compared with $5 billion in October.', True),
+])
+def test_present_queue(news, isolated, body, allowed):
+    title = _headline(' to $6 Billion').replace('Raised', 'Raises')
+    row = item(title, publisher='Reuters', source_facts_json=json.dumps({'source_excerpt': body}))
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=('CDNS',))) == allowed
+
+
+@pytest.mark.parametrize('body, allowed', [
+    (_WIRE_PREFIX + _ISSUER + 'today raised its full-year revenue guidance to $6 billion, up from $5 billion.', True),
+    (_WIRE_PREFIX + _ISSUER.replace('CDNS', 'CBOE') + 'today raised revenue guidance.', False),
+    (_WIRE_PREFIX + _ISSUER + 'raised revenue guidance on October 26, 2026.', False),
+    (_WIRE_PREFIX + _ISSUER + 'raised revenue guidance two months ago.', False),
+    ('Cadence Design Systems today raised its full-year revenue guidance to $6 billion from $5 billion.', True),
+    ('Cadence Design Systems today raised its full-year revenue guidance to between $5.9 billion and $6.1 billion.', True),
+    ('Cadence Design Systems today raised revenue guidance to between $6 billion and $5 billion.', False),
+])
+def test_release_lead(feed, monkeypatch, body, allowed):
+    _check_wire(feed, monkeypatch, True, '', body, allowed)
+
+
+@pytest.mark.parametrize('prefix, body, allowed', [
+    ('', '', True),
+    ('Today, ', '', False),
+    ('On December 27, 2026, ', '', False),
+    ('', 'Cadence Design Systems lowered revenue guidance to $4 billion.', False),
+    ('', 'Cadence Design Systems raises revenue guidance on October 26, 2026.', False),
+    ('', 'Cadence Design Systems (CBOE) raises revenue guidance.', False),
+])
+def test_short_announcement_without_clock(news, prefix, body, allowed):
+    title = prefix + 'Cadence Design Systems (CDNS) raises revenue guidance to $6 billion'
+    row = item(title, published_at=None, source_excerpt=body)
+    assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed
