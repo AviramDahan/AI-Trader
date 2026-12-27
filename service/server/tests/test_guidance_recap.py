@@ -216,3 +216,32 @@ def test_record_symbol_consistency(news, isolated, ticker, title_symbol, body_sy
     with isolated() as conn:
         assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
                                   HE, NOW, title=HE, tickers=(ticker,))) == expected
+
+
+@pytest.mark.parametrize('lead, allowed', [
+    ('Cadence Design Systems (NASDAQ: CBOE) today raised revenue guidance to $6 billion.', False),
+    ('Cadence Design Systems raised revenue guidance two months ago.', False),
+    ('Cadence Design Systems raised revenue guidance on October 26, 2026.', False),
+    ('Cadence Bank today raised revenue guidance to $6 billion.', False),
+    ('Cadence Design Systems today lowered revenue guidance to $6 billion.', False),
+    ('Cadence Design Systems today raised earnings guidance to $6 billion.', False),
+    ('Cadence Design Systems today reported results. Revenue guidance was raised in October.', False),
+    ('Cadence Design Systems (NASDAQ: CDNS) today raised revenue guidance to $6 billion.', True),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion, compared with $5 billion on October 26, 2026.', True),
+    ('Cadence Design Systems raised revenue guidance on December 27, 2026. The previous outlook was issued in October.', True),
+])
+def test_secondary_fresh_title_checks_lead_before_queue(news, isolated, lead, allowed):
+    row = item('Today, ' + TITLE, publisher='Reuters', source_kind='headline_summary',
+               source_facts_json=json.dumps({'source_excerpt': lead}))
+    for source in (row, dict(row, source_excerpt=lead, provider='scanner_yahoo')):
+        assert (decide(source, 'market_news').disposition in ('direct', 'digest')) == allowed
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=('CDNS',))) == allowed
+
+
+@pytest.mark.parametrize('direct', ['', 'Cadence Design Systems today raised revenue guidance.'])
+def test_secondary_direct_excerpt_cannot_mask_retained_conflict(news, direct):
+    row = item('Today, ' + TITLE, source_excerpt=direct, source_facts_json=json.dumps({
+        'source_excerpt': 'Cadence Design Systems raised revenue guidance two months ago.'}))
+    assert decide(row, 'market_news').disposition == 'hold'

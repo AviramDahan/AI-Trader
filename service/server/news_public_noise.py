@@ -102,10 +102,10 @@ def public_noise_reason(row):
     if supplier_bankruptcy_subject(title) == '':
         return 'public_news_indirect_bankruptcy_subject'
     if row.get('provider') in {'yahoo_priority', 'scanner_yahoo'}:
-        excerpt = row.get('source_excerpt')
-        if not isinstance(excerpt, str):
-            excerpt = source_facts(row)['source_excerpt']
-        if reason := secondary_recap_reason(row, title, excerpt):
+        retained = source_facts(row)['source_excerpt']
+        direct = row.get('source_excerpt')
+        excerpt = direct if isinstance(direct, str) else retained
+        if reason := secondary_recap_reason(row, title, excerpt, retained_excerpt=retained):
             return reason
     if (row.get('provider') == 'sec_edgar' and row.get('source_kind') == 'filing_metadata'
             and _PERIODIC_INDEX_TITLE.fullmatch(title)):

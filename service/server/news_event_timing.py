@@ -128,7 +128,7 @@ def _current_guidance_lead(excerpt, subject, change, published, row):
     return bool(event_dates or lead['today'] or lead['post'] or end['today'] or announcement)
 
 
-def _guidance_evidence(match, row, excerpt):
+def _guidance_evidence(match, row, excerpts):
     from news_events.yahoo_press_release import SOURCE_KIND, WIRES
 
     subject = _GUIDANCE_SUBJECT.fullmatch(match.string[:match.start()])
@@ -145,12 +145,18 @@ def _guidance_evidence(match, row, excerpt):
     if any(_date(value, published) != published for value in dates):
         return False
     publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
-    if row.get('source_kind') == SOURCE_KIND or publisher in WIRES:
-        if not _verified_wire(row):
-            return False
-    elif dates or subject['today'] or subject['relative'] or post == 'today':
-        return True
-    return _current_guidance_lead(excerpt or '', subject, match, published, row)
+    wire = row.get('source_kind') == SOURCE_KIND or publisher in WIRES
+    if wire and not _verified_wire(row):
+        return False
+
+    # Publication time never settles a conflict. Check every distinct supplied
+    # lead (intake and retained) against the same event before allowing it.
+    leads = {value.strip() for value in excerpts if value and value.strip()}
+    if leads:
+        return all(_current_guidance_lead(lead, subject, match, published, row) for lead in leads)
+
+    # Only a secondary headline with no body can rely on its own action time.
+    return not wire and bool(dates or subject['today'] or subject['relative'] or post == 'today')
 
 
 def _verified_wire(row):
@@ -233,7 +239,7 @@ def _dated_filing_is_old(debtor, excerpt, published_at, title_date=None):
     return bool(dates and all(d is not None and (published - d).days >= 2 for d in dates))
 
 
-def secondary_recap_reason(row, title, excerpt):
+def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
         return None
@@ -247,7 +253,7 @@ def secondary_recap_reason(row, title, excerpt):
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
     guidance = guidance_recap(title)
-    if guidance and not _guidance_evidence(guidance, row, excerpt):
+    if guidance and not _guidance_evidence(guidance, row, (excerpt, retained_excerpt)):
         return 'public_news_guidance_recap_without_new_release'
     if clinical_trial_recap(title) and not _verified_wire(row):
         return 'public_news_trial_recap_without_new_release'
