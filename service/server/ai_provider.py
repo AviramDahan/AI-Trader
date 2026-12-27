@@ -22,6 +22,11 @@ def request_options():
     return options
 
 
+def configured_model(task):
+    return (os.getenv("OPENROUTER_" + task.upper() + "_MODEL") or
+            os.getenv("OPENROUTER_NEWS_MODEL") or os.getenv("OPENROUTER_MODEL"))
+
+
 @serialize_news_inference
 def json_completion(system, payload, *, predict=1000, schema=None, task="news",
                     max_attempts=2, usage_sink=None, repair=False, news_json_wrapping=False,
@@ -30,8 +35,7 @@ def json_completion(system, payload, *, predict=1000, schema=None, task="news",
         raise ValueError('invalid_ai_attempt_limit')
     if usage_task not in (None,'translation') or (usage_task and task!='news'):
         raise ValueError('invalid_ai_usage_task')
-    model = (os.getenv("OPENROUTER_" + task.upper() + "_MODEL") or
-             os.getenv("OPENROUTER_NEWS_MODEL") or os.getenv("OPENROUTER_MODEL"))
+    model = configured_model(task)
     key = os.getenv("OPENROUTER_API_KEY")
     if not model or not key:
         raise ValueError("openrouter_configuration_missing")

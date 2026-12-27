@@ -33,7 +33,27 @@ def normalize_news(payload,ticker,company,max_age_hours,at, *, issuer_tickers=No
               'url':link,'published_at':datetime.fromtimestamp(published,timezone.utc).isoformat(),
               'age_hours':round(age,2),'relevance':round(relevance,3),
               'provider_tickers':related,'tickers':related}
-        if isinstance(row.get('summary'),str) and row['summary'].strip():item['source_excerpt']=row['summary'].strip()[:2000]
+        nested = row.get('content')
+        candidates = [row.get('summary'), row.get('description')]
+        # Nested cards can refer to another article. Never borrow their summary.
+        if isinstance(nested, dict) and nested.get('title') == title:
+            canonical = nested.get('canonicalUrl')
+            canonical = canonical.get('url') if isinstance(canonical, dict) else None
+            outer_id, inner_id = row.get('uuid'), nested.get('id')
+            id_match = bool(isinstance(outer_id, str) and outer_id and outer_id == inner_id)
+            url_match = bool(isinstance(canonical, str) and canonical and canonical == link)
+            id_conflict = (bool(outer_id and inner_id and outer_id != inner_id)
+                           or any(value is not None and not isinstance(value, str)
+                                  for value in (outer_id, inner_id)))
+            url_conflict = bool(canonical and canonical != link)
+            # A matching URL must not override conflicting article IDs (or vice
+            # versa). Missing secondary metadata is okay only with another match.
+            if (id_match or url_match) and not (id_conflict or url_conflict):
+                candidates.extend((nested.get('summary'), nested.get('description')))
+        for value in candidates:
+            if isinstance(value, str) and value.strip() and value.strip() != title:
+                item['source_excerpt'] = value.strip()[:2000]
+                break
         items.append(item)
     items.sort(key=lambda v:v['published_at'],reverse=True)
     return items[:5]

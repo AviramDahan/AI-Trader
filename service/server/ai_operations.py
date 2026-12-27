@@ -324,7 +324,9 @@ async def operations_loop():
         from news_evidence_watch import check as evidence_check
         from news_events.watch import check as canonical_check
         from ollama_connectivity_watch import check as local_connectivity_check
-        for operation in (schedule_reports,poll_commands,health,local_connectivity_check,evidence_check,canonical_check,send_one):
+        from news_delivery_watch import check as delivery_check
+        for operation in (schedule_reports,poll_commands,health,local_connectivity_check,evidence_check,
+                          canonical_check,delivery_check,send_one):
             try:
                 await asyncio.to_thread(operation)
             except Exception:

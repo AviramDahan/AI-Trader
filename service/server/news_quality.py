@@ -490,6 +490,10 @@ def translate_public_news(row, *, explain=False):
             fix_oil_terms(facts['title'], result)
         _validate_public_headline(facts, result)
         draft = '\n'.join(str(result.get(key) or '') for key in ('title_he', 'summary_he'))
+        from news_source_signals import incident_copy_supported, estimated_amounts_supported
+        if unvetoed and (not incident_copy_supported(facts['title'], result['title_he'])
+                         or not estimated_amounts_supported(facts['title'], facts['source_excerpt'], draft)):
+            raise ValueError('news_incident_qualifier_missing')
         if unvetoed and copy_feedback(facts['title'], facts['source_excerpt'], draft):
             raise ValueError('news_public_translation_incomplete')
         if unvetoed and reversed_roles(facts['title'], draft):
@@ -528,6 +532,19 @@ def translate_public_news(row, *, explain=False):
            'in the source. Preserve uncertainty. No advice, forecasts, questions, unsupported numbers or '
            'repetition. Return an empty interpretation_he if there is no additional context. ' if combined else '')
         + 'Return JSON.')
+    from news_source_signals import incident, opinion_candidate, quoted_opinion
+    check_opinion = (combined and row.get('scope') in {'universe', 'watchlist'} and local_first()
+                     and not openrouter_fallback_enabled()
+                     and opinion_candidate(facts['title'], facts['source_excerpt']))
+    if combined and incident(facts['title'], facts['source_excerpt']):
+        prompt += (' Preserve qualifiers in title_he. State potential exposure as a risk, '
+                   'and keep an analyst-traced amount explicitly attributed to analysts. '
+                   'Never present an estimate as confirmed losses.')
+    if check_opinion:
+        schema = {**schema, 'properties': {**schema['properties'], 'opinion_quote': {'type': 'string'}}}
+        prompt += (' If this is solely the author’s opinion without a new reported business fact, '
+                   'copy its explicit opinion phrase verbatim from the headline into opinion_quote. '
+                   'Otherwise leave opinion_quote empty. Never infer importance from market sentiment.')
     if symbol:
         translation_input['issuer_symbol'] = symbol
         prompt += (
@@ -586,11 +603,17 @@ def translate_public_news(row, *, explain=False):
         draft = news_call('public_translation', translate_complete_headline if unvetoed else _ollama_json,
                           prompt, translation_input, budget, schema=schema, task='translation')
     jsonschema.validate(draft,schema)
+    opinion_hold = False
+    if check_opinion:
+        draft = dict(draft)
+        opinion_hold = quoted_opinion(facts['title'], facts['source_excerpt'], draft.pop('opinion_quote', ''))
     review_hint = ''
     if symbol:
         draft = dict(draft)
         review_hint = draft.pop('impact_review', '')
-        schema = object_schema({k:v for k,v in schema['properties'].items() if k != 'impact_review'})
+    if symbol or check_opinion:
+        schema = object_schema({k:v for k,v in schema['properties'].items()
+                                if k not in {'impact_review', 'opinion_quote'}})
     validate_object(draft,schema)
     if unvetoed:
         from news_copy import complementary_text
@@ -604,7 +627,9 @@ def translate_public_news(row, *, explain=False):
             check = {'title_he': draft['title_he'], 'summary_he': note}
             if (0 < len(note) <= 220 and re.search(r'[א-ת]', note) and numbers_grounded(check, facts)
                     and terminology_grounded(check, facts)):
-                interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
+                from news_source_signals import estimated_amounts_supported
+                if estimated_amounts_supported(facts['title'], facts['source_excerpt'], note):
+                    interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
         elif not rejection and not treasury and not is_macro_story(row):
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
@@ -624,7 +649,9 @@ def translate_public_news(row, *, explain=False):
             interpretation = explanation['interpretation_he'].strip()
             if len(interpretation) > 220:
                 interpretation = ''
-            if interpretation and not terminology_grounded({**draft, 'summary_he': interpretation}, facts):
+            from news_source_signals import estimated_amounts_supported
+            if interpretation and (not terminology_grounded({**draft, 'summary_he': interpretation}, facts)
+                                   or not estimated_amounts_supported(facts['title'], facts['source_excerpt'], interpretation)):
                 interpretation = ''
         review = None
     else:
@@ -638,6 +665,8 @@ def translate_public_news(row, *, explain=False):
     duplicate = 0 if structured_release else _public_duplicate(row, facts)
     result = {**draft, 'id': row['id'], '_public_translation_only': public_translation_only(row) if explain else True,
               'duplicate_of': duplicate}
+    if opinion_hold:
+        result['_source_opinion'] = True
     if review_hint and len(review_hint) <= 220:
         result['_impact_review'] = review_hint
     if unvetoed:

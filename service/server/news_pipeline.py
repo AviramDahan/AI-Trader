@@ -238,6 +238,11 @@ def _notification_subject(row, ticker, company, *, watchlist=False, allow_questi
     from news_public_importance import source_importance
 
     title = row.get("title") or ""
+    from news_event_timing import supplier_bankruptcy_subject
+
+    debtor = supplier_bankruptcy_subject(title)
+    if debtor is not None:
+        return bool(debtor and _headline_verifies_ticker(ticker, company, debtor, watchlist=watchlist))
     _, reason = source_importance(title)
     if reason == "public_quality_opinion_or_promotion" and not allow_question:
         return False
@@ -609,13 +614,14 @@ def _fetch_doj(state: dict[str, Any], at: datetime) -> dict[str, Any]:
             "coverage": "Latest 50 official DOJ press releases per request; no forced ticker assignment"}
 
 
-def _sec_ticker_map(user_agent: str, at: datetime) -> dict[str, list[str]]:
-    allowed: set[str] = set()
-    try:
-        from stock_scanner import load_universe
-        allowed.update(load_universe())
-    except Exception:
-        pass
+def _sec_ticker_map(user_agent: str, at: datetime, *, universe=None) -> dict[str, list[str]]:
+    allowed: set[str] = set(universe or ())
+    if universe is None:
+        try:
+            from stock_scanner import load_universe
+            allowed.update(load_universe())
+        except Exception:
+            pass
     try:
         conn = get_db_connection(); cur = conn.cursor()
         cur.execute("SELECT DISTINCT ticker FROM scanner_trades WHERE status='open' AND is_shadow=0")
@@ -627,7 +633,7 @@ def _sec_ticker_map(user_agent: str, at: datetime) -> dict[str, list[str]]:
     try:
         cached = json.loads(SEC_MAP_CACHE.read_text(encoding="utf-8"))
         all_mapping = cached.get("all_cik_to_tickers")
-        if (_now(at).timestamp() - float(cached["fetched_at"]) < 86400 and all_mapping):
+        if (0 <= _now(at).timestamp() - float(cached["fetched_at"]) < 86400 and all_mapping):
             return {cik: [ticker for ticker in tickers if not allowed or ticker in allowed]
                     for cik, tickers in all_mapping.items()
                     if any(not allowed or ticker in allowed for ticker in tickers)}
@@ -838,7 +844,8 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
     selected, checkpoint, coverage = _priority_tickers(feed_settings()["yahoo_tickers"],
                                                        _loads(state.get("checkpoint_json"), {}))
     watched = {}
-    editorial = watchlist_editorial_enabled()
+    from news_publication_gate import enabled as gate_enabled
+    editorial = watchlist_editorial_enabled() or gate_enabled()
     enrich_releases = require_public_facts()
     if editorial or any(ticker in WATCHLIST_COMPANY_ALIASES for ticker, _ in selected):
         with get_db_connection() as conn:
@@ -859,15 +866,22 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
             successful += 1
             for item in fetched:
                 received += 1
-                verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
-                if not verified and ticker in watched and ticker in WATCHLIST_COMPANY_ALIASES:
+                from news_event_timing import supplier_bankruptcy_subject
+                debtor = supplier_bankruptcy_subject(item['title'])
+                if debtor is not None:
                     verified = _notification_subject(item, ticker, company, watchlist=True)
+                else:
+                    verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
+                    if not verified and ticker in watched and (editorial or ticker in WATCHLIST_COMPANY_ALIASES):
+                        verified = _notification_subject(item, ticker, company, watchlist=True)
                 if not verified:
                     rejected_assignment += 1
                     continue
                 excerpt = _strip_markup(item.get('source_excerpt') or '')[:2000]
                 release = ''
-                related = item.get('provider_tickers') or [ticker]
+                # Only the queried, headline-verified debtor is covered. The
+                # supplier's publisher-related customer tickers are not filers.
+                related = [ticker] if debtor is not None else item.get('provider_tickers') or [ticker]
                 sparse_release = enrich_releases and source_reason({**item, 'source_facts_json': _json({
                     'source_excerpt': excerpt})})
                 watchlist_release = editorial and wire_integration_headline(item['title']) and any(
@@ -875,8 +889,20 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                         and decision(item, symbol, watched[symbol])[0] == 'watchlist_material_fact_missing'
                         for symbol in sorted(watched.keys() & set(related))
                     )
-                if sparse_release or watchlist_release:
-                    candidate = {**item, 'source_excerpt': ''} if sparse_release else item
+                if editorial and not excerpt and not watchlist_release:
+                    from news_source_signals import issuer_action
+                    issuers = {member for value in related
+                               for member in watchlist_issuer_tickers(value, title=item['title'])}
+                    watchlist_release = any(issuer_action(item['title'], lambda part: _headline_verifies_ticker(
+                        symbol, watched[symbol], part, watchlist=True)) for symbol in watched.keys() & issuers)
+                from news_event_timing import clinical_trial_recap
+                # A secondary result recap is held unless the bounded primary
+                # wire verifier establishes the same release. Try that verifier
+                # for fresh wire candidates even when Yahoo has a short summary.
+                from news_quality import unvetoed_public_flow
+                trial_release = (editorial or unvetoed_public_flow()) and clinical_trial_recap(item['title'])
+                if sparse_release or watchlist_release or trial_release:
+                    candidate = {**item, 'source_excerpt': ''} if sparse_release or trial_release else item
                     if key := yahoo_press_release.candidate(candidate):
                         if key not in release_attempts and len(release_attempts) < 3:
                             release_attempts[key] = yahoo_press_release.load(key)
@@ -2088,13 +2114,15 @@ def analyze_news_jobs(limit: int | None = None, analyzer: Callable[[list[dict[st
         NEWS_ANALYSIS_LOCK.release()
 
 
-def _expire_public_news_jobs(cur, stamp, cutoff, day_start):
+def _expire_public_news_jobs(cur, stamp, cutoff, day_start, *, public_only=False):
     """Retire a bounded historical batch without deleting its source records."""
     from news_catchup import CATCHUP_VERSION
 
-    rows = cur.execute("""SELECT j.id job_id,n.id news_id FROM scanner_news_jobs j
+    scope = """AND n.scope IN ('market','universe','watchlist') AND n.signal_id IS NULL
+        AND NOT EXISTS(SELECT 1 FROM scanner_trade_news WHERE news_id=n.id)""" if public_only else ''
+    rows = cur.execute(f"""SELECT j.id job_id,n.id news_id FROM scanner_news_jobs j
         JOIN scanner_news n ON n.id=j.news_id
-        WHERE j.status IN ('pending','retry') AND n.published_at<?
+        WHERE j.status IN ('pending','retry') {scope} AND n.published_at<?
           AND (COALESCE(n.quality_version,0)<>? OR n.published_at<?)
         ORDER BY n.published_at,j.id LIMIT 250""", (cutoff, CATCHUP_VERSION, day_start)).fetchall()
     if not rows:
@@ -2138,7 +2166,6 @@ def _retire_market_jobs_without_publishing_evidence(cur, stamp, cutoff):
 
 def _skip_confirmed_market_copies(rows, current, stamp):
     from news_publication_gate import enabled
-    from news_publication_receipts import already_sent_exact_market_source
     from news_quality import public_translation_only
 
     if not enabled() or not any(public_translation_only(row) for row in rows):
@@ -2148,23 +2175,30 @@ def _skip_confirmed_market_copies(rows, current, stamp):
         cur = conn.cursor()
         _begin_news_ingestion(cur)
         for row in rows:
-            if (not public_translation_only(row) or (row.get('quality_version') or 0) < 0
-                    or row.get('provider') in {None, 'global_voices', 'sec_edgar'}
-                    or not already_sent_exact_market_source(cur, row, current)):
-                retained.append(row)
-                continue
-            cur.execute("""UPDATE scanner_news_jobs SET status='done',last_error='public_news_exact_sent_before_model',
-                updated_at=? WHERE id=? AND status IN ('pending','retry') AND attempts=?
-                AND EXISTS(SELECT 1 FROM scanner_news WHERE id=? AND content_hash=? AND scope='market'
-                    AND ticker IS NULL AND signal_id IS NULL
-                    AND COALESCE(verified_tickers_json,'[]') IN ('[]',''))""",
-                (stamp, row['job_id'], row['attempts'], row['id'], row.get('content_hash')))
-            if cur.rowcount:
-                cur.execute("UPDATE scanner_news SET analysis_status='duplicate_event',updated_at=? WHERE id=?",
-                            (stamp, row['id']))
-            else:
+            if not _retire_exact_copy(cur, row, current, stamp):
                 retained.append(row)
     return retained
+
+
+def _retire_exact_copy(cur, row, current, stamp, confirmed=None):
+    from news_publication_receipts import already_sent_exact_market_source
+    from news_quality import public_translation_only
+
+    if (not public_translation_only(row) or (row.get('quality_version') or 0) < 0
+            or row.get('provider') in {None, 'global_voices', 'sec_edgar'}
+            or not already_sent_exact_market_source(cur, row, current, confirmed=confirmed)):
+        return False
+    cur.execute("""UPDATE scanner_news_jobs SET status='done',last_error='public_news_exact_sent_before_model',
+        updated_at=? WHERE id=? AND status IN ('pending','retry') AND attempts=?
+        AND EXISTS(SELECT 1 FROM scanner_news WHERE id=? AND content_hash=? AND scope='market'
+            AND ticker IS NULL AND signal_id IS NULL
+            AND COALESCE(verified_tickers_json,'[]') IN ('[]',''))""",
+        (stamp, row['job_id'], row['attempts'], row['id'], row.get('content_hash')))
+    if cur.rowcount:
+        cur.execute("UPDATE scanner_news SET analysis_status='duplicate_event',updated_at=? WHERE id=?",
+                    (stamp, row['id']))
+        return True
+    return False
 
 
 def _screen_public_queue(cur, rows, stamp):
@@ -2204,11 +2238,11 @@ def _screen_public_queue(cur, rows, stamp):
     return remaining
 
 
-def _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start):
+def _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start, *, copies_at=None):
     """Sweep a rotating page independent of inference priority."""
     from news_catchup import CATCHUP_VERSION
 
-    rows = [dict(row) for row in cur.execute("""SELECT n.*,j.id job_id
+    rows = [dict(row) for row in cur.execute("""SELECT n.*,j.id job_id,j.attempts
         FROM scanner_news_jobs j JOIN scanner_news n ON n.id=j.news_id
         WHERE j.id>? AND j.status IN ('pending','retry') AND j.next_attempt_at<=?
           AND n.scope IN ('market','universe','watchlist') AND n.signal_id IS NULL
@@ -2216,15 +2250,57 @@ def _screen_pending_public_backlog(cur, stamp, public_cutoff, catchup_start):
         ORDER BY j.id LIMIT ?""", (_public_queue_after_job, stamp, public_cutoff,
                                  CATCHUP_VERSION, catchup_start, _PUBLIC_QUEUE_SCAN_LIMIT))]
     kept = _screen_public_queue(cur, rows, stamp) if rows else []
+    if copies_at:
+        # Avoid re-reading a potentially large receipt history for each item.
+        from news_publication_receipts import history
+        confirmed = None
+        for row in kept:
+            if (row['scope'] == 'market' and not row.get('ticker')
+                    and row.get('verified_tickers_json') in (None, '[]', '')
+                    and not cur.execute('SELECT 1 FROM scanner_trade_news WHERE news_id=? LIMIT 1', (row['id'],)).fetchone()):
+                if confirmed is None:
+                    confirmed = history(cur, copies_at)
+                _retire_exact_copy(cur, row, copies_at, stamp, confirmed)
     next_job = rows[-1]['job_id'] if len(rows) == _PUBLIC_QUEUE_SCAN_LIMIT else 0
     return len(rows) - len(kept), next_job
+
+
+def maintain_offline_queue(at=None):
+    """Run on the feed clock. Never claim a job, contact AI or release an item."""
+    global _public_queue_after_job
+    from ai_routing import enabled, openrouter_fallback_enabled
+    from news_catchup import day_start
+    from news_events.control import active
+    from news_local_backoff import remaining
+    from news_publication_gate import enabled as gated
+    from operation_mode import news_only
+
+    if not (news_only() and gated() and enabled() and not openrouter_fallback_enabled()
+            and remaining() > 0 and not active() and NEWS_ANALYSIS_LOCK.acquire(blocking=False)):
+        return
+    try:
+        current = _now(at)
+        stamp = _z(current)
+        cutoff = _z(current - timedelta(hours=_int_env("STOCK_SCANNER_GENERAL_NEWS_MAX_AGE_HOURS", 6, 1, 24)))
+        start = _z(day_start(current))
+        with get_db_connection() as conn:
+            cur = conn.cursor()
+            _begin_news_ingestion(cur)
+            _expire_public_news_jobs(cur, stamp, cutoff, start, public_only=True)
+            _, next_job = _screen_pending_public_backlog(cur, stamp, cutoff, start, copies_at=current)
+            conn.commit()
+            _public_queue_after_job = next_job
+    finally:
+        NEWS_ANALYSIS_LOCK.release()
 
 
 def _prefer_fresh_public(cur, rows, fresh_cutoff, catchup_slot):
     """Rerank only the bounded public shortlist. Preserve the reserved older slot."""
     from news_publication_gate import decide
 
-    if catchup_slot or len(rows) < 2 or rows[0]['scope'] not in {'market', 'watchlist', 'universe'}:
+    if catchup_slot or len(rows) < 2 or any(
+            row.get('signal_id') or row.get('thesis') or row['scope'] not in {'market', 'watchlist', 'universe'}
+            for row in rows):
         return rows
 
     watched = [(r['ticker'], r['company']) for r in cur.execute(
@@ -2232,13 +2308,13 @@ def _prefer_fresh_public(cur, rows, fresh_cutoff, catchup_slot):
             r['scope'] == 'watchlist' for r in rows) else []
 
     def rank(row):
-        if row['published_at'] < fresh_cutoff or row.get('signal_id') or row.get('thesis'):
-            return 0
         topic = {'market': 'market_news', 'watchlist': 'watchlist_news', 'universe': 'stock_news'}.get(row['scope'])
         if not topic:
             return 0
         verdict = decide(row, topic, watched=watched)
-        return {'direct': 3, 'specialist': 3, 'digest': 2}.get(verdict.disposition, 1)
+        fresh = 5 if row['published_at'] >= fresh_cutoff else 0
+        score = {'direct': 3, 'specialist': 3, 'digest': 2}.get(verdict.disposition, 1)
+        return fresh + score + int(score > 1 and topic == 'watchlist_news')
 
     return sorted(rows, key=rank, reverse=True)
 
@@ -2610,7 +2686,8 @@ def _persist_news_analysis(cur, rows, results, current, stamp, at):
             if not personal_route:
                 continue
             row['_personal_route_only'] = True
-        if unvetoed and (reason := public_noise_reason(row)):
+        if unvetoed and (reason := public_noise_reason(row) or
+                         ('public_news_quoted_opinion' if result.get('_source_opinion') else None)):
             cur.execute("UPDATE scanner_news_jobs SET last_error=? WHERE id=?", (reason, row['job_id']))
             audit(cur, row, result, reason=reason, at=stamp)
             continue

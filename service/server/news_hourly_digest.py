@@ -261,6 +261,12 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
 
     required = _required(row)
     decision = publication_decision(cur, row, kind, tickers)
+    if decision is not None:
+        from news_source_signals import estimated_amounts_supported
+        from news_quality import source_facts
+        facts = source_facts(row)
+        if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], str(title or '') + '\n' + str(detail or '')):
+            return False
     if decision is not None and decision.reason == 'confirmed_urgent_issuer_release':
         required = False
     gated_digest = decision is not None and decision.disposition == 'digest'
@@ -790,6 +796,11 @@ def _delivery_content(conn, row, now):
 
             symbols = supported_symbols(n['title'], article['tickers'], lambda t: _company_for_ticker(conn.cursor(), t))
             article = {**article, 'title': clear_target_comparison(article['title']), 'tickers': symbols}
+        from news_source_signals import estimated_amounts_supported
+        from news_quality import source_facts
+        facts = source_facts(n)
+        if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], article['title']):
+            continue
         guard_enabled = require_facts()
         if guard_enabled and message_reason(n, article['title']):
             continue
@@ -860,6 +871,8 @@ def _delivery_content(conn, row, now):
         parents[article['news_id']] = anchor
         receipt = {key: article[key] for key in ('news_id', 'version', 'title', 'tickers')}
         receipt['published_copy'] = published_copy
+        if 'display_stock_impact' in article:
+            receipt['display_stock_impact'] = article['display_stock_impact']
         prior.append((story, receipt))
         included.append(receipt)
         if proof:

@@ -22,10 +22,10 @@ from news_quality import source_facts
 from news_report_routing import has_financial_values, has_reported_results
 from news_topic_materiality import market_has_material_fact, tariff_proposal
 
-VERSION = 'source-publication-v17'
+VERSION = 'source-publication-v18'
 COMPATIBLE_DIGEST_VERSIONS = frozenset({
     'source-publication-v11', 'source-publication-v12', 'source-publication-v13', 'source-publication-v14',
-    'source-publication-v15', 'source-publication-v16', VERSION,
+    'source-publication-v15', 'source-publication-v16', 'source-publication-v17', VERSION,
 })
 FLAG = 'TELEGRAM_NEWS_PUBLICATION_GATE_ENABLED'
 PUBLIC_TOPICS = BROAD_TYPES | {'watchlist_news'}
@@ -346,6 +346,10 @@ def decide(row, topic, *, watched=()):
         if disposition == 'direct' and provider in YAHOO_PROVIDERS:
             disposition = 'digest'
         return Decision(disposition, topic, reason, evidence, event_status)
+
+    from news_source_signals import incident
+    if topic in BROAD_TYPES and (event := incident(title, excerpt)):
+        return decision('direct', event, title, 'reported_disruption')
 
     if topic in BROAD_TYPES and not excerpt and not _UNCERTAINTY.search(title):
         if acquisition(title):

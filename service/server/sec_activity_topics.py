@@ -213,6 +213,7 @@ def _insider_text(transactions, accepted):
         key = (tuple(sorted(o['cik'] for o in tx['owners'])), traded, tx['security'], code, quantity, price)
         selected.setdefault(key, tx)
     lines = []
+    last_seller = None
     for key, tx in selected.items():
         _, traded, _, code, quantity, price = key
         action = 'רכישה' if code == 'P' else 'מכירה'
@@ -222,6 +223,12 @@ def _insider_text(transactions, accepted):
             owner_line = 'מדווחים במשותף\n' + owner_line
             if len(owners) > 3:
                 owner_line += f'\nועוד {len(owners) - 3} מדווחים'
+        # Multiple execution prices for the same seller are common on Form 4.
+        # Keep separate lots, prices and dates. Never infer a combined holding.
+        seller = (key[0], owner_line, traded, tx['security'], tx.get('ownership')) if code == 'S' else None
+        if seller and seller == last_seller:
+            owner_line = 'אותו מדווח' if len(tx['owners']) == 1 else 'אותם מדווחים'
+        last_seller = seller
         qualifier = ' · תוכנית 10b5-1 דווחה' if tx.get('plan_10b5_1') is True else ''
         price_text = f' × {_display_number(price)} למניה' if price else ''
         line = f'• {action} · {traded.isoformat()}{qualifier}\n{owner_line}\n{_display_number(quantity)} מניות{price_text}'
@@ -274,7 +281,8 @@ def enqueue(job, evidence, transactions, now, conn):
     stamp = accepted.astimezone(ZoneInfo('Asia/Jerusalem')).strftime('%d/%m/%Y %H:%M')
     message = f'{heading}\n{company} · {", ".join(tickers[:3])}\n\n{details}\nדווח ל־SEC ב־{stamp} (שעון ישראל)'
     from news_notice_importance import SEC_IMPORTANCE, add_importance
-    message = add_importance(message, SEC_IMPORTANCE[event_type])
+    if event_type != 'ownership_activity':
+        message = add_importance(message, SEC_IMPORTANCE[event_type])
     payload = json.dumps({'version': 1, 'thread': thread, 'accepted_at': job['accepted_at'], 'text': message})
     if event_type == 'buyback_activity':
         # A later filing can repeat the same reported period and amount.

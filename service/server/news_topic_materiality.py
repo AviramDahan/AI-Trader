@@ -161,6 +161,9 @@ def market_has_material_fact(title, excerpt):
     title = ' '.join(str(title or '').split())[:1000]
     if _OPINION.search(title) or (_RECESSION_CLAIM.search(title) and not _RECESSION_EVIDENCE.search(title)):
         return False
+    from news_source_signals import incident
+    if incident(title, excerpt):
+        return True
     if releases(title, excerpt):
         return True
     if reported_activity_release(title) or reported_liquidity_operation(title):

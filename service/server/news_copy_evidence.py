@@ -59,6 +59,11 @@ def copy_feedback(title, excerpt, text):
     """Return repair instructions, never a guessed event, actor or number."""
     text = CONTROLS.sub('', text).strip()
     source = title + ' ' + excerpt
+    if (re.search(r'\bsuppliers?\b', title, re.I)
+            and not re.search(r'\bskepti(?:c|cal|cs|cism)\b', source, re.I)
+            and re.search(r'(?<!\w)ספקנ(?:י|ים|יות|ית)(?!\w)', text)):
+        return ('Translate supplier as ספק or ספקית, suppliers as ספקים or ספקיות; '
+                'keep the supplier, its customers, and their actions distinct, without inventing names.')
     if re.search(r'\breinvest(?:ed|ing|ment)?\b', source, re.I) and re.search(
             r'ש(?:שיקמו|שקמו|שוקמו) (?:את )?ה?דיבידנד', text):
         return 'Use השקיעו מחדש for reinvested dividends. Keep each return tied to its period.'
