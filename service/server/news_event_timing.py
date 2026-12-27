@@ -398,16 +398,51 @@ _DIVIDEND_ACTION = re.compile(
     r'(?:(?:its|a|the|regular|special|cash|common|stock) ){0,4}'
     r'(?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:cash |common stock )?'
     r'dividend\b(?! (?:yield|growth|forecast|policy|payout ratio|streak|outlook)\b)', re.I)
-_DIVIDEND_PERCENT = re.compile(r'(?: (?:by )?\d+(?:\.\d+)?%)?', re.I)
-_DIVIDEND_ROLE = re.compile(r',? (?:(?P<hint>up|down) )?(?P<role>from|to|of|at) (?=\$)', re.I)
-# A comma followed by digits must be part of a complete thousands group.
-# Never accept a numeric prefix of malformed money as a smaller dividend.
+_DIVIDEND_PERCENT = re.compile(r'(?: (?:by )?\d+(?:\.\d+)?(?:%| percent\b))?', re.I)
+_DIVIDEND_ROLE = re.compile(
+    r',? (?:(?P<hint>up|down) )?(?P<role>from|to|of|at|by) '
+    r'(?=[$€£¥\d]|\.\d|[A-Z]{1,3}\$|[A-Z]{3} [.\d])', re.I)
+# Only adjacent, explicitly denominated amounts are comparable. A comma
+# followed by digits belongs to a complete thousands group or is ambiguous.
 _DIVIDEND_MONEY = re.compile(
-    r'\$\s*(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)'
-    r'(?!\w|[.,]\d)(?: (?:per|a) (?:common )?share)?', re.I)
+    r'(?:(?P<prefix>[A-Z]{0,3}\$|€|£|¥|[A-Z]{3}) *)?'
+    r'(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)'
+    r'(?![\d%]|[.,]\d)'
+    r'(?: *(?P<unit>¢|(?:(?:U\.?S\.?|euro|Canadian) )?cents?\b|'
+    r'(?:(?:U\.?S\.?|Canadian) )?dollars?\b|USD\b|CAD\b|EUR\b|GBP\b|AUD\b))?'
+    r'(?!\w|¢)(?: (?:per|a) (?:common )?share)?', re.I)
 _DIVIDEND_TIME = re.compile(rf'(?:,? (?:on (?P<when>{_DATE})|(?P<today>today)))?', re.I)
 _BOARD = re.compile(r"(?:(?:its|the) board(?: of directors)?)(?: has)? $", re.I)
 _HISTORY = re.compile(r'\b(?:(?:this|last) year|in 20\d\d|\d+ (?:straight |consecutive )?years)\b', re.I)
+
+
+@dataclass(frozen=True)
+class _DividendAmount:
+    currency: str
+    value: Decimal
+
+
+def _dividend_amount(match):
+    # Treat unqualified dollars and cents alike in this US equity feed.
+    # Never convert currencies or infer a per-share amount from a percentage.
+    prefix = (match['prefix'] or '').upper()
+    unit = (match['unit'] or '').upper().replace('.', '')
+    if not prefix and not unit:
+        return None
+    currencies = {'$': 'USD', 'US$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY',
+                  'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD'}
+    currency = currencies.get(prefix, prefix)
+    cents = unit == '¢' or unit.endswith(('CENT', 'CENTS'))
+    if unit:
+        qualifier = unit.split()[0]
+        suffix = {'US': 'USD', 'CANADIAN': 'CAD', 'EURO': 'EUR'}.get(qualifier, qualifier)
+        if qualifier in {'CENT', 'CENTS', '¢', 'DOLLAR', 'DOLLARS'}:
+            suffix = currency or 'USD'
+        if currency and currency != suffix:
+            return None
+        currency = suffix
+    value = Decimal(match['value'].replace(',', ''))
+    return _DividendAmount(currency, value / 100 if cents else value)
 
 
 @dataclass(frozen=True)
@@ -416,7 +451,8 @@ class _Dividend:
     symbol: str | None
     frequency: str
     direction: int | None  # None = unspecified, zero = explicitly unchanged
-    amount: Decimal | None
+    amount: _DividendAmount | None
+    prior: _DividendAmount | None
     dates: tuple[date | None, ...]
     fresh_language: bool
 
@@ -427,7 +463,7 @@ def _dividend_terms(text, action):
     values = {}
     direction = 1 if action['up'] else -1 if action['down'] else None
     while role := _DIVIDEND_ROLE.match(text, pos):
-        key = 'prior' if role['role'].lower() == 'from' else 'current'
+        key = {'from': 'prior', 'by': 'delta'}.get(role['role'].lower(), 'current')
         money = _DIVIDEND_MONEY.match(text, role.end())
         if not money or key in values:
             return None
@@ -436,17 +472,26 @@ def _dividend_terms(text, action):
             if key != 'prior' or direction not in (None, hint):
                 return None
             direction = hint
-        values[key] = Decimal(money['value'].replace(',', ''))
+        amount = _dividend_amount(money)
+        if amount is None:
+            return None
+        values[key] = amount
         pos = money.end()
-    current, prior = values.get('current'), values.get('prior')
+    # A change in cents is not the new payout. Check it only when the
+    # source provides enough monetary terms, never synthesize a missing leg.
+    current, prior, delta = values.get('current'), values.get('prior'), values.get('delta')
+    if len({amount.currency for amount in values.values()}) > 1:
+        return None
     if prior is not None:
         if current is None:
             return None
-        change = (current > prior) - (current < prior)
+        if delta and abs(current.value - prior.value) != delta.value:
+            return None
+        change = (current.value > prior.value) - (current.value < prior.value)
         if direction not in (None, change):
             return None
         direction = change
-    return current, direction, _DIVIDEND_TIME.match(text, pos)
+    return current, prior, direction, _DIVIDEND_TIME.match(text, pos)
 
 
 def _dividend_claim(text, published):
@@ -467,7 +512,7 @@ def _dividend_claim(text, published):
     parsed = _dividend_terms(text, action)
     if parsed is None:
         return None
-    amount, direction, terms = parsed
+    amount, prior, direction, terms = parsed
     dates = []
     for part in (subject, statement, terms):
         if part:
@@ -487,7 +532,7 @@ def _dividend_claim(text, published):
     immediate = bool(relative or subject['today'] or terms['today'] or
                      (statement and (statement['today'] or statement['event_today'])))
     return _Dividend(issuer, subject['symbol'], (action['frequency'] or '').lower(),
-                     direction, amount, tuple(dates), immediate)
+                     direction, amount, prior, tuple(dates), immediate)
 
 
 def _dividend_recap(row, title, excerpts):
@@ -535,6 +580,7 @@ def _dividend_recap(row, title, excerpts):
         return True
     for values in ({f.direction for f in facts if f.direction is not None},
                    {f.amount for f in facts if f.amount is not None},
+                   {f.prior for f in facts if f.prior is not None},
                    {f.frequency for f in facts if f.frequency}):
         if len(values) > 1:
             return True

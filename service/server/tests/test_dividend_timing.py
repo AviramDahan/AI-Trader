@@ -158,3 +158,58 @@ def test_headline_amount_roles(news, terms, allowed):
 def test_unchanged_pair_cannot_confirm_raise(news):
     row = story(lead='Mastercard today declared a quarterly dividend of $1 from $1.')
     assert public_noise_reason(row)
+
+
+PAIR = TITLE.replace('to $1', 'from $0.87 to $1')
+
+
+@pytest.mark.parametrize('title, terms, allowed', [
+    (TITLE, 'of 87 cents per share, payable February 9', False),
+    (TITLE, 'of 100 cents per share, payable February 9', True),
+    (PAIR, 'from $0.50 to $1', False),
+    (PAIR, 'from 87 cents to $1', True),
+    (PAIR, 'to 100 cents from 50 cents', False),
+    (PAIR, 'to 100 cents from 87 cents', True),
+])
+def test_dividend_units_in_queue(news, isolated, title, terms, allowed):
+    lead = f'Mastercard today declared a quarterly dividend {terms}.'
+    text = HE if title == TITLE else HE.replace('ל-1 דולר', 'מ-0.87 דולר ל-1 דולר')
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), story(title, lead), 'stock-news:1:v1',
+                                  'stock_news', text, NOW, title=text, tickers=('MA',))) == allowed
+
+
+@pytest.mark.parametrize('prior, same', [
+    ('87 cents', True), ('87¢', True), ('USD 0.87', True), ('87 US cents', True),
+    ('86.5 cents', False), ('50¢', False), ('€0.87', False), ('CAD 0.87', False),
+])
+@pytest.mark.parametrize('order', ['from {} to $1', 'to 100 cents from {}'])
+def test_prior_currency_and_order(news, prior, same, order):
+    lead = 'Mastercard today raised its quarterly dividend ' + order.format(prior) + '.'
+    assert (public_noise_reason(story(PAIR, lead)) is None) == same
+
+
+@pytest.mark.parametrize('terms, allowed', [
+    ('by 13 cents to $1', True), ('by 13 cents to 87 cents', False),
+    ('by 13 cents from $0.87 to $1', True), ('by 12 cents from $0.87 to $1', False),
+    ('by 15 percent to 87 cents', False), ('by 15 percent to $1', True),
+    ('by 15% to 100 cents', True), ('by 15% to 87 cents', False),
+    ('to USD 1.00', True), ('to 1 dollar', True), ('to 1.00 USD', True),
+    ('to $1.00 CAD', False), ('to C$1', False), ('to €1', False),
+    ('to 100 euro cents', False), ('to 100¢ on December 1, 2026', False),
+    ('to 100 cents from $1.25', False), ('to 100 cents from 100 cents', False),
+    ('to 100 cents from 87 cents per share, payable in January', True),
+])
+def test_units_and_context(news, terms, allowed):
+    lead = f'Mastercard today raised its quarterly dividend {terms}.'
+    assert (public_noise_reason(story(lead=lead)) is None) == allowed
+
+
+def test_prior_evidence_is_scoped(news):
+    lead = 'Mastercard today raised its quarterly dividend from 87 cents to $1.'
+    peer = ' Visa today raised its dividend from 50 cents to 78 cents.'
+    assert not public_noise_reason(story(PAIR, lead + peer))
+    assert public_noise_reason(story(PAIR, lead.replace('quarterly', 'annual')))
+    assert public_noise_reason(story(lead=lead, source_excerpt=lead.replace('87 cents', '50 cents')))
+    assert not public_noise_reason(story(PAIR, 'Mastercard today raised its quarterly dividend to $1.'))
+    assert public_noise_reason(story(PAIR.replace('$0.87', '50 cents'), lead))
