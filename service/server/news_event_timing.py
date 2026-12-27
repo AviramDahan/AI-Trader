@@ -392,6 +392,221 @@ def _dated_filing_is_old(debtor, excerpt, published_at, title_date=None):
     return bool(dates and all(d is not None and (published - d).days >= 2 for d in dates))
 
 
+_DIVIDEND_ACTION = re.compile(
+    r'\b(?:(?P<up>raise[sd]|boosts|boosted|increase[sd]|hike[sd])|'
+    r'(?P<down>cuts?|reduce[sd]|lowers|lowered)|declare[sd]|announce[sd]) '
+    r'(?:(?:its|a|the|regular|special|cash|common|stock) ){0,4}'
+    r'(?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:cash |common stock )?'
+    r'dividend\b(?! (?:yield|growth|forecast|policy|payout ratio|streak|outlook)\b)', re.I)
+_DIVIDEND_PERCENT = re.compile(r'(?: (?:by )?\d+(?:\.\d+)?(?:%| percent\b))?', re.I)
+# Bind comparison words to the immediately following prior payout only.
+# Direction and money roles are independent: "previously" asserts no change sign.
+_DIVIDEND_ROLE = re.compile(
+    r',? (?:'
+    r'(?P<role>to|of|at|by)|'
+    r'(?:(?:an? )?(?:(?P<up>up|increase|rise|hike|boost)|'
+    r'(?P<down>down|decrease|reduction|cut|drop)) )?'
+    r'(?:(?:(?:from|over) )?(?:the )?(?:previous|prior)'
+    r'(?: (?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:dividend|payout|rate) of)?|'
+    r'previously|from|(?P<over>over))'
+    r') (?=[$€£¥\d]|\.\d|[A-Z]{1,3}\$|[A-Z]{3} [.\d])', re.I)
+# Only adjacent, explicitly denominated amounts are comparable. A comma
+# followed by digits belongs to a complete thousands group or is ambiguous.
+_DIVIDEND_MONEY = re.compile(
+    r'(?:(?P<prefix>[A-Z]{0,3}\$|€|£|¥|[A-Z]{3}) *)?'
+    r'(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)'
+    r'(?![\d%]|[.,]\d)'
+    r'(?: *(?P<unit>¢|(?:(?:U\.?S\.?|euro|Canadian) )?cents?\b|'
+    r'(?:(?:U\.?S\.?|Canadian) )?dollars?\b|USD\b|CAD\b|EUR\b|GBP\b|AUD\b))?'
+    r'(?!\w|¢)(?: (?:per|a) (?:common )?share)?', re.I)
+_DIVIDEND_TIME = re.compile(rf'(?:,? (?:on (?P<when>{_DATE})|(?P<today>today)))?', re.I)
+_BOARD = re.compile(r"(?:(?:its|the) board(?: of directors)?)(?: has)? $", re.I)
+_HISTORY = re.compile(r'\b(?:(?:this|last) year|in 20\d\d|\d+ (?:straight |consecutive )?years)\b', re.I)
+
+
+@dataclass(frozen=True)
+class _DividendAmount:
+    currency: str
+    value: Decimal
+
+
+def _dividend_amount(match):
+    # Treat unqualified dollars and cents alike in this US equity feed.
+    # Never convert currencies or infer a per-share amount from a percentage.
+    prefix = (match['prefix'] or '').upper()
+    unit = (match['unit'] or '').upper().replace('.', '')
+    if not prefix and not unit:
+        return None
+    currencies = {'$': 'USD', 'US$': 'USD', '€': 'EUR', '£': 'GBP', '¥': 'JPY',
+                  'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD'}
+    currency = currencies.get(prefix, prefix)
+    cents = unit == '¢' or unit.endswith(('CENT', 'CENTS'))
+    if unit:
+        qualifier = unit.split()[0]
+        suffix = {'US': 'USD', 'CANADIAN': 'CAD', 'EURO': 'EUR'}.get(qualifier, qualifier)
+        if qualifier in {'CENT', 'CENTS', '¢', 'DOLLAR', 'DOLLARS'}:
+            suffix = currency or 'USD'
+        if currency and currency != suffix:
+            return None
+        currency = suffix
+    value = Decimal(match['value'].replace(',', ''))
+    return _DividendAmount(currency, value / 100 if cents else value)
+
+
+@dataclass(frozen=True)
+class _Dividend:
+    issuer: str
+    symbol: str | None
+    frequency: str
+    direction: int | None  # None = unspecified, zero = explicitly unchanged
+    amount: _DividendAmount | None
+    prior: _DividendAmount | None
+    dates: tuple[date | None, ...]
+    fresh_language: bool
+
+
+def _dividend_terms(text, action):
+    # Parse adjacent terms by their roles, independent of reporting order.
+    pos = _DIVIDEND_PERCENT.match(text, action.end()).end()
+    values = {}
+    direction = 1 if action['up'] else -1 if action['down'] else None
+    while role := _DIVIDEND_ROLE.match(text, pos):
+        if role['over'] and not (role['up'] or role['down']):
+            break  # Bare "over" can describe a bound, not a prior payment.
+        label = (role['role'] or 'prior').lower()
+        key = {'prior': 'prior', 'by': 'delta'}.get(label, 'current')
+        if (role['frequency'] and action['frequency']
+                and role['frequency'].lower() != action['frequency'].lower()):
+            return None
+        money = _DIVIDEND_MONEY.match(text, role.end())
+        if not money or key in values:
+            return None
+        if role['up'] or role['down']:
+            hint = 1 if role['up'] else -1
+            if direction not in (None, hint):
+                return None
+            direction = hint
+        amount = _dividend_amount(money)
+        if amount is None:
+            return None
+        values[key] = amount
+        pos = money.end()
+    # A change in cents is not the new payout. Check it only when the
+    # source provides enough monetary terms, never synthesize a missing leg.
+    current, prior, delta = values.get('current'), values.get('prior'), values.get('delta')
+    if len({amount.currency for amount in values.values()}) > 1:
+        return None
+    if prior is not None:
+        if current is None:
+            return None
+        if delta and abs(current.value - prior.value) != delta.value:
+            return None
+        change = (current.value > prior.value) - (current.value < prior.value)
+        if direction not in (None, change):
+            return None
+        direction = change
+    return current, prior, direction, _DIVIDEND_TIME.match(text, pos)
+
+
+def _dividend_claim(text, published):
+    """Bind time to the declaration predicate, never to record/payment clauses."""
+    action = _DIVIDEND_ACTION.search(text)
+    if not action:
+        return None
+    prefix = text[:action.start()]
+    if _BOARD.search(prefix):
+        prefix = _BOARD.sub('it ' if re.search(r'\b(?:said|announced)\b', prefix, re.I) else '', prefix)
+    statement = _STATEMENT.search(prefix)
+    if statement:
+        prefix = prefix[:statement.start()] + ' '
+    subject = _SUBJECT.fullmatch(_AUXILIARY.sub('', prefix))
+    if not subject or _NARRATION.search(subject['issuer']):
+        return None
+    issuer = re.sub(r' (?:incorporated|corporation|corp\.?|ltd\.?)$', '', subject['issuer'].casefold())
+    parsed = _dividend_terms(text, action)
+    if parsed is None:
+        return None
+    amount, prior, direction, terms = parsed
+    dates = []
+    for part in (subject, statement, terms):
+        if part:
+            for name, value in part.groupdict().items():
+                if value and name in ('date', 'before', 'event_date', 'when'):
+                    dates.append(_date(value, published) if published else None)
+                if value and name in ('today', 'event_today'):
+                    dates.append(published)
+    # A relative past interval contradicts a same-day claim even when the
+    # publication is new. Never derive a calendar date from a vague interval.
+    if re.match(rf' (?:yesterday|last (?:week|month|year)|in {_MONTH}|\d+ (?:days|weeks|months) ago)\b',
+                text[terms.end():], re.I):
+        dates.append(None)
+    relative = (subject['relative'] or '').casefold()
+    if relative in ('today', 'this morning', 'this afternoon'):
+        dates.append(published)
+    immediate = bool(relative or subject['today'] or terms['today'] or
+                     (statement and (statement['today'] or statement['event_today'])))
+    return _Dividend(issuer, subject['symbol'], (action['frequency'] or '').lower(),
+                     direction, amount, prior, tuple(dates), immediate)
+
+
+def _dividend_recap(row, title, excerpts):
+    title = ' '.join(title.split())
+    action = _DIVIDEND_ACTION.search(title)
+    if not action:
+        return False
+    try:
+        published = date.fromisoformat(str(row.get('published_at'))[:10])
+    except ValueError:
+        published = None
+    claim = _dividend_claim(title, published)
+    if not claim:
+        return (_dividend_terms(title, action) is None
+                or bool(re.search(r'\b(?:just|today|now)\b', title[:action.start()], re.I)))
+    tail = title[action.end():]
+    comparison = re.search(r'\b(?:but|while|versus|compared)\b', tail, re.I)
+    first_clause = tail[:comparison.start()] if comparison else tail
+    if not claim.fresh_language and not claim.dates and _HISTORY.search(first_clause):
+        return False  # Existing streak / explicitly period-framed analysis rules apply.
+    historical = bool(comparison and not claim.fresh_language and published and claim.dates
+                      and all(d and d < published for d in claim.dates))
+    facts = [claim]
+    for excerpt in set(filter(None, excerpts)):
+        body = ' '.join(excerpt.split())
+        if _verified_wire(row):
+            body = _WIRE_LOCATION.sub('', body)
+        # Preserve month and issuer abbreviations when splitting evidence.
+        body = re.sub(rf'\b({_MONTH}|Inc|Corp|Ltd)\.(?= )', r'\1', body, flags=re.I)
+        for sentence in _STOP.split(body):
+            if not _DIVIDEND_ACTION.search(sentence):
+                continue
+            fact = _dividend_claim(sentence, published)
+            if not fact:
+                return True
+            if fact.issuer != claim.issuer:
+                # A separately named peer in a comparison cannot date our issuer.
+                if (comparison and fact.issuer and re.search(
+                        rf'(?<!\w){re.escape(fact.issuer)}(?!\w)', tail[comparison.end():], re.I)
+                        and (not fact.symbol or fact.symbol.upper() != str(row.get('ticker')).upper())):
+                    continue
+                return True
+            facts.append(fact)
+    if not _symbols_agree(row, *(f.symbol for f in facts)):
+        return True
+    for values in ({f.direction for f in facts if f.direction is not None},
+                   {f.amount for f in facts if f.amount is not None},
+                   {f.prior for f in facts if f.prior is not None},
+                   {f.frequency for f in facts if f.frequency}):
+        if len(values) > 1:
+            return True
+    dates = [d for f in facts for d in f.dates]
+    if dates:
+        expected = claim.dates[0] if historical else published
+        return not expected or any(d != expected for d in dates)
+    # An undated present-tense bulletin is distinct from a retrospective.
+    return claim.fresh_language or action[0].split()[0].casefold() not in {
+        'raises', 'boosts', 'increases', 'hikes', 'cuts', 'reduces', 'lowers', 'declares', 'announces'}
+
+
 def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
@@ -405,6 +620,8 @@ def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
+    if _dividend_recap(row, title, (excerpt, retained_excerpt)):
+        return 'public_news_dividend_recap_without_new_declaration'
     guidance = guidance_claim(title)
     if guidance and not _guidance_evidence(guidance, row, (excerpt, retained_excerpt)):
         return 'public_news_guidance_recap_without_new_release'

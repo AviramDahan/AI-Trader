@@ -62,6 +62,10 @@ def copy_feedback(title, excerpt, text):
     """Return repair instructions, never a guessed event, actor or number."""
     text = CONTROLS.sub('', text).strip()
     source = title + ' ' + excerpt
+    if (re.search(r'\bdividend\b', title, re.I)
+            and re.search(r'(?:רק כעת|זה עתה|הרגע|ממש עכשיו)\s+(?:העל|הגדיל|הפחית|קיצ|הכריז)', text)
+            and not re.search(r'\b(?:just|now)\s+(?:raised|boosted|increased|hiked|cut|reduced|declared|announced)\b', title, re.I)):
+        return 'Do not add immediate recency to a dividend event. Preserve the source period.'
     if (re.search(r'\bsuppliers?\b', title, re.I)
             and not re.search(r'\bskepti(?:c|cal|cs|cism)\b', source, re.I)
             and re.search(r'(?<!\w)ספקנ(?:י|ים|יות|ית)(?!\w)', text)):
