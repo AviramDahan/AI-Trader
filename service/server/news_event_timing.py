@@ -101,7 +101,8 @@ _CURRENCY = r'USD |EUR |[$€£]'
 _DIGITS = r'\d+(?:,\d{3})*(?:\.\d+)?'
 _UNIT = r'%| ?(?:billion|million|bn|[mb])\b'
 _NUMBER = re.compile(rf'(?P<currency>{_CURRENCY})?(?P<n>{_DIGITS})(?P<unit>{_UNIT})?', re.I)
-_RANGE = re.compile(r' to | and | *[-–—] *', re.I)
+_BAND_SEPARATOR = r' and | *[-–—] *'
+_RANGE = re.compile(rf' to |{_BAND_SEPARATOR}', re.I)
 _SCALE = {'billion': 9, 'bn': 9, 'b': 9, 'million': 6, 'm': 6}
 
 
@@ -126,9 +127,13 @@ def _values(text):
 # Keep action time inside the fact. Neither a reason nor a comparison
 # can supply a missing date for the current revision.
 _SCALAR = rf'(?:{_CURRENCY})?{_DIGITS}(?:{_UNIT})?'
-_BAND = rf'{_SCALAR}(?:(?:{_RANGE.pattern}){_SCALAR})?'
+_PAIR = rf'{_SCALAR}(?:{_RANGE.pattern}){_SCALAR}'
+_BAND = rf'(?:{_PAIR}|{_SCALAR})'
+# Reserve "to" for the role boundary unless four endpoints establish two
+# ranges. This preserves the existing "from point to low to high" reading.
+_PRIOR = rf'(?:{_PAIR}(?= to {_PAIR})|{_SCALAR}(?:(?:{_BAND_SEPARATOR}){_SCALAR})?)'
 _TERMS = re.compile(
-    rf'(?P<today> today\b)?(?: from (?P<prior>{_SCALAR})(?= to ))?'
+    rf'(?P<today> today\b)?(?: from (?P<prior>{_PRIOR})(?= to ))?'
     rf'(?: (?P<mode>to between|between|to|by) (?:a range of )?(?P<amount>{_BAND})'
     rf'(?: from (?P<previous>{_BAND}))?)?'
     rf'(?: (?:on )?(?P<when>{_DATE})| (?P<post>today))?', re.I)
