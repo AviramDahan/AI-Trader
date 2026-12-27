@@ -1,0 +1,111 @@
+"""Public dividend fixtures only. All queue writes use temporary SQLite."""
+import json
+from datetime import datetime, timezone
+
+import pytest
+
+from news_hourly_digest import queue_or_send
+from news_public_noise import public_noise_reason
+from news_publication_gate import decide
+from news_public_facts import message_reason
+from test_news_editorial_resilience import news
+from test_sec_intelligence import isolated
+
+
+TITLE = 'Mastercard Just Raised Its Quarterly Dividend to $1 but Visa Is Growing Its Payout Faster'
+HE = 'Mastercard רק כעת העלתה את הדיבידנד הרבעוני שלה ל-1 דולר, אך Visa מגדילה את התשלום שלה מהר יותר'
+NOW = datetime(2026, 12, 27, 16, 51, 47, tzinfo=timezone.utc)
+LEAD = 'Mastercard (NYSE: MA) today raised its quarterly dividend from $0.87 to $1 per share.'
+OLD = 'On December 1, 2026, Mastercard declared a quarterly dividend of $1 per share, payable February 9, 2027 to holders of record January 8, 2027.'
+
+
+@pytest.fixture(autouse=True)
+def shared_general_topic(monkeypatch):
+    monkeypatch.setenv('TELEGRAM_STOCK_NEWS_THREAD_ID', '21')
+
+
+def story(title=TITLE, lead='', **kw):
+    return dict(dict(id=1, ticker='MA', scope='universe', provider='yahoo_priority',
+                     publisher='24/7 Wall St.', title=title, headline_only=int(not lead),
+                     url='https://finance.yahoo.com/markets/stocks/articles/mastercard-just-raised-quarterly-dividend-140731715.html',
+                     source_kind='headline_summary' if lead else 'headline_metadata',
+                     source_facts_json=json.dumps({'source_excerpt': lead}),
+                     published_at='2026-12-27T14:07:31Z'), **kw)
+
+
+@pytest.mark.parametrize('lead, allowed', [
+    ('', False), (OLD, False), (LEAD, True),
+    (LEAD.replace('today', 'on December 27, 2026'), True),
+    (LEAD.replace('today', 'on December 1, 2026'), False),
+    (LEAD.replace('today ', '').replace('per share.', 'per share, payable today.'), False),
+    ('Mastercard raised its dividend to $1. The date of record is December 27, 2026.', False),
+    ('Visa today raised its quarterly dividend to $1.', False),
+    (LEAD.replace('NYSE: MA', 'NYSE: V'), False),
+    (LEAD.replace('to $1', 'to $1.25'), False),
+    (LEAD.replace('raised', 'cut'), False),
+    (LEAD.replace('today', 'on December 28, 2026'), False),
+])
+def test_dividend_delivery(news, isolated, lead, allowed):
+    row = story(lead=lead)
+    with isolated() as conn:
+        queued = queue_or_send(conn.cursor(), row, 'stock-news:1:v1', 'stock_news', HE,
+                               NOW, title=HE, tickers=('MA',))
+        assert bool(queued) == allowed
+    assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed
+
+
+@pytest.mark.parametrize('direct, retained', [(LEAD, OLD), (OLD, LEAD)])
+def test_conflicting_sources(news, direct, retained):
+    assert public_noise_reason(story(lead=retained, source_excerpt=direct, provider='scanner_yahoo'))
+
+
+def test_not_issuer_specific(news):
+    row = story('Orchid Just Boosted Its Annual Dividend to $2 While Cedar Offers a Higher Yield', ticker='ORC')
+    assert public_noise_reason(row)
+    assert not public_noise_reason(dict(row, source_excerpt='Orchid today boosted its annual dividend to $2.'))
+    assert public_noise_reason(dict(row, published_at=None, source_excerpt='Orchid today boosted its annual dividend to $2.'))
+
+
+@pytest.mark.parametrize('title', [
+    'Mastercard declares a quarterly cash dividend of $1 per share',
+    'Mastercard today increased its quarterly dividend to $1',
+    'On December 27, 2026, Mastercard raised its dividend to $1',
+    'Mastercard raised its dividend on December 1, 2026, but Visa is growing its payout faster',
+    'How Mastercard and Visa dividend growth compared in 2025',
+    'Darden Raised Its Dividend 8% This Year While Yum Brands Raised Its Payout Less Than 6%',
+    'Mastercard raises its dividend yield forecast for 2027',
+])
+def test_preserve_distinct_news_and_analysis(news, title):
+    assert public_noise_reason(story(title)) is None
+
+
+def test_no_invented_recency_in_retained_comparison(news):
+    row = story('Mastercard raised its dividend on December 1, 2026, but Visa is growing its payout faster')
+    assert message_reason(row, HE)
+    assert not message_reason(row, 'Mastercard העלתה את הדיבידנד ב-1 בדצמבר 2026 ואילו Visa מגדילה את התשלום מהר יותר')
+
+
+@pytest.mark.parametrize('lead, allowed', [
+    ('Mastercard Incorporated (NYSE: MA) today announced that its Board of Directors '
+     'has declared a quarterly cash dividend of $1.00 per share, payable on February 9, 2027.', True),
+    ('Mastercard declared a quarterly dividend of $1 on Dec. 27, 2026.', True),
+    ('Mastercard declared a quarterly dividend of $1 on Dec. 1, 2026, payable today.', False),
+    ('Mastercard today declared an annual dividend of $1.', False),
+    ('Mastercard today raised its dividend from $1.25 to $1.', False),
+    (LEAD + ' On October 27, 2026, Visa declared a quarterly dividend of $0.78.', True),
+    (LEAD + ' ' + OLD, False),
+    (LEAD + ' Mastercard declared its dividend last month.', False),
+    (LEAD + ' Mastercard increased its dividend to $1 in October.', False),
+    ('Mastercard today announced that it raised its dividend on December 1, 2026.', False),
+    ('Mastercard raised its dividend in October. Today Visa declared a dividend.', False),
+])
+def test_declaration_evidence(news, lead, allowed):
+    row = story(lead=lead)
+    assert (public_noise_reason(row) is None) == allowed
+
+
+def test_current_article_can_compare_explicitly_dated_events(news):
+    title = 'Mastercard raised its dividend on December 1, 2026, but Visa is growing its payout faster'
+    assert not public_noise_reason(story(title, OLD))
+    assert public_noise_reason(story(title, LEAD))
+    assert public_noise_reason(story(TITLE.replace('Just Raised', 'Raises'), OLD))
