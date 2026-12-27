@@ -6,6 +6,8 @@ infer a date from unrelated history, a future hearing, or model-generated text.
 """
 import re
 from datetime import date
+from dataclasses import dataclass
+from decimal import Decimal
 
 _YAHOO = {'yahoo_priority', 'scanner_yahoo'}
 _BANKRUPTCY = r'(?:(?:has |have )?file[sd]?|seeks?|sought) (?:for )?(?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?'
@@ -43,6 +45,280 @@ _TRIAL_RECAP = re.compile(
     r"(?: clinical)? (?:study|trial)\.?$", re.I)
 _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|published|releases?|released)\b", re.I)
 
+# A publication timestamp alone cannot date a past-tense outlook change.
+_RAISE = {'raised', 'raises', 'lifted', 'lifts', 'increased', 'increases', 'boosted', 'boosts'}
+_LOWER = {'lowered', 'lowers', 'reduced', 'reduces', 'trimmed', 'trims'}
+# Fiscal periods describe the forecast horizon, never the date of the action.
+_SEP = r'[- ‐‑–]'
+_YEAR = rf'(?:FY{_SEP}?(?:20\d{{2}}|\d{{2}})|(?:fiscal{_SEP}(?:year{_SEP})?)?20\d{{2}})'
+_ORDINALS = ('first', 'second', 'third', 'fourth')
+_QUARTER = rf"(?:fiscal{_SEP})?(?:Q[1-4]|(?:{'|'.join(_ORDINALS)}){_SEP}quarter)"
+_LABEL = rf'(?:{_QUARTER}|quarterly|full{_SEP}year|annual)'
+_PERIOD = rf'(?:{_LABEL}(?:{_SEP}{_YEAR})?|{_YEAR})'
+_ACTION = re.compile(
+    rf"\b(?P<verb>{'|'.join(sorted(_RAISE | _LOWER))}) "
+    rf"(?:its )?(?:(?P<period>{_PERIOD}) )?"
+    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b"
+    rf"(?: for (?P<horizon>{_PERIOD})\b)?", re.I)
+# Only a self-attributed clause can carry an issuer's announcement time.
+# Keep the original subject and its ticker, and check the embedded date too.
+_STATEMENT = re.compile(
+    rf" (?:announced|said)(?: (?P<today>today)| on (?P<date>{_DATE}))?"
+    r" (?:that )?it(?: has|['’]s)? (?:(?P<event_today>today) |"
+    rf"on (?P<event_date>{_DATE}) )?$", re.I)
+# A perfect auxiliary belongs to the predicate, not to the issuer.
+# Preserve any intervening event-time phrase for the subject/statement parser.
+_AUXILIARY = re.compile(r' (?:has|have)(?= (?:(?:today|just|now|this morning|this afternoon) )?$)', re.I)
+# An explanation or attribution ends the fact. Its dates cannot date the revision.
+_ADJUNCT = re.compile(
+    r',? (?:as|amid|after|on the back of|because of|due to|driven by|citing|according to|'
+    r'on (?=\w+ demand\b))\b\s*\S', re.I)
+_SUBJECT = re.compile(
+    rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? |(?P<dateline>{_DATE})\s*[,—–-]+\s*)?'
+    r"(?P<issuer>[\w&.’'-]+(?: [\w&.’'-]+){0,9}?)(?:,? Inc\.?)?"
+    r"(?: \((?:NASDAQ: ?|NYSE: ?)?(?P<symbol>[A-Z.\-]{1,12})\))?"
+    rf'(?: (?:on (?P<before>{_DATE})|(?P<relative>today|just|now|this morning|this afternoon)))?,? $',
+    re.I)
+_NARRATION = re.compile(
+    r'\b(?:why|how|when|where|that|revisit\w*|explain\w*|review\w*|analysts?|'
+    r'look(?:s|ing)? back|previously|last|in|on|after|before|has|have|today)\b', re.I)
+
+
+# Strip only a verified wire's location banner. Do not consume dates,
+# company identifiers, or narrative before the issuer.
+_WIRE_LOCATION = re.compile(
+    r"^[A-Z][A-Z.'’ -]{1,48}(?:, [A-Za-z.]{2,18})? *(?:--|—) *\(BUSINESS WIRE\) *(?:--|—) *")
+
+
+def guidance_claim(title):
+    """Select claims before evaluating tense, amounts or supporting evidence."""
+    return _ACTION.search(' '.join(title.split()))
+
+
+# Parse amounts once for both titles and leads. Infer shared units within
+# a range only, never borrow units or figures from a different source.
+_CURRENCY = r'USD |EUR |[$€£]'
+_DIGITS = r'\d+(?:,\d{3})*(?:\.\d+)?'
+_UNIT = r'%| ?(?:billion|million|bn|[mb])\b'
+_NUMBER = re.compile(rf'(?P<currency>{_CURRENCY})?(?P<n>{_DIGITS})(?P<unit>{_UNIT})?', re.I)
+_BAND_SEPARATOR = r' and | *[-–—] *'
+_RANGE = re.compile(rf' to |{_BAND_SEPARATOR}', re.I)
+_SCALE = {'billion': 9, 'bn': 9, 'b': 9, 'million': 6, 'm': 6}
+
+
+def _values(text):
+    parts = _RANGE.split(text, maxsplit=1)
+    numbers = [_NUMBER.fullmatch(part) for part in parts]
+    if not all(numbers):
+        return None
+    currency = next((n['currency'] for n in numbers if n['currency']), '')
+    unit = numbers[-1]['unit'] or ''
+    values = []
+    for n in numbers:
+        code = (n['currency'] or currency).strip().upper()
+        scale = (n['unit'] or unit).strip().lower()
+        kind = '%' if scale == '%' else {'$': 'USD', '€': 'EUR', '£': 'GBP'}.get(code, code)
+        values.append((kind, Decimal(n['n'].replace(',', '')).scaleb(_SCALE.get(scale, 0))))
+    if len(values) == 2 and (values[0][0] != values[1][0] or values[0][1] > values[1][1]):
+        return None
+    return tuple(values)
+
+
+# Keep action time inside the fact. Neither a reason nor a comparison
+# can supply a missing date for the current revision.
+_SCALAR = rf'(?:{_CURRENCY})?{_DIGITS}(?:{_UNIT})?'
+_PAIR = rf'{_SCALAR}(?:{_RANGE.pattern}){_SCALAR}'
+_BAND = rf'(?:{_PAIR}|{_SCALAR})'
+# Reserve "to" for the role boundary unless four endpoints establish two
+# ranges. This preserves the existing "from point to low to high" reading.
+_PRIOR = rf'(?:{_PAIR}(?= to {_PAIR})|{_SCALAR}(?:(?:{_BAND_SEPARATOR}){_SCALAR})?)'
+_TERMS = re.compile(
+    rf'(?P<today> today\b)?(?: from (?P<prior>{_PRIOR})(?= to ))?'
+    rf'(?: (?P<mode>to between|between|to|by) (?:a range of )?(?P<amount>{_BAND})'
+    rf'(?: from (?P<previous>{_BAND}))?)?'
+    rf'(?: (?:on )?(?P<when>{_DATE})| (?P<post>today))?', re.I)
+_COMPARISON = re.compile(
+    rf',? (?P<kind>up from|down from|compared with|compared to|versus) (?P<value>{_BAND})', re.I)
+_STOP = re.compile(r'[.!?;](?:\s|$)')
+
+
+@dataclass(frozen=True)
+class _Horizon:
+    kind: str
+    year: int | None
+    quarter: int | None
+
+
+def _horizon(period):
+    """Normalize only an already matched forecast period, never an event date."""
+    text = re.sub(_SEP, ' ', period.casefold())
+    year = re.search(r'\d{2}$', text)
+    quarter = re.match(_QUARTER, text, re.I)
+    number = None
+    if quarter:
+        label = quarter[0].removeprefix('fiscal ').split()[0]
+        number = int(label[1]) if label.startswith('q') else _ORDINALS.index(label) + 1
+    kind = 'quarter' if quarter or text.startswith('quarterly') else 'year'
+    return _Horizon(kind, 2000 + int(year[0]) if year else None, number)
+
+
+@dataclass(frozen=True)
+class _Revision:
+    issuer: str
+    symbol: str | None
+    metric: str
+    raised: bool
+    current: bool
+    amount: tuple | None
+    periods: tuple[_Horizon, ...]
+
+
+def _periods_agree(periods):
+    kinds, years, quarters = set(), set(), set()
+    for period in periods:
+        kinds.add(period.kind)
+        if period.year is not None:
+            years.add(period.year)
+        if period.quarter is not None:
+            quarters.add(period.quarter)
+    return len(kinds) <= 1 and len(years) <= 1 and len(quarters) <= 1
+
+
+def _symbols_agree(row, *symbols):
+    """Compare every explicit symbol with the assigned record, never override it."""
+    def canonical(value):
+        return value.strip().upper().replace('.', '-')
+
+    explicit = [s for s in (*symbols, row.get('ticker')) if s]
+    if any(not isinstance(s, str) or not s.strip() for s in explicit):
+        return False
+    known = {canonical(s) for s in explicit}
+    if len(known) > 1:
+        return False
+    # Yahoo intake has related symbols before separate per-ticker rows exist.
+    for key in ('tickers', 'provider_tickers'):
+        related = row.get(key)
+        if known and isinstance(related, (list, tuple)) and related:
+            if not known.intersection(canonical(s) for s in related if isinstance(s, str)):
+                return False
+    return True
+
+
+def _direction_agrees(amount, prior, raised):
+    """Compare like endpoints. A point is a band with identical endpoints."""
+    if amount[0][0] != prior[0][0]:
+        return False
+    low, high = amount[0][1], amount[-1][1]
+    old_low, old_high = prior[0][1], prior[-1][1]
+    if (low, high) == (old_low, old_high):
+        return False
+    if raised:
+        return low >= old_low and high >= old_high
+    return low <= old_low and high <= old_high
+
+
+def _revision(change, published):
+    if not change:
+        return None
+    text = change.string
+    prefix = text[:change.start()]
+    announcement = change['verb'].lower().endswith('s')
+    if not announcement:
+        prefix = _AUXILIARY.sub('', prefix, count=1)
+    statement = _STATEMENT.search(prefix)
+    if statement:
+        prefix = prefix[:statement.start()] + ' '
+    subject = _SUBJECT.fullmatch(prefix)
+    if not subject or _NARRATION.search(subject['issuer']):
+        return None
+    terms = _TERMS.match(text, change.end())
+    raised = change['verb'].lower() in _RAISE
+    amount = _values(terms['amount']) if terms['amount'] else None
+    mode = (terms['mode'] or '').lower()
+    if 'between' in mode and (not amount or len(amount) != 2):
+        return None
+    if terms['prior'] and terms['previous']:
+        return None
+    baseline = terms['prior'] or terms['previous']
+    prior = _values(baseline) if baseline else None
+    if (terms['amount'] and not amount) or (baseline and not (amount and prior)):
+        return None
+    pos = terms.end()
+    comparison = _COMPARISON.match(text, pos)
+    if comparison:
+        kind = comparison['kind'].lower()
+        if kind in ('up from', 'down from') and raised != (kind == 'up from'):
+            return None
+        previous = _values(comparison['value'])
+        if not previous or (kind in ('up from', 'down from') and prior and previous != prior):
+            return None
+        prior = prior or previous
+    elif pos < len(text) and not (_STOP.match(text, pos) or _ADJUNCT.match(text, pos)):
+        return None
+    if mode == 'by':
+        amount = None  # A delta is not a target.
+    if amount and prior and not _direction_agrees(amount, prior, raised):
+        return None
+    dates = [d for d in (subject['date'], subject['before'], terms['when']) if d]
+    relative = subject['today'] or subject['relative'] or terms['today'] or terms['post']
+    if statement:
+        dates.extend(d for d in (statement['date'], statement['event_date']) if d)
+        relative = relative or statement['today'] or statement['event_today']
+    if not published and (dates or relative or subject['dateline']):
+        return None
+    if any(_date(d, published) != published for d in dates):
+        return None
+    if subject['dateline'] and _date(subject['dateline'], published) != published:
+        return None
+    current = bool(dates or relative or announcement)
+    periods = tuple(_horizon(p) for p in (change['period'], change['horizon']) if p)
+    return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
+                     raised, current, amount, periods)
+
+
+def _guidance_evidence(match, row, excerpts):
+    from news_events.yahoo_press_release import SOURCE_KIND, WIRES
+
+    try:
+        stamp = row.get('published_at')
+        published = date.fromisoformat(str(stamp)[:10]) if stamp else None
+    except ValueError:
+        return False
+    publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
+    wire = row.get('source_kind') == SOURCE_KIND or publisher in WIRES
+    if wire and (not published or not _verified_wire(row)):
+        return False
+
+    headline = _revision(match, published)
+    if not headline:
+        return False
+    leads = {' '.join(value.split()) for value in excerpts if value and value.strip()}
+    records = [headline]
+    for lead in leads:
+        if wire and publisher == 'business wire':
+            lead = _WIRE_LOCATION.sub('', lead, count=1)
+        evidence = _revision(guidance_claim(lead), published)
+        if not evidence or not evidence.current:
+            return False
+        records.append(evidence)
+    if not _symbols_agree(row, *(r.symbol for r in records)):
+        return False
+    if len({(r.issuer, r.metric, r.raised) for r in records}) != 1:
+        return False
+    if len({r.amount for r in records if r.amount}) > 1:
+        return False
+    if not _periods_agree(p for r in records for p in r.periods):
+        return False
+    return bool(leads) or (not wire and headline.current)
+
+
+def _verified_wire(row):
+    from urllib.parse import urlsplit
+    from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
+    from news_source_links import safe_source_url
+    return (row.get('source_kind') == SOURCE_KIND
+            and str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold() in WIRES
+            and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST)
 
 
 def _supplier_bankruptcy(title):
@@ -116,7 +392,7 @@ def _dated_filing_is_old(debtor, excerpt, published_at, title_date=None):
     return bool(dates and all(d is not None and (published - d).days >= 2 for d in dates))
 
 
-def secondary_recap_reason(row, title, excerpt):
+def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
         return None
@@ -129,16 +405,9 @@ def secondary_recap_reason(row, title, excerpt):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
-    if clinical_trial_recap(title):
-        # A percentage describing an already completed trial isn't a dated
-        # new release. Verified issuer-wire copies are a separate source
-        # lane; never bless a secondary re-dating merely from the article.
-        from urllib.parse import urlsplit
-        from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
-        from news_source_links import safe_source_url
-        issuer_wire = (row.get('source_kind') == SOURCE_KIND
-                       and str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold() in WIRES
-                       and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST)
-        if not issuer_wire:
-            return 'public_news_trial_recap_without_new_release'
+    guidance = guidance_claim(title)
+    if guidance and not _guidance_evidence(guidance, row, (excerpt, retained_excerpt)):
+        return 'public_news_guidance_recap_without_new_release'
+    if clinical_trial_recap(title) and not _verified_wire(row):
+        return 'public_news_trial_recap_without_new_release'
     return None

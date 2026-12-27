@@ -32,6 +32,9 @@ def repair_wire_terms(source, draft):
     title = draft.get('title_he') if isinstance(draft, dict) else None
     if not isinstance(title, str):
         return
+    if re.search(r'\bphysical(?:\s+|\s*[-‐‑‒–—]\s*)AI\b', CONTROLS.sub('', source), re.I):
+        physical_ai = rf'\b(AI{CONTROLS.pattern}*\s+{CONTROLS.pattern}*ה?)פיזיאליסי\b'
+        title = re.sub(physical_ai, r'\1פיזי', title, flags=re.I)
     if re.search(r'\banthracite coal\b', source, re.I):
         title = re.sub(r'פחם אנתריט\b', 'פחם אנתרציט', title)
     if re.search(r'\bsuffer(?:s|ed)? (?:a )?cyber[- ]?attack\b', source, re.I):
