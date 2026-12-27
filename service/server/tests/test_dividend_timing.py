@@ -35,6 +35,10 @@ def story(title=TITLE, lead='', **kw):
 
 @pytest.mark.parametrize('lead, allowed', [
     ('', False), (OLD, False), (LEAD, True),
+    ('Mastercard today declared a quarterly dividend of $0.87, payable February 9.', False),
+    ('Mastercard today raised its quarterly dividend to $1 from $1.25.', False),
+    ('Mastercard today declared a quarterly dividend of $1.00, payable February 9.', True),
+    ('Mastercard today raised its quarterly dividend to $1 from $0.87.', True),
     (LEAD.replace('today', 'on December 27, 2026'), True),
     (LEAD.replace('today', 'on December 1, 2026'), False),
     (LEAD.replace('today ', '').replace('per share.', 'per share, payable today.'), False),
@@ -109,3 +113,48 @@ def test_current_article_can_compare_explicitly_dated_events(news):
     assert not public_noise_reason(story(title, OLD))
     assert public_noise_reason(story(title, LEAD))
     assert public_noise_reason(story(TITLE.replace('Just Raised', 'Raises'), OLD))
+
+
+@pytest.mark.parametrize('punctuation', [', payable February 9.', '.', '; record date January 8.', ' per share.'])
+@pytest.mark.parametrize('amount, allowed', [('$0.87', False), ('$1.00', True), ('$1,000', False), ('$1,25', False)])
+def test_declaration_amount(news, punctuation, amount, allowed):
+    lead = f'Mastercard today declared a quarterly dividend of {amount}{punctuation}'
+    assert (public_noise_reason(story(lead=lead)) is None) == allowed
+
+
+@pytest.mark.parametrize('terms', [
+    'from {prior} to $1', 'to $1 from {prior}', 'to $1, from {prior}',
+    'from {prior} per share to $1 per share', 'to $1 per share from {prior} per share',
+])
+@pytest.mark.parametrize('action, prior, allowed', [
+    ('raised', '$0.87', True), ('raised', '$1.25', False), ('raised', '$1.00', False),
+    ('cut', '$1.25', True), ('cut', '$0.87', False), ('cut', '$1', False),
+])
+def test_amount_order(news, terms, action, prior, allowed):
+    title = TITLE.replace('Raised', action)
+    lead = f'Mastercard today {action} its quarterly dividend {terms.format(prior=prior)}, payable February 9.'
+    assert (public_noise_reason(story(title, lead)) is None) == allowed
+
+
+@pytest.mark.parametrize('terms, allowed', [
+    ('of $1, up from $0.87', True), ('of $1, down from $1.25', False),
+    ('of $1, up from $1.25', False), ('to $1 from $0.87 on December 1, 2026', False),
+])
+def test_declaration_comparison(news, terms, allowed):
+    lead = f'Mastercard today declared a quarterly dividend {terms}.'
+    assert (public_noise_reason(story(lead=lead)) is None) == allowed
+
+
+@pytest.mark.parametrize('terms, allowed', [
+    ('to $1 from $1.25', False), ('from $1.25 to $1', False),
+    ('to $1 from $0.87', True), ('from $.87 to $1.00', True),
+    ('to $1,25', False), ('to $1,000 from $900', True),
+])
+def test_headline_amount_roles(news, terms, allowed):
+    row = story(f'Mastercard raises its quarterly dividend {terms}, payable in February')
+    assert (public_noise_reason(row) is None) == allowed
+
+
+def test_unchanged_pair_cannot_confirm_raise(news):
+    row = story(lead='Mastercard today declared a quarterly dividend of $1 from $1.')
+    assert public_noise_reason(row)

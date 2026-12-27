@@ -398,11 +398,14 @@ _DIVIDEND_ACTION = re.compile(
     r'(?:(?:its|a|the|regular|special|cash|common|stock) ){0,4}'
     r'(?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:cash |common stock )?'
     r'dividend\b(?! (?:yield|growth|forecast|policy|payout ratio|streak|outlook)\b)', re.I)
-_MONEY = r'\$\s*\d+(?:\.\d+)?(?![\d,]|\.\d)'
-_DIVIDEND_TERMS = re.compile(
-    rf'(?: (?:by )?\d+(?:\.\d+)?%)?(?: from (?P<prior>{_MONEY}))?'
-    rf'(?: (?:to|of|at) (?P<amount>{_MONEY})(?: per (?:common )?share)?)?'
-    rf'(?:,? (?:on (?P<when>{_DATE})|(?P<today>today)))?', re.I)
+_DIVIDEND_PERCENT = re.compile(r'(?: (?:by )?\d+(?:\.\d+)?%)?', re.I)
+_DIVIDEND_ROLE = re.compile(r',? (?:(?P<hint>up|down) )?(?P<role>from|to|of|at) (?=\$)', re.I)
+# A comma followed by digits must be part of a complete thousands group.
+# Never accept a numeric prefix of malformed money as a smaller dividend.
+_DIVIDEND_MONEY = re.compile(
+    r'\$\s*(?P<value>(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)'
+    r'(?!\w|[.,]\d)(?: (?:per|a) (?:common )?share)?', re.I)
+_DIVIDEND_TIME = re.compile(rf'(?:,? (?:on (?P<when>{_DATE})|(?P<today>today)))?', re.I)
 _BOARD = re.compile(r"(?:(?:its|the) board(?: of directors)?)(?: has)? $", re.I)
 _HISTORY = re.compile(r'\b(?:(?:this|last) year|in 20\d\d|\d+ (?:straight |consecutive )?years)\b', re.I)
 
@@ -412,10 +415,38 @@ class _Dividend:
     issuer: str
     symbol: str | None
     frequency: str
-    direction: int | None
+    direction: int | None  # None = unspecified, zero = explicitly unchanged
     amount: Decimal | None
     dates: tuple[date | None, ...]
     fresh_language: bool
+
+
+def _dividend_terms(text, action):
+    # Parse adjacent terms by their roles, independent of reporting order.
+    pos = _DIVIDEND_PERCENT.match(text, action.end()).end()
+    values = {}
+    direction = 1 if action['up'] else -1 if action['down'] else None
+    while role := _DIVIDEND_ROLE.match(text, pos):
+        key = 'prior' if role['role'].lower() == 'from' else 'current'
+        money = _DIVIDEND_MONEY.match(text, role.end())
+        if not money or key in values:
+            return None
+        if role['hint']:
+            hint = 1 if role['hint'].lower() == 'up' else -1
+            if key != 'prior' or direction not in (None, hint):
+                return None
+            direction = hint
+        values[key] = Decimal(money['value'].replace(',', ''))
+        pos = money.end()
+    current, prior = values.get('current'), values.get('prior')
+    if prior is not None:
+        if current is None:
+            return None
+        change = (current > prior) - (current < prior)
+        if direction not in (None, change):
+            return None
+        direction = change
+    return current, direction, _DIVIDEND_TIME.match(text, pos)
 
 
 def _dividend_claim(text, published):
@@ -433,7 +464,10 @@ def _dividend_claim(text, published):
     if not subject or _NARRATION.search(subject['issuer']):
         return None
     issuer = re.sub(r' (?:incorporated|corporation|corp\.?|ltd\.?)$', '', subject['issuer'].casefold())
-    terms = _DIVIDEND_TERMS.match(text, action.end())
+    parsed = _dividend_terms(text, action)
+    if parsed is None:
+        return None
+    amount, direction, terms = parsed
     dates = []
     for part in (subject, statement, terms):
         if part:
@@ -450,12 +484,6 @@ def _dividend_claim(text, published):
     relative = (subject['relative'] or '').casefold()
     if relative in ('today', 'this morning', 'this afternoon'):
         dates.append(published)
-    direction = int(bool(action['up'])) - int(bool(action['down']))
-    amount = Decimal(terms['amount'][1:].strip()) if terms['amount'] else None
-    if amount is not None and terms['prior']:
-        prior = Decimal(terms['prior'][1:].strip())
-        change = (amount > prior) - (amount < prior)
-        direction = change if change and direction in (0, change) else None
     immediate = bool(relative or subject['today'] or terms['today'] or
                      (statement and (statement['today'] or statement['event_today'])))
     return _Dividend(issuer, subject['symbol'], (action['frequency'] or '').lower(),
@@ -473,7 +501,8 @@ def _dividend_recap(row, title, excerpts):
         published = None
     claim = _dividend_claim(title, published)
     if not claim:
-        return bool(re.search(r'\b(?:just|today|now)\b', title[:action.start()], re.I))
+        return (_dividend_terms(title, action) is None
+                or bool(re.search(r'\b(?:just|today|now)\b', title[:action.start()], re.I)))
     tail = title[action.end():]
     comparison = re.search(r'\b(?:but|while|versus|compared)\b', tail, re.I)
     first_clause = tail[:comparison.start()] if comparison else tail
@@ -504,13 +533,11 @@ def _dividend_recap(row, title, excerpts):
             facts.append(fact)
     if not _symbols_agree(row, *(f.symbol for f in facts)):
         return True
-    for values in ({f.direction for f in facts if f.direction},
+    for values in ({f.direction for f in facts if f.direction is not None},
                    {f.amount for f in facts if f.amount is not None},
                    {f.frequency for f in facts if f.frequency}):
         if len(values) > 1:
             return True
-    if any(f.direction is None for f in facts):
-        return True
     dates = [d for f in facts for d in f.dates]
     if dates:
         expected = claim.dates[0] if historical else published
