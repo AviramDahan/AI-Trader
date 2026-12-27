@@ -435,3 +435,36 @@ def test_period_binding(news, headline, body, allowed):
 def test_announcement_cannot_redate_revision(news, statement, allowed):
     row = item(_FY_TITLE, source_excerpt='Cadence Design Systems ' + statement + '.')
     assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed
+
+
+@pytest.mark.parametrize('canonical, variant', [
+    ('FY2026', 'Full-Year 2026'),
+    ('FY2026', 'full year 2026'),
+    ('FY2026', 'full-year fiscal 2026'),
+    ('FY2026', 'full year fiscal year 2026'),
+    ('FY2026', 'full-year FY-2026'),
+    ('FY2026', 'FY 2026'),
+    ('FY2026', 'FY-2026'),
+    ('FY2026', 'Full‑Year 2026'),
+    ('Q1 FY2026', 'first-quarter fiscal 2026'),
+    ('Q1 FY2026', 'Q1-FY-2026'),
+    ('Q1 FY2026', 'fiscal Q1 2026'),
+])
+def test_horizon_variants_at_queue(news, isolated, canonical, variant):
+    source = 'Cadence Design Systems (NASDAQ: CDNS) {} its {} revenue guidance to $6 billion from $5 billion.'
+    fresh = 'announced today that it raised'
+    for target, action, period, allowed in [
+        (canonical, fresh, variant, True),
+        (variant, fresh, canonical, True),
+        (variant, 'on October 26, 2026 raised', variant, False),
+        (variant, fresh, canonical.replace('2026', '2027'), False),
+        (canonical, fresh, variant.replace('2026', '2027'), False),
+    ]:
+        title = _FY_TITLE.replace('FY2026', target)
+        lead = source.format(action, period)
+        row = item(title, publisher='Reuters', source_facts_json=json.dumps({'source_excerpt': lead}))
+        with isolated() as conn:
+            queued = queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                   HE, NOW, title=HE, tickers=('CDNS',))
+            assert bool(queued) == allowed, (title, lead)
+            conn.rollback()

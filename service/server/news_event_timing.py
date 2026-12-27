@@ -49,10 +49,12 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 _RAISE = {'raised', 'raises', 'lifted', 'lifts', 'increased', 'increases', 'boosted', 'boosts'}
 _LOWER = {'lowered', 'lowers', 'reduced', 'reduces', 'trimmed', 'trims'}
 # Fiscal periods describe the forecast horizon, never the date of the action.
-_YEAR = r'(?:FY ?(?:20\d{2}|\d{2})|(?:fiscal (?:year )?)?20\d{2})'
+_SEP = r'[- ‐‑–]'
+_YEAR = rf'(?:FY{_SEP}?(?:20\d{{2}}|\d{{2}})|(?:fiscal{_SEP}(?:year{_SEP})?)?20\d{{2}})'
 _ORDINALS = ('first', 'second', 'third', 'fourth')
-_QUARTER = rf"(?:fiscal )?(?:Q[1-4]|(?:{'|'.join(_ORDINALS)})[- ]quarter)"
-_PERIOD = rf'(?:{_QUARTER}(?: {_YEAR})?|full[- ]year|annual|quarterly|{_YEAR})'
+_QUARTER = rf"(?:fiscal{_SEP})?(?:Q[1-4]|(?:{'|'.join(_ORDINALS)}){_SEP}quarter)"
+_LABEL = rf'(?:{_QUARTER}|quarterly|full{_SEP}year|annual)'
+_PERIOD = rf'(?:{_LABEL}(?:{_SEP}{_YEAR})?|{_YEAR})'
 _ACTION = re.compile(
     rf"\b(?P<verb>{'|'.join(sorted(_RAISE | _LOWER))}) "
     rf"(?:its )?(?:(?P<period>{_PERIOD}) )?"
@@ -130,6 +132,26 @@ _STOP = re.compile(r'[.!?;](?:\s|$)')
 
 
 @dataclass(frozen=True)
+class _Horizon:
+    kind: str
+    year: int | None
+    quarter: int | None
+
+
+def _horizon(period):
+    """Normalize only an already matched forecast period, never an event date."""
+    text = re.sub(_SEP, ' ', period.casefold())
+    year = re.search(r'\d{2}$', text)
+    quarter = re.match(_QUARTER, text, re.I)
+    number = None
+    if quarter:
+        label = quarter[0].removeprefix('fiscal ').split()[0]
+        number = int(label[1]) if label.startswith('q') else _ORDINALS.index(label) + 1
+    kind = 'quarter' if quarter or text.startswith('quarterly') else 'year'
+    return _Horizon(kind, 2000 + int(year[0]) if year else None, number)
+
+
+@dataclass(frozen=True)
 class _Revision:
     issuer: str
     symbol: str | None
@@ -137,22 +159,18 @@ class _Revision:
     raised: bool
     current: bool
     amount: tuple | None
-    periods: tuple[str, ...]
+    periods: tuple[_Horizon, ...]
 
 
 def _periods_agree(periods):
-    years, quarters, kinds = set(), set(), set()
+    kinds, years, quarters = set(), set(), set()
     for period in periods:
-        text = period.lower()
-        year = re.search(r'\d{2}$', text)
-        if year:
-            years.add(year[0])
-        quarter = re.match(_QUARTER, text, re.I)
-        if quarter:
-            label = quarter[0].removeprefix('fiscal ').replace('-', ' ').split()[0]
-            quarters.add(int(label[1]) if label.startswith('q') else _ORDINALS.index(label) + 1)
-        kinds.add('quarter' if quarter or text == 'quarterly' else 'year')
-    return len(years) <= 1 and len(quarters) <= 1 and len(kinds) <= 1
+        kinds.add(period.kind)
+        if period.year is not None:
+            years.add(period.year)
+        if period.quarter is not None:
+            quarters.add(period.quarter)
+    return len(kinds) <= 1 and len(years) <= 1 and len(quarters) <= 1
 
 
 def _symbols_agree(row, *symbols):
@@ -231,7 +249,7 @@ def _revision(change, published):
     # A direct present-tense announcement still needs every consistency check.
     announcement = change['verb'].lower().endswith('s')
     current = bool(dates or relative or announcement)
-    periods = tuple(p for p in (change['period'], change['horizon']) if p)
+    periods = tuple(_horizon(p) for p in (change['period'], change['horizon']) if p)
     return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
                      raised, current, amount, periods)
 
