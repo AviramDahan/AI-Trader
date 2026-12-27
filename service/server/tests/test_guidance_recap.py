@@ -82,6 +82,7 @@ def test_unrelated_has_in_trend_is_not_a_release(news):
     (TITLE.replace('Guidance', 'Guidance on October 26, 2026'), False),
     (TITLE + ' Today', False),
     ('Today, ' + TITLE, True),
+    ('Today, ' + TITLE.replace('(CDNS)', '(CBOE)'), False),
     ('Today we revisit how ' + TITLE, False),
     ('Today we revisit how ' + TITLE.replace('Raised', 'in October raised'), False),
     ('Today Analysts Explain Why ' + TITLE, False),
@@ -90,10 +91,10 @@ def test_unrelated_has_in_trend_is_not_a_release(news):
     (TITLE.replace('Guidance', 'Guidance today'), True),
 ])
 def test_event_time_at_queue(news, isolated, title, fresh):
-    row = item(title, publisher='Reuters')
+    row = item(title, publisher='Reuters', ticker='NOVA' if '(NOVA)' in title else 'CDNS')
     with isolated() as conn:
         assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
-                                  HE, NOW, title=HE, tickers=('CDNS',))) == fresh
+                                  HE, NOW, title=HE, tickers=(row['ticker'],))) == fresh
 
 
 @pytest.mark.parametrize('summary', ['', 'A look at recent demand trends.'])
@@ -109,6 +110,19 @@ def test_wire_lookup_before_guidance_hold(feed, monkeypatch, valid, summary):
     ('Cadence Design Systems (NASDAQ: CDNS) today raised revenue guidance to $6 billion.', True),
     ('December 27, 2026 — Cadence Design Systems raised revenue guidance to $6 billion on October 26, 2026.', False),
     ('December 27, 2026 — Cadence Design Systems raised revenue guidance in October.', False),
+    ('December 27, 2026 - Cadence Design Systems raised revenue guidance two months ago.', False),
+    ('December 27, 2026 - Cadence Design Systems raised revenue guidance October 26, 2026.', False),
+    ('December 27, 2026 - Cadence Design Systems raised revenue guidance to $6 billion.', False),
+    ('December 27, 2026 - Cadence Design Systems raised revenue guidance to $6 billion two months ago.', False),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion October 26, 2026.', False),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion, compared with $5 billion on October 26, 2026.', True),
+    ('Cadence Design Systems today raised revenue guidance to $6 billion. The previous estimate was issued two months ago.', True),
+    ('Cadence Design Systems raised revenue guidance two months ago. Today the company released a product.', False),
+    ('Cadence Design Systems raised revenue guidance to $6 billion on December 27, 2026.', True),
+    ('On December 27, 2026, Cadence Design Systems raised revenue guidance to $6 billion.', True),
+    ('On October 26, 2026, Cadence Design Systems raised revenue guidance to $6 billion.', False),
+    ('December 27, 2026 - Cadence Design Systems raised revenue guidance to $6 billion, compared with $5 billion today.', False),
+    ('Cadence Design Systems today raised revenue guidance from $5 billion to $6 billion, versus $4 billion in October.', True),
     ('Cadence Bank today raised revenue guidance to $6 billion on higher demand.', False),
     ('Cadence Design Systems raised revenue guidance on October 26, 2026. This is a retrospective review.', False),
     ('Cadence Design Systems today lowered revenue guidance to $6 billion.', False),
@@ -126,14 +140,20 @@ def test_verified_body(feed, monkeypatch, body, publish):
     _check_wire(feed, monkeypatch, True, '', body, publish)
 
 
-def _check_wire(feed, monkeypatch, valid, summary, paragraph, publish):
+@pytest.mark.parametrize('body_symbol', [' (NASDAQ: CBOE)', ''])
+def test_headline_symbol_conflicts_with_record(feed, monkeypatch, body_symbol):
+    body = f'Cadence Design Systems{body_symbol} today raised its revenue guidance to $6 billion.'
+    _check_wire(feed, monkeypatch, True, '', body, False, TITLE.replace('(CDNS)', '(CBOE)'))
+
+
+def _check_wire(feed, monkeypatch, valid, summary, paragraph, publish, title=TITLE):
     url = 'https://finance.yahoo.com/news/issuer-release.html'
     row = dict(feed.item('yahoo_priority', url, 'CDNS'), publisher='Business Wire',
-               title=TITLE, published_at='2026-12-27T02:06:53Z', source_excerpt=summary, age_hours=1, provider_tickers=['CDNS'])
+               title=title, published_at='2026-12-27T02:06:53Z', source_excerpt=summary, age_hours=1, provider_tickers=['CDNS'])
     monkeypatch.setattr(news_pipeline, '_priority_tickers',
                         lambda *a: ([('CDNS', 'Cadence Design Systems')], {}, 'fixture'))
     monkeypatch.setattr('news_events.yahoo_metadata.fetch_news', lambda *a: [row])
-    metadata = {'@type': 'NewsArticle', 'headline': TITLE if valid else 'Unrelated release',
+    metadata = {'@type': 'NewsArticle', 'headline': title if valid else 'Unrelated release',
                 'provider': {'name': 'Business Wire'}, 'datePublished': row['published_at']}
     body = ('<script type="application/ld+json">' + json.dumps(metadata) + '</script>'
             f'<div data-testid="article-body"><p>{paragraph}</p></div>').encode()
@@ -181,3 +201,18 @@ def test_old_date_beats_wire_metadata_and_relative_time(news):
 def test_wire_label_alone_is_not_an_announcement(news):
     row = item(source_kind=wire.SOURCE_KIND, publisher='Business Wire')
     assert decide(row, 'market_news').disposition == 'hold'
+
+
+@pytest.mark.parametrize('ticker, title_symbol, body_symbol, expected', [
+    ('CBOE', 'CDNS', 'CDNS', False),
+    ('CDNS', 'CBOE', 'CBOE', False),
+    ('CDNS', 'CDNS', 'CBOE', False),
+    ('CDNS', 'CDNS', 'CDNS', True),
+])
+def test_record_symbol_consistency(news, isolated, ticker, title_symbol, body_symbol, expected):
+    lead = f'Cadence Design Systems (NASDAQ: {body_symbol}) today raised revenue guidance to $6 billion.'
+    row = item(TITLE.replace('(CDNS)', f'({title_symbol})'), ticker=ticker, publisher='Business Wire',
+               source_kind=wire.SOURCE_KIND, source_facts_json=json.dumps({'source_excerpt':lead}))
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=(ticker,))) == expected

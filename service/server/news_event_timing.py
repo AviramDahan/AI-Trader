@@ -69,38 +69,70 @@ def guidance_recap(title):
     return _GUIDANCE_RECAP.search(' '.join(title.split()))
 
 
-def _current_guidance_lead(excerpt, subject, change, published, ticker):
+# Parse the action's own complement, not dates elsewhere in the article.
+# Unknown continuations (including relative historical times) are ambiguous.
+_VALUE = r'(?:USD |EUR )?[$€£]?\d[\d,]*(?:\.\d+)?(?:%| ?(?:billion|million|bn|[mb]))?'
+_GUIDANCE_END = re.compile(
+    rf'(?:(?: from {_VALUE})? (?:to|by) {_VALUE})?'
+    rf'(?: (?:on )?(?P<when>{_DATE})| (?P<today>today))?'
+    r'(?: on (?:higher|strong|stronger|lower|weaker) demand)?'
+    r'(?=$|[.!?;](?:\s|$)|,? compared (?:with|to) |,? versus )', re.I)
+
+
+def _symbols_agree(row, *symbols):
+    """Compare every explicit symbol with the assigned record, never override it."""
+    def canonical(value):
+        return value.strip().upper().replace('.', '-')
+
+    explicit = [s for s in (*symbols, row.get('ticker')) if s]
+    if any(not isinstance(s, str) or not s.strip() for s in explicit):
+        return False
+    known = {canonical(s) for s in explicit}
+    if len(known) > 1:
+        return False
+    # Yahoo intake has related symbols before separate per-ticker rows exist.
+    for key in ('tickers', 'provider_tickers'):
+        related = row.get(key)
+        if known and isinstance(related, (list, tuple)) and related:
+            if not known.intersection(canonical(s) for s in related if isinstance(s, str)):
+                return False
+    return True
+
+
+def _current_guidance_lead(excerpt, subject, change, published, row):
     # Require one contiguous release lead. Never combine a dateline, an
     # issuer and a change from different sentences or different companies.
     verbs = _RAISE if re.fullmatch(_RAISE, change['verb'], re.I) else _LOWER
     issuer = subject['issuer']
-    symbol = subject['symbol'] or ticker
     lead = re.match(
-        rf'^(?:(?:on )?(?P<date>{_DATE})\s*[,—–-]+\s*)?'
+        rf'^(?:on (?P<action_date>{_DATE}),? |(?P<date>{_DATE})\s*[,—–-]+\s*)?'
         rf'{re.escape(issuer)}(?:,? Inc\.?)?(?: \((?:NASDAQ: ?|NYSE: ?)?(?P<symbol>[A-Z.\-]{{1,12}})\))? '
         rf'(?:(?P<today>today) |on (?P<before>{_DATE}),? )?'
-        rf'(?:{verbs}) (?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{{2,4}}) )?'
+        rf'(?P<verb>{verbs}) (?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{{2,4}}) )?'
         rf'{change["metric"]} (?:guidance|outlook|forecast)\b'
         r'(?P<post> today\b)?',
         ' '.join(excerpt.split()), re.I)
-    if not lead or (lead['symbol'] and lead['symbol'].upper() != symbol):
+    if not lead or not _symbols_agree(row, subject['symbol'], lead['symbol']):
         return False
-    dates = [lead[key] for key in ('date', 'before') if lead[key]]
-    # A dated release can quote a prior revision after the amount.
-    tail = re.split(r'[;!?]|(?<!\d)\.(?=\s|$)', lead.string[lead.end():], 1)[0]
-    if re.search(rf'\b(?:in|during) {_MONTH}\b|\b(?:last (?:year|month|week)|yesterday)\b', tail, re.I):
+    end = _GUIDANCE_END.match(lead.string, lead.end())
+    if not end:
         return False
-    dates.extend(re.findall(rf'\bon ({_DATE})(?![\w-])', tail, re.I))
-    if dates:
-        return all(_date(value, published) == published for value in dates)
-    return bool(lead['today'] or lead['post'])
+    event_dates = [value for value in (lead['action_date'], lead['before'], end['when']) if value]
+    if any(_date(value, published) != published for value in event_dates):
+        return False
+    if lead['date'] and _date(lead['date'], published) != published:
+        return False
+    # A dateline can anchor a present-tense announcement ("raises"),
+    # never a past-tense report ("raised") without its own event time.
+    announcement = lead['date'] and lead['verb'].lower().endswith('s')
+    return bool(event_dates or lead['today'] or lead['post'] or end['today'] or announcement)
 
 
 def _guidance_evidence(match, row, excerpt):
     from news_events.yahoo_press_release import SOURCE_KIND, WIRES
 
     subject = _GUIDANCE_SUBJECT.fullmatch(match.string[:match.start()])
-    if not subject or _NARRATION.search(subject['issuer']):
+    if not subject or _NARRATION.search(subject['issuer']) or not _symbols_agree(row, subject['symbol']):
         return False
     try:
         published = date.fromisoformat(str(row.get('published_at'))[:10])
@@ -118,7 +150,7 @@ def _guidance_evidence(match, row, excerpt):
             return False
     elif dates or subject['today'] or subject['relative'] or post == 'today':
         return True
-    return _current_guidance_lead(excerpt or '', subject, match, published, row.get('ticker'))
+    return _current_guidance_lead(excerpt or '', subject, match, published, row)
 
 
 def _verified_wire(row):
