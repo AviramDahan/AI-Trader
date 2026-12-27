@@ -45,26 +45,54 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 
 # A recent article timestamp alone cannot date a past-tense outlook
 # change framed around a trend. Keep this rule to unsupported headlines.
-_GUIDANCE_RECAP = re.compile(
+_GUIDANCE_ACTION = (
     r"\b(?:raised|lifted|increased|boosted|lowered|reduced|trimmed) "
     r"(?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{2,4}) )?"
-    r"(?:revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast) "
-    r"(?:as|amid|after|on the back of) .+", re.I)
-_CURRENT_RELEASE = re.compile(
-    r'\b(?:today|just|now|this morning|this afternoon|has|have)\s*[,]?\s*$', re.I)
+    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b")
+_GUIDANCE_RECAP = re.compile(
+    _GUIDANCE_ACTION + rf"(?P<post> (?:today|on {_DATE}))? (?:as|amid|after|on the back of) .+", re.I)
+_GUIDANCE_PREFIX = re.compile(
+    rf'^(?:on (?P<when>{_DATE})|(?P<today>today))[,]? [\w&.()’ -]{{1,90}} $', re.I)
+_GUIDANCE_BEFORE = re.compile(rf'\bon (?P<when>{_DATE}),? $', re.I)
+_CURRENT_RELEASE = re.compile(r'\b(?:today|just|now|this morning|this afternoon|has|have),? $', re.I)
 
 
-def _unsupported_guidance(title, excerpt):
-    if str(excerpt or '').strip():
-        return False
-    headline = ' '.join(title.split())
-    match = _GUIDANCE_RECAP.search(headline)
-    if not match:
-        return False
-    # Anchor evidence to the change, not an unrelated trend in the tail.
-    lead = headline[:match.start()]
-    return not (_RELEASE.search(lead) or _CURRENT_RELEASE.search(lead)
-                or re.search(r'\btoday\b', headline, re.I))
+def guidance_recap(title):
+    """Candidate for bounded wire recovery, independent of provider claims."""
+    return _GUIDANCE_RECAP.search(' '.join(title.split()))
+
+
+def _guidance_evidence(match, published_at, excerpt):
+    # Explicit event dates outrank relative language and syndication time.
+    lead = match.string[:match.start()]
+    prefix = _GUIDANCE_PREFIX.fullmatch(lead)
+    before = _GUIDANCE_BEFORE.search(lead)
+    post = (match['post'] or '').strip().lower()
+    dates = [m['when'] for m in (prefix, before) if m and m['when']]
+    if post.startswith('on '):
+        dates.append(post[3:])
+    if dates:
+        try:
+            published = date.fromisoformat(str(published_at)[:10])
+        except ValueError:
+            return False
+        return all(_date(value, published) == published for value in dates)
+    if (prefix and prefix['today']) or _CURRENT_RELEASE.search(lead) or post == 'today':
+        return True
+    # A short provider summary alone is not proof. Require the same issuer,
+    # change and metric immediately linked to a current announcement.
+    issuer = re.sub(r'\s*\([A-Z.\-]{1,12}\)$', '', lead.strip())
+    if issuer and excerpt:
+        action = match.string[match.start():match.end('metric')]
+        names = {issuer}
+        short = issuer.split()[0]
+        if len(short) >= 4:
+            names.add(short)
+        for name in names:
+            if re.search(rf"^\s*{re.escape(name)} today {re.escape(action)} "
+                         r"(?:guidance|outlook|forecast)\b", excerpt, re.I):
+                return True
+    return None
 
 
 def _supplier_bankruptcy(title):
@@ -151,7 +179,13 @@ def secondary_recap_reason(row, title, excerpt):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
-    guidance = _unsupported_guidance(title, excerpt)
+    guidance = guidance_recap(title)
+    if guidance:
+        evidence = _guidance_evidence(guidance, row.get('published_at'), excerpt)
+        if evidence is False:
+            return 'public_news_guidance_recap_without_new_release'
+        if evidence is True:
+            return None
     if guidance or clinical_trial_recap(title):
         # A verified issuer wire is a separate source lane.
         from urllib.parse import urlsplit

@@ -1,11 +1,14 @@
+import json
 from datetime import datetime, timezone
 from unittest.mock import Mock
 
 import pytest
 import news_quality
+import news_pipeline
+from news_events import yahoo_press_release as wire
 from news_publication_gate import decide
 from news_hourly_digest import queue_or_send
-from test_news_editorial_resilience import news
+from test_news_editorial_resilience import feed, news
 from test_sec_intelligence import isolated
 
 TITLE = 'Cadence Design Systems (CDNS) Raised Revenue Guidance As Physical AI Gains Traction'
@@ -64,4 +67,72 @@ def test_source_bound_terms(source, before, after):
 
 def test_unrelated_has_in_trend_is_not_a_release(news):
     row = item('Acme Raised Revenue Guidance As Demand Has Recovered', provider='scanner_yahoo')
+    assert decide(row, 'market_news').disposition == 'hold'
+
+
+@pytest.mark.parametrize('title, fresh', [
+    ('On December 27, 2026, ' + TITLE, True),
+    ('On October 26, 2026, ' + TITLE + ' Today', False),
+    ('On December 27, 2026, ' + TITLE + ' Today', True),
+    (TITLE.replace('Raised', 'on Dec. 27 raised'), True),
+    (TITLE.replace('Raised', 'on Oct. 26 raised') + ' Today', False),
+    (TITLE.replace('Raised', 'on December 28, 2026 raised'), False),
+    (TITLE.replace('Guidance', 'Guidance on December 27, 2026'), True),
+    (TITLE.replace('Guidance', 'Guidance on October 26, 2026'), False),
+    (TITLE + ' Today', False),
+    ('Today, ' + TITLE, True),
+    (TITLE.replace('Guidance', 'Guidance today'), True),
+])
+def test_event_time_at_queue(news, isolated, title, fresh):
+    row = item(title, publisher='Reuters')
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=('CDNS',))) == fresh
+
+
+@pytest.mark.parametrize('summary', ['', 'A look at recent demand trends.'])
+@pytest.mark.parametrize('valid', [True, False])
+def test_wire_lookup_before_guidance_hold(feed, monkeypatch, valid, summary):
+    url = 'https://finance.yahoo.com/news/issuer-release.html'
+    row = dict(feed.item('yahoo_priority', url, 'CDNS'), publisher='Business Wire',
+               title=TITLE, source_excerpt=summary, age_hours=1, provider_tickers=['CDNS'])
+    monkeypatch.setattr(news_pipeline, '_priority_tickers',
+                        lambda *a: ([('CDNS', 'Cadence Design Systems')], {}, 'fixture'))
+    monkeypatch.setattr('news_events.yahoo_metadata.fetch_news', lambda *a: [row])
+    metadata = {'@type': 'NewsArticle', 'headline': TITLE if valid else 'Unrelated release',
+                'provider': {'name': 'Business Wire'}, 'datePublished': row['published_at']}
+    body = ('<script type="application/ld+json">' + json.dumps(metadata) + '</script>'
+            '<div data-testid="article-body"><p>Cadence today raised its full-year revenue '
+            'guidance to $6 billion on higher demand.</p></div>').encode()
+    request = Mock(return_value=body)
+    monkeypatch.setattr(wire.Transport, 'request', request)
+    monkeypatch.setattr(wire, '_load', wire._load.__wrapped__)
+    result = news_pipeline._fetch_yahoo_priority({}, feed.clock)['items'][0]
+    request.assert_called_once_with(url)
+    assert (result['source_kind'] == wire.SOURCE_KIND) == valid
+    assert (decide(result, 'market_news').disposition in ('digest', 'direct')) == valid
+
+
+@pytest.mark.parametrize('separator', ['\u00a0', '\u2011', '\u2010', '\u202f', ' – '])
+def test_unicode_physical_ai(separator):
+    from news_copy_evidence import repair_wire_terms
+    draft = {'title_he': 'ה-\u2066AI\u2069\u00a0הפיזיאליסי'}
+    repair_wire_terms('Physical' + separator + 'AI gains traction', draft)
+    assert draft['title_he'] == 'ה-\u2066AI\u2069\u00a0הפיזי'
+
+
+@pytest.mark.parametrize('excerpt', [
+    'Cadence Bank today raised revenue guidance to $6 billion.',
+    'Cadence today lowered revenue guidance to $6 billion.',
+    'Cadence today raised earnings guidance.',
+    'Cadence raised revenue guidance in October. Demand improved today.',
+])
+def test_unrelated_summary_cannot_refresh_guidance(news, excerpt):
+    row = item(source_facts_json=json.dumps({'source_excerpt': excerpt}))
+    assert decide(row, 'market_news').disposition == 'hold'
+
+
+def test_old_date_beats_wire_metadata_and_relative_time(news):
+    row = item('On October 26, 2026, ' + TITLE + ' Today',
+               source_kind='verified_wire_release', publisher='Business Wire')
     assert decide(row, 'market_news').disposition == 'hold'
