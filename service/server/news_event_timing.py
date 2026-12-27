@@ -43,6 +43,28 @@ _TRIAL_RECAP = re.compile(
     r"(?: clinical)? (?:study|trial)\.?$", re.I)
 _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|published|releases?|released)\b", re.I)
 
+# A recent article timestamp alone cannot date a past-tense outlook
+# change framed around a trend. Keep this rule to unsupported headlines.
+_GUIDANCE_RECAP = re.compile(
+    r"\b(?:raised|lifted|increased|boosted|lowered|reduced|trimmed) "
+    r"(?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{2,4}) )?"
+    r"(?:revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast) "
+    r"(?:as|amid|after|on the back of) .+", re.I)
+_CURRENT_RELEASE = re.compile(
+    r'\b(?:today|just|now|this morning|this afternoon|has|have)\s*[,]?\s*$', re.I)
+
+
+def _unsupported_guidance(title, excerpt):
+    if str(excerpt or '').strip():
+        return False
+    headline = ' '.join(title.split())
+    match = _GUIDANCE_RECAP.search(headline)
+    if not match:
+        return False
+    # Anchor evidence to the change, not an unrelated trend in the tail.
+    lead = headline[:match.start()]
+    return not (_RELEASE.search(lead) or _CURRENT_RELEASE.search(lead)
+                or re.search(r'\btoday\b', headline, re.I))
 
 
 def _supplier_bankruptcy(title):
@@ -129,16 +151,17 @@ def secondary_recap_reason(row, title, excerpt):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
-    if clinical_trial_recap(title):
-        # A percentage describing an already completed trial isn't a dated
-        # new release. Verified issuer-wire copies are a separate source
-        # lane; never bless a secondary re-dating merely from the article.
+    guidance = _unsupported_guidance(title, excerpt)
+    if guidance or clinical_trial_recap(title):
+        # A verified issuer wire is a separate source lane.
         from urllib.parse import urlsplit
         from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
         from news_source_links import safe_source_url
         issuer_wire = (row.get('source_kind') == SOURCE_KIND
                        and str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold() in WIRES
                        and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST)
+        if guidance and not issuer_wire:
+            return 'public_news_guidance_recap_without_new_release'
         if not issuer_wire:
             return 'public_news_trial_recap_without_new_release'
     return None
