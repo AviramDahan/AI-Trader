@@ -46,15 +46,22 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 # A recent article timestamp alone cannot date a past-tense outlook
 # change framed around a trend. Keep this rule to unsupported headlines.
 _GUIDANCE_ACTION = (
-    r"\b(?:raised|lifted|increased|boosted|lowered|reduced|trimmed) "
+    r"\b(?P<verb>raised|lifted|increased|boosted|lowered|reduced|trimmed) "
     r"(?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{2,4}) )?"
     r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b")
 _GUIDANCE_RECAP = re.compile(
     _GUIDANCE_ACTION + rf"(?P<post> (?:today|on {_DATE}))? (?:as|amid|after|on the back of) .+", re.I)
-_GUIDANCE_PREFIX = re.compile(
-    rf'^(?:on (?P<when>{_DATE})|(?P<today>today))[,]? [\w&.()’ -]{{1,90}} $', re.I)
-_GUIDANCE_BEFORE = re.compile(rf'\bon (?P<when>{_DATE}),? $', re.I)
-_CURRENT_RELEASE = re.compile(r'\b(?:today|just|now|this morning|this afternoon|has|have),? $', re.I)
+# A time prefix must introduce a bare issuer, not editorial narration.
+_GUIDANCE_SUBJECT = re.compile(
+    rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? )?'
+    r"(?P<issuer>[\w&.’'-]+(?: [\w&.’'-]+){0,9}?)(?: \((?P<symbol>[A-Z.\-]{1,12})\))?"
+    rf'(?: (?:on (?P<before>{_DATE})|(?P<relative>today|just|now|this morning|this afternoon)))?,? $',
+    re.I)
+_NARRATION = re.compile(
+    r'\b(?:why|how|when|where|that|revisit\w*|explain\w*|review\w*|analysts?|'
+    r'look(?:s|ing)? back|previously|last|in|on|after|before|has|have|today)\b', re.I)
+_RAISE = r'raised|raises|lifted|lifts|increased|increases|boosted|boosts'
+_LOWER = r'lowered|lowers|reduced|reduces|trimmed|trims'
 
 
 def guidance_recap(title):
@@ -62,37 +69,65 @@ def guidance_recap(title):
     return _GUIDANCE_RECAP.search(' '.join(title.split()))
 
 
-def _guidance_evidence(match, published_at, excerpt):
-    # Explicit event dates outrank relative language and syndication time.
-    lead = match.string[:match.start()]
-    prefix = _GUIDANCE_PREFIX.fullmatch(lead)
-    before = _GUIDANCE_BEFORE.search(lead)
+def _current_guidance_lead(excerpt, subject, change, published, ticker):
+    # Require one contiguous release lead. Never combine a dateline, an
+    # issuer and a change from different sentences or different companies.
+    verbs = _RAISE if re.fullmatch(_RAISE, change['verb'], re.I) else _LOWER
+    issuer = subject['issuer']
+    symbol = subject['symbol'] or ticker
+    lead = re.match(
+        rf'^(?:(?:on )?(?P<date>{_DATE})\s*[,—–-]+\s*)?'
+        rf'{re.escape(issuer)}(?:,? Inc\.?)?(?: \((?:NASDAQ: ?|NYSE: ?)?(?P<symbol>[A-Z.\-]{{1,12}})\))? '
+        rf'(?:(?P<today>today) |on (?P<before>{_DATE}),? )?'
+        rf'(?:{verbs}) (?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{{2,4}}) )?'
+        rf'{change["metric"]} (?:guidance|outlook|forecast)\b'
+        r'(?P<post> today\b)?',
+        ' '.join(excerpt.split()), re.I)
+    if not lead or (lead['symbol'] and lead['symbol'].upper() != symbol):
+        return False
+    dates = [lead[key] for key in ('date', 'before') if lead[key]]
+    # A dated release can quote a prior revision after the amount.
+    tail = re.split(r'[;!?]|(?<!\d)\.(?=\s|$)', lead.string[lead.end():], 1)[0]
+    if re.search(rf'\b(?:in|during) {_MONTH}\b|\b(?:last (?:year|month|week)|yesterday)\b', tail, re.I):
+        return False
+    dates.extend(re.findall(rf'\bon ({_DATE})(?![\w-])', tail, re.I))
+    if dates:
+        return all(_date(value, published) == published for value in dates)
+    return bool(lead['today'] or lead['post'])
+
+
+def _guidance_evidence(match, row, excerpt):
+    from news_events.yahoo_press_release import SOURCE_KIND, WIRES
+
+    subject = _GUIDANCE_SUBJECT.fullmatch(match.string[:match.start()])
+    if not subject or _NARRATION.search(subject['issuer']):
+        return False
+    try:
+        published = date.fromisoformat(str(row.get('published_at'))[:10])
+    except ValueError:
+        return False
     post = (match['post'] or '').strip().lower()
-    dates = [m['when'] for m in (prefix, before) if m and m['when']]
+    dates = [subject[k] for k in ('date', 'before') if subject[k]]
     if post.startswith('on '):
         dates.append(post[3:])
-    if dates:
-        try:
-            published = date.fromisoformat(str(published_at)[:10])
-        except ValueError:
+    if any(_date(value, published) != published for value in dates):
+        return False
+    publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
+    if row.get('source_kind') == SOURCE_KIND or publisher in WIRES:
+        if not _verified_wire(row):
             return False
-        return all(_date(value, published) == published for value in dates)
-    if (prefix and prefix['today']) or _CURRENT_RELEASE.search(lead) or post == 'today':
+    elif dates or subject['today'] or subject['relative'] or post == 'today':
         return True
-    # A short provider summary alone is not proof. Require the same issuer,
-    # change and metric immediately linked to a current announcement.
-    issuer = re.sub(r'\s*\([A-Z.\-]{1,12}\)$', '', lead.strip())
-    if issuer and excerpt:
-        action = match.string[match.start():match.end('metric')]
-        names = {issuer}
-        short = issuer.split()[0]
-        if len(short) >= 4:
-            names.add(short)
-        for name in names:
-            if re.search(rf"^\s*{re.escape(name)} today {re.escape(action)} "
-                         r"(?:guidance|outlook|forecast)\b", excerpt, re.I):
-                return True
-    return None
+    return _current_guidance_lead(excerpt or '', subject, match, published, row.get('ticker'))
+
+
+def _verified_wire(row):
+    from urllib.parse import urlsplit
+    from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
+    from news_source_links import safe_source_url
+    return (row.get('source_kind') == SOURCE_KIND
+            and str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold() in WIRES
+            and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST)
 
 
 def _supplier_bankruptcy(title):
@@ -180,22 +215,8 @@ def secondary_recap_reason(row, title, excerpt):
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
     guidance = guidance_recap(title)
-    if guidance:
-        evidence = _guidance_evidence(guidance, row.get('published_at'), excerpt)
-        if evidence is False:
-            return 'public_news_guidance_recap_without_new_release'
-        if evidence is True:
-            return None
-    if guidance or clinical_trial_recap(title):
-        # A verified issuer wire is a separate source lane.
-        from urllib.parse import urlsplit
-        from news_events.yahoo_press_release import HOST, SOURCE_KIND, WIRES
-        from news_source_links import safe_source_url
-        issuer_wire = (row.get('source_kind') == SOURCE_KIND
-                       and str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold() in WIRES
-                       and urlsplit(safe_source_url(row.get('url') or '')).hostname == HOST)
-        if guidance and not issuer_wire:
-            return 'public_news_guidance_recap_without_new_release'
-        if not issuer_wire:
-            return 'public_news_trial_recap_without_new_release'
+    if guidance and not _guidance_evidence(guidance, row, excerpt):
+        return 'public_news_guidance_recap_without_new_release'
+    if clinical_trial_recap(title) and not _verified_wire(row):
+        return 'public_news_trial_recap_without_new_release'
     return None
