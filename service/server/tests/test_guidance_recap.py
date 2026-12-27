@@ -366,3 +366,72 @@ def test_short_announcement_without_clock(news, prefix, body, allowed):
     title = prefix + 'Cadence Design Systems (CDNS) raises revenue guidance to $6 billion'
     row = item(title, published_at=None, source_excerpt=body)
     assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed
+
+
+_FY_TITLE = 'Cadence Design Systems (CDNS) Raises FY2026 Revenue Guidance to $6 Billion'
+_FY_LEAD = 'Cadence Design Systems (NASDAQ: CDNS) today raised its fiscal 2026 revenue guidance to $6 billion from $5 billion.'
+
+
+@pytest.mark.parametrize('phrase', [
+    'today announced that it raised', 'announced today that it raised', 'today said it raised',
+    'today announced that it has raised', "announced today that it's raised",
+    'announced today that it’s raised',
+])
+def test_issuer_statement(feed, monkeypatch, phrase):
+    body = _WIRE_PREFIX + _ISSUER + phrase + ' its full-year revenue guidance to $6 billion from $5 billion.'
+    _check_wire(feed, monkeypatch, True, '', body, True, _FY_TITLE.replace('FY2026', 'Full-Year'))
+
+
+@pytest.mark.parametrize('period', ['FY2026', 'FY 2026', 'fiscal 2026', 'fiscal year 2026'])
+def test_fiscal_event_time(news, isolated, period):
+    title = _FY_TITLE.replace('FY2026', period)
+    for headline, lead, allowed in [
+        (title, _FY_LEAD, True),
+        (_FY_TITLE, _FY_LEAD.replace('fiscal 2026', period), True),
+        (title, _FY_LEAD.replace('today', 'on October 26, 2026'), False),
+        (title, _FY_LEAD.replace('2026', '2027'), False),
+        (title, _FY_LEAD.replace('today raised', 'announced today that it raised on October 26, 2026'), False),
+        (title, _FY_LEAD.replace('today raised', 'today said it had raised'), False),
+        (title, _FY_LEAD.replace('today raised', 'today announced that it lowered'), False),
+        (title, _FY_LEAD.replace('today raised', 'today announced that Nova raised'), False),
+        (title, _FY_LEAD.replace('CDNS', 'CBOE'), False),
+        (title, _FY_LEAD.replace('today ', ''), False),
+    ]:
+        row = item(headline, publisher='Reuters', source_facts_json=json.dumps({'source_excerpt': lead}))
+        with isolated() as conn:
+            queued = queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                   HE, NOW, title=HE, tickers=('CDNS',))
+            assert bool(queued) == allowed, (headline, lead)
+            conn.rollback()
+
+
+@pytest.mark.parametrize('headline, body, allowed', [
+    ('Fiscal 2026', 'FY2026', False),
+    ('Fiscal Year 2026', 'FY 2026', False),
+    ('Q1 FY2027', 'first quarter fiscal 2027', True),
+    ('Q1 2027', 'Q2 FY2027', False),
+    ('Q1 FY2027', 'Q1 FY2026', False),
+    ('Q1 FY2027', 'FY2027', False),
+    ('FY2027', 'fiscal year 2027', True),
+])
+def test_period_binding(news, headline, body, allowed):
+    lead = _FY_LEAD.replace('fiscal 2026', body)
+    if headline.startswith('Fiscal'):
+        lead = lead.replace('today', 'on October 26, 2026')
+    row = item(_FY_TITLE.replace('FY2026', headline), source_excerpt=lead)
+    assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed
+
+
+@pytest.mark.parametrize('statement, allowed', [
+    ('announced today that it raised revenue guidance for FY 2026', True),
+    ('announced today that it raised revenue guidance for fiscal year 2027', False),
+    ('announced today that it raised revenue guidance for FY2026 two months ago', False),
+    ("today said it's raised revenue guidance for FY2026 on October 26, 2026", False),
+    ('announced today that it on October 26, 2026 raised fiscal 2026 revenue guidance', False),
+    ('announced on October 26, 2026 that it raised FY2026 revenue guidance', False),
+    ('today announced that it raised FY2026 revenue guidance for FY2027', False),
+    ('today announced that it raised FY2026 revenue guidance for fiscal year 2026', True),
+])
+def test_announcement_cannot_redate_revision(news, statement, allowed):
+    row = item(_FY_TITLE, source_excerpt='Cadence Design Systems ' + statement + '.')
+    assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == allowed

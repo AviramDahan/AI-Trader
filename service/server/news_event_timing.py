@@ -48,10 +48,22 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 # A publication timestamp alone cannot date a past-tense outlook change.
 _RAISE = {'raised', 'raises', 'lifted', 'lifts', 'increased', 'increases', 'boosted', 'boosts'}
 _LOWER = {'lowered', 'lowers', 'reduced', 'reduces', 'trimmed', 'trims'}
+# Fiscal periods describe the forecast horizon, never the date of the action.
+_YEAR = r'(?:FY ?(?:20\d{2}|\d{2})|(?:fiscal (?:year )?)?20\d{2})'
+_ORDINALS = ('first', 'second', 'third', 'fourth')
+_QUARTER = rf"(?:fiscal )?(?:Q[1-4]|(?:{'|'.join(_ORDINALS)})[- ]quarter)"
+_PERIOD = rf'(?:{_QUARTER}(?: {_YEAR})?|full[- ]year|annual|quarterly|{_YEAR})'
 _ACTION = re.compile(
     rf"\b(?P<verb>{'|'.join(sorted(_RAISE | _LOWER))}) "
-    r"(?:its )?(?:(?P<period>full[- ]year|annual|quarterly|FY ?\d{2,4}|20\d{2}) )?"
-    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b", re.I)
+    rf"(?:its )?(?:(?P<period>{_PERIOD}) )?"
+    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b"
+    rf"(?: for (?P<horizon>{_PERIOD})\b)?", re.I)
+# Only a self-attributed clause can carry an issuer's announcement time.
+# Keep the original subject and its ticker, and check the embedded date too.
+_STATEMENT = re.compile(
+    rf" (?:announced|said)(?: (?P<today>today)| on (?P<date>{_DATE}))?"
+    r" (?:that )?it(?: has|['’]s)? (?:(?P<event_today>today) |"
+    rf"on (?P<event_date>{_DATE}) )?$", re.I)
 _REASON = re.compile(r',? (?:as|amid|after|on the back of|because of|due to|driven by|on (?=\w+ demand\b))\b\s*\S', re.I)
 _SUBJECT = re.compile(
     rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? |(?P<dateline>{_DATE})\s*[,—–-]+\s*)?'
@@ -125,7 +137,22 @@ class _Revision:
     raised: bool
     current: bool
     amount: tuple | None
-    period: str | None
+    periods: tuple[str, ...]
+
+
+def _periods_agree(periods):
+    years, quarters, kinds = set(), set(), set()
+    for period in periods:
+        text = period.lower()
+        year = re.search(r'\d{2}$', text)
+        if year:
+            years.add(year[0])
+        quarter = re.match(_QUARTER, text, re.I)
+        if quarter:
+            label = quarter[0].removeprefix('fiscal ').replace('-', ' ').split()[0]
+            quarters.add(int(label[1]) if label.startswith('q') else _ORDINALS.index(label) + 1)
+        kinds.add('quarter' if quarter or text == 'quarterly' else 'year')
+    return len(years) <= 1 and len(quarters) <= 1 and len(kinds) <= 1
 
 
 def _symbols_agree(row, *symbols):
@@ -152,7 +179,11 @@ def _revision(change, published):
     if not change:
         return None
     text = change.string
-    subject = _SUBJECT.fullmatch(text[:change.start()])
+    prefix = text[:change.start()]
+    statement = _STATEMENT.search(prefix)
+    if statement:
+        prefix = prefix[:statement.start()] + ' '
+    subject = _SUBJECT.fullmatch(prefix)
     if not subject or _NARRATION.search(subject['issuer']):
         return None
     terms = _TERMS.match(text, change.end())
@@ -188,6 +219,9 @@ def _revision(change, published):
             return None
     dates = [d for d in (subject['date'], subject['before'], terms['when']) if d]
     relative = subject['today'] or subject['relative'] or terms['today'] or terms['post']
+    if statement:
+        dates.extend(d for d in (statement['date'], statement['event_date']) if d)
+        relative = relative or statement['today'] or statement['event_today']
     if not published and (dates or relative or subject['dateline']):
         return None
     if any(_date(d, published) != published for d in dates):
@@ -197,9 +231,9 @@ def _revision(change, published):
     # A direct present-tense announcement still needs every consistency check.
     announcement = change['verb'].lower().endswith('s')
     current = bool(dates or relative or announcement)
-    period = (change['period'] or '').lower().replace(' ', '').replace('-', '')
+    periods = tuple(p for p in (change['period'], change['horizon']) if p)
     return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
-                     raised, current, amount, 'annual' if period == 'fullyear' else period or None)
+                     raised, current, amount, periods)
 
 
 def _guidance_evidence(match, row, excerpts):
@@ -233,9 +267,7 @@ def _guidance_evidence(match, row, excerpts):
         return False
     if len({r.amount for r in records if r.amount}) > 1:
         return False
-    periods = {r.period for r in records if r.period}
-    years = {p.removeprefix('fy')[-2:] for p in periods if p[-1].isdigit()}
-    if len(years) > 1 or ('quarterly' in periods and len(periods) > 1):
+    if not _periods_agree(p for r in records for p in r.periods):
         return False
     return bool(leads) or (not wire and headline.current)
 
