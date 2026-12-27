@@ -213,3 +213,45 @@ def test_prior_evidence_is_scoped(news):
     assert public_noise_reason(story(lead=lead, source_excerpt=lead.replace('87 cents', '50 cents')))
     assert not public_noise_reason(story(PAIR, 'Mastercard today raised its quarterly dividend to $1.'))
     assert public_noise_reason(story(PAIR.replace('$0.87', '50 cents'), lead))
+
+
+@pytest.mark.parametrize('comparison, allowed', [
+    ('an increase from $0.50', False), ('an increase from $0.87', True),
+    ('a decrease from $0.87', False), ('previously 50 cents', False),
+    ('up from the previous dividend of 87 cents', True),
+])
+def test_nominal_prior_in_queue(news, isolated, comparison, allowed):
+    lead = f'Mastercard today declared a quarterly dividend of $1 per share, {comparison} per share.'
+    text = HE.replace('ל-1 דולר', 'מ-0.87 דולר ל-1 דולר')
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), story(PAIR, lead), 'stock-news:1:v1',
+                                  'stock_news', text, NOW, title=text, tickers=('MA',))) == allowed
+
+
+@pytest.mark.parametrize('phrase', [
+    'from', 'up from', 'an increase from', 'a rise from', 'a hike from',
+    'previously', 'previous dividend of', 'from the previous',
+    'an increase over the prior quarterly dividend of',
+])
+@pytest.mark.parametrize('prior, allowed', [('87 cents', True), ('$0.50', False)])
+def test_equivalent_prior_roles(news, phrase, prior, allowed):
+    lead = f'Mastercard today declared a quarterly dividend of $1, {phrase} {prior}.'
+    assert (public_noise_reason(story(PAIR, lead)) is None) == allowed
+
+
+@pytest.mark.parametrize('phrase, allowed', [
+    ('down from', True), ('a decrease from', True), ('a reduction from', True),
+    ('a cut from', True), ('an increase from', False), ('up from', False),
+])
+def test_nominal_direction_and_headline(news, phrase, allowed):
+    title = f'Mastercard today declared a quarterly dividend of $1, {phrase} $1.25'
+    lead = 'Mastercard today cut its quarterly dividend from $1.25 to $1.'
+    assert (public_noise_reason(story(title, lead)) is None) == allowed
+
+
+def test_nominal_prior_scope(news):
+    lead = 'Mastercard today declared a quarterly dividend of $1 per share, '
+    assert public_noise_reason(story(PAIR, lead + 'an increase over 50 cents.'))
+    assert public_noise_reason(story(PAIR, lead + 'an increase from the prior annual dividend of 87 cents.'))
+    assert not public_noise_reason(story(PAIR, lead + 'over $1 billion in total payments.'))
+    assert not public_noise_reason(story(PAIR, lead + 'an increase from the previous quarterly rate of 87 cents.'))

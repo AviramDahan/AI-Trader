@@ -399,9 +399,17 @@ _DIVIDEND_ACTION = re.compile(
     r'(?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:cash |common stock )?'
     r'dividend\b(?! (?:yield|growth|forecast|policy|payout ratio|streak|outlook)\b)', re.I)
 _DIVIDEND_PERCENT = re.compile(r'(?: (?:by )?\d+(?:\.\d+)?(?:%| percent\b))?', re.I)
+# Bind comparison words to the immediately following prior payout only.
+# Direction and money roles are independent: "previously" asserts no change sign.
 _DIVIDEND_ROLE = re.compile(
-    r',? (?:(?P<hint>up|down) )?(?P<role>from|to|of|at|by) '
-    r'(?=[$€£¥\d]|\.\d|[A-Z]{1,3}\$|[A-Z]{3} [.\d])', re.I)
+    r',? (?:'
+    r'(?P<role>to|of|at|by)|'
+    r'(?:(?:an? )?(?:(?P<up>up|increase|rise|hike|boost)|'
+    r'(?P<down>down|decrease|reduction|cut|drop)) )?'
+    r'(?:(?:(?:from|over) )?(?:the )?(?:previous|prior)'
+    r'(?: (?:(?P<frequency>quarterly|annual|monthly|semiannual) )?(?:dividend|payout|rate) of)?|'
+    r'previously|from|(?P<over>over))'
+    r') (?=[$€£¥\d]|\.\d|[A-Z]{1,3}\$|[A-Z]{3} [.\d])', re.I)
 # Only adjacent, explicitly denominated amounts are comparable. A comma
 # followed by digits belongs to a complete thousands group or is ambiguous.
 _DIVIDEND_MONEY = re.compile(
@@ -463,13 +471,19 @@ def _dividend_terms(text, action):
     values = {}
     direction = 1 if action['up'] else -1 if action['down'] else None
     while role := _DIVIDEND_ROLE.match(text, pos):
-        key = {'from': 'prior', 'by': 'delta'}.get(role['role'].lower(), 'current')
+        if role['over'] and not (role['up'] or role['down']):
+            break  # Bare "over" can describe a bound, not a prior payment.
+        label = (role['role'] or 'prior').lower()
+        key = {'prior': 'prior', 'by': 'delta'}.get(label, 'current')
+        if (role['frequency'] and action['frequency']
+                and role['frequency'].lower() != action['frequency'].lower()):
+            return None
         money = _DIVIDEND_MONEY.match(text, role.end())
         if not money or key in values:
             return None
-        if role['hint']:
-            hint = 1 if role['hint'].lower() == 'up' else -1
-            if key != 'prior' or direction not in (None, hint):
+        if role['up'] or role['down']:
+            hint = 1 if role['up'] else -1
+            if direction not in (None, hint):
                 return None
             direction = hint
         amount = _dividend_amount(money)
