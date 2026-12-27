@@ -6,6 +6,8 @@ infer a date from unrelated history, a future hearing, or model-generated text.
 """
 import re
 from datetime import date
+from dataclasses import dataclass
+from decimal import Decimal
 
 _YAHOO = {'yahoo_priority', 'scanner_yahoo'}
 _BANKRUPTCY = r'(?:(?:has |have )?file[sd]?|seeks?|sought) (?:for )?(?:Chapter 11(?: bankruptcy)?|bankruptcy)(?: protection)?'
@@ -45,38 +47,83 @@ _RELEASE = re.compile(r"\b(?:announces?|announced|reports?|reported|publishes?|p
 
 # A recent article timestamp alone cannot date a past-tense outlook
 # change framed around a trend. Keep this rule to unsupported headlines.
-_GUIDANCE_ACTION = (
-    r"\b(?P<verb>raised|lifted|increased|boosted|lowered|reduced|trimmed) "
-    r"(?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{2,4}) )?"
-    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b")
-_GUIDANCE_RECAP = re.compile(
-    _GUIDANCE_ACTION + rf"(?P<post> (?:today|on {_DATE}))? (?:as|amid|after|on the back of) .+", re.I)
-# A time prefix must introduce a bare issuer, not editorial narration.
-_GUIDANCE_SUBJECT = re.compile(
-    rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? )?'
-    r"(?P<issuer>[\w&.’'-]+(?: [\w&.’'-]+){0,9}?)(?: \((?P<symbol>[A-Z.\-]{1,12})\))?"
+_RAISE = {'raised', 'raises', 'lifted', 'lifts', 'increased', 'increases', 'boosted', 'boosts'}
+_LOWER = {'lowered', 'lowers', 'reduced', 'reduces', 'trimmed', 'trims'}
+_ACTION = re.compile(
+    rf"\b(?P<verb>{'|'.join(sorted(_RAISE | _LOWER))}) "
+    r"(?:its )?(?:(?P<period>full[- ]year|annual|quarterly|FY ?\d{2,4}|20\d{2}) )?"
+    r"(?P<metric>revenue|sales|earnings|EPS|profit) (?:guidance|outlook|forecast)\b", re.I)
+_REASON = re.compile(r',? (?:as|amid|after|on the back of|because of|due to|driven by|on (?=\w+ demand\b))\b\s*\S', re.I)
+_SUBJECT = re.compile(
+    rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? |(?P<dateline>{_DATE})\s*[,—–-]+\s*)?'
+    r"(?P<issuer>[\w&.’'-]+(?: [\w&.’'-]+){0,9}?)(?:,? Inc\.?)?"
+    r"(?: \((?:NASDAQ: ?|NYSE: ?)?(?P<symbol>[A-Z.\-]{1,12})\))?"
     rf'(?: (?:on (?P<before>{_DATE})|(?P<relative>today|just|now|this morning|this afternoon)))?,? $',
     re.I)
 _NARRATION = re.compile(
     r'\b(?:why|how|when|where|that|revisit\w*|explain\w*|review\w*|analysts?|'
     r'look(?:s|ing)? back|previously|last|in|on|after|before|has|have|today)\b', re.I)
-_RAISE = r'raised|raises|lifted|lifts|increased|increases|boosted|boosts'
-_LOWER = r'lowered|lowers|reduced|reduces|trimmed|trims'
 
 
 def guidance_recap(title):
-    """Candidate for bounded wire recovery, independent of provider claims."""
-    return _GUIDANCE_RECAP.search(' '.join(title.split()))
+    """Select past-tense trend headlines independently of the intervening terms."""
+    text = ' '.join(title.split())
+    change = _ACTION.search(text)
+    if change and not change['verb'].lower().endswith('s') and _REASON.search(text, change.end()):
+        return change
+    return None
 
 
-# Parse the action's own complement, not dates elsewhere in the article.
-# Unknown continuations (including relative historical times) are ambiguous.
-_VALUE = r'(?:USD |EUR )?[$€£]?\d[\d,]*(?:\.\d+)?(?:%| ?(?:billion|million|bn|[mb]))?'
-_GUIDANCE_END = re.compile(
-    rf'(?:(?: from {_VALUE})? (?:to|by) {_VALUE})?'
-    rf'(?: (?:on )?(?P<when>{_DATE})| (?P<today>today))?'
-    r'(?: on (?:higher|strong|stronger|lower|weaker) demand)?'
-    r'(?=$|[.!?;](?:\s|$)|,? compared (?:with|to) |,? versus )', re.I)
+# Parse amounts once for both titles and leads. Infer shared units within
+# a range only, never borrow units or figures from a different source.
+_CURRENCY = r'USD |EUR |[$€£]'
+_DIGITS = r'\d+(?:,\d{3})*(?:\.\d+)?'
+_UNIT = r'%| ?(?:billion|million|bn|[mb])\b'
+_NUMBER = re.compile(rf'(?P<currency>{_CURRENCY})?(?P<n>{_DIGITS})(?P<unit>{_UNIT})?', re.I)
+_RANGE = re.compile(r' to | and | *[-–—] *', re.I)
+_SCALE = {'billion': 9, 'bn': 9, 'b': 9, 'million': 6, 'm': 6}
+
+
+def _values(text):
+    parts = _RANGE.split(text, maxsplit=1)
+    numbers = [_NUMBER.fullmatch(part) for part in parts]
+    if not all(numbers):
+        return None
+    currency = next((n['currency'] for n in numbers if n['currency']), '')
+    unit = numbers[-1]['unit'] or ''
+    values = []
+    for n in numbers:
+        code = (n['currency'] or currency).strip().upper()
+        scale = (n['unit'] or unit).strip().lower()
+        kind = '%' if scale == '%' else {'$': 'USD', '€': 'EUR', '£': 'GBP'}.get(code, code)
+        values.append((kind, Decimal(n['n'].replace(',', '')).scaleb(_SCALE.get(scale, 0))))
+    if len(values) == 2 and (values[0][0] != values[1][0] or values[0][1] > values[1][1]):
+        return None
+    return tuple(values)
+
+
+# Keep action time inside the fact. Neither a reason nor a comparison
+# can supply a missing date for the current revision.
+_SCALAR = rf'(?:{_CURRENCY})?{_DIGITS}(?:{_UNIT})?'
+_BAND = rf'{_SCALAR}(?:(?:{_RANGE.pattern}){_SCALAR})?'
+_TERMS = re.compile(
+    rf'(?P<today> today\b)?(?: from (?P<prior>{_SCALAR})(?= to ))?'
+    rf'(?: (?P<mode>to|by|between) (?:a range of )?(?P<amount>{_BAND}))?'
+    rf'(?: (?:on )?(?P<when>{_DATE})| (?P<post>today))?', re.I)
+_COMPARISON = re.compile(
+    rf',? (?P<kind>up from|down from|compared with|compared to|versus) (?P<value>{_BAND})', re.I)
+_STOP = re.compile(r'[.!?;](?:\s|$)')
+
+
+@dataclass(frozen=True)
+class _Revision:
+    issuer: str
+    symbol: str | None
+    metric: str
+    raised: bool
+    current: bool
+    amount: tuple | None
+    period: str | None
 
 
 def _symbols_agree(row, *symbols):
@@ -99,64 +146,82 @@ def _symbols_agree(row, *symbols):
     return True
 
 
-def _current_guidance_lead(excerpt, subject, change, published, row):
-    # Require one contiguous release lead. Never combine a dateline, an
-    # issuer and a change from different sentences or different companies.
-    verbs = _RAISE if re.fullmatch(_RAISE, change['verb'], re.I) else _LOWER
-    issuer = subject['issuer']
-    lead = re.match(
-        rf'^(?:on (?P<action_date>{_DATE}),? |(?P<date>{_DATE})\s*[,—–-]+\s*)?'
-        rf'{re.escape(issuer)}(?:,? Inc\.?)?(?: \((?:NASDAQ: ?|NYSE: ?)?(?P<symbol>[A-Z.\-]{{1,12}})\))? '
-        rf'(?:(?P<today>today) |on (?P<before>{_DATE}),? )?'
-        rf'(?P<verb>{verbs}) (?:its )?(?:(?:full[- ]year|annual|quarterly|FY ?\d{{2,4}}) )?'
-        rf'{change["metric"]} (?:guidance|outlook|forecast)\b'
-        r'(?P<post> today\b)?',
-        ' '.join(excerpt.split()), re.I)
-    if not lead or not _symbols_agree(row, subject['symbol'], lead['symbol']):
-        return False
-    end = _GUIDANCE_END.match(lead.string, lead.end())
-    if not end:
-        return False
-    event_dates = [value for value in (lead['action_date'], lead['before'], end['when']) if value]
-    if any(_date(value, published) != published for value in event_dates):
-        return False
-    if lead['date'] and _date(lead['date'], published) != published:
-        return False
-    # A dateline can anchor a present-tense announcement ("raises"),
-    # never a past-tense report ("raised") without its own event time.
-    announcement = lead['date'] and lead['verb'].lower().endswith('s')
-    return bool(event_dates or lead['today'] or lead['post'] or end['today'] or announcement)
+def _revision(change, published):
+    if not change:
+        return None
+    text = change.string
+    subject = _SUBJECT.fullmatch(text[:change.start()])
+    if not subject or _NARRATION.search(subject['issuer']):
+        return None
+    terms = _TERMS.match(text, change.end())
+    raised = change['verb'].lower() in _RAISE
+    amount = _values(terms['amount']) if terms['amount'] else None
+    prior = _values(terms['prior']) if terms['prior'] else None
+    if (terms['amount'] and not amount) or (terms['prior'] and not (amount and prior)):
+        return None
+    pos = terms.end()
+    comparison = _COMPARISON.match(text, pos)
+    if comparison:
+        kind = comparison['kind'].lower()
+        if kind in ('up from', 'down from') and raised != (kind == 'up from'):
+            return None
+        previous = _values(comparison['value'])
+        if not previous or (kind in ('up from', 'down from') and prior and previous != prior):
+            return None
+        prior = prior or previous
+    elif pos < len(text) and not (_STOP.match(text, pos) or _REASON.match(text, pos)):
+        return None
+    if terms['mode'] and terms['mode'].lower() == 'by':
+        amount = None  # A delta is not a target.
+    if amount and prior and amount[0][0] == prior[0][0]:
+        if (raised and amount[-1][1] <= prior[0][1]) or (not raised and amount[0][1] >= prior[-1][1]):
+            return None
+    dates = [d for d in (subject['date'], subject['before'], terms['when']) if d]
+    if any(_date(d, published) != published for d in dates):
+        return None
+    if subject['dateline'] and _date(subject['dateline'], published) != published:
+        return None
+    announcement = subject['dateline'] and change['verb'].lower().endswith('s')
+    current = bool(dates or subject['today'] or subject['relative'] or terms['today']
+                   or terms['post'] or announcement)
+    period = (change['period'] or '').lower().replace(' ', '').replace('-', '')
+    return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
+                     raised, current, amount, 'annual' if period == 'fullyear' else period or None)
 
 
 def _guidance_evidence(match, row, excerpts):
     from news_events.yahoo_press_release import SOURCE_KIND, WIRES
 
-    subject = _GUIDANCE_SUBJECT.fullmatch(match.string[:match.start()])
-    if not subject or _NARRATION.search(subject['issuer']) or not _symbols_agree(row, subject['symbol']):
-        return False
     try:
         published = date.fromisoformat(str(row.get('published_at'))[:10])
     except ValueError:
-        return False
-    post = (match['post'] or '').strip().lower()
-    dates = [subject[k] for k in ('date', 'before') if subject[k]]
-    if post.startswith('on '):
-        dates.append(post[3:])
-    if any(_date(value, published) != published for value in dates):
         return False
     publisher = str(row.get('original_publisher') or row.get('publisher') or '').strip().casefold()
     wire = row.get('source_kind') == SOURCE_KIND or publisher in WIRES
     if wire and not _verified_wire(row):
         return False
 
-    # Publication time never settles a conflict. Check every distinct supplied
-    # lead (intake and retained) against the same event before allowing it.
-    leads = {value.strip() for value in excerpts if value and value.strip()}
-    if leads:
-        return all(_current_guidance_lead(lead, subject, match, published, row) for lead in leads)
-
-    # Only a secondary headline with no body can rely on its own action time.
-    return not wire and bool(dates or subject['today'] or subject['relative'] or post == 'today')
+    headline = _revision(match, published)
+    if not headline:
+        return False
+    leads = {' '.join(value.split()) for value in excerpts if value and value.strip()}
+    records = [headline]
+    for lead in leads:
+        evidence = _revision(_ACTION.search(lead), published)
+        if not evidence or not evidence.current:
+            return False
+        records.append(evidence)
+    if not _symbols_agree(row, *(r.symbol for r in records)):
+        return False
+    if len({(r.issuer, r.metric, r.raised) for r in records}) != 1:
+        return False
+    if len({r.amount for r in records if r.amount}) > 1:
+        return False
+    periods = {r.period for r in records if r.period}
+    years = {p.removeprefix('fy')[-2:] for p in periods if p[-1].isdigit()}
+    if len(years) > 1 or ('quarterly' in periods and len(periods) > 1):
+        return False
+    return bool(leads) or (not wire and headline.current)
 
 
 def _verified_wire(row):

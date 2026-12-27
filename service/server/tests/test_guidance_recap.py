@@ -245,3 +245,59 @@ def test_secondary_direct_excerpt_cannot_mask_retained_conflict(news, direct):
     row = item('Today, ' + TITLE, source_excerpt=direct, source_facts_json=json.dumps({
         'source_excerpt': 'Cadence Design Systems raised revenue guidance two months ago.'}))
     assert decide(row, 'market_news').disposition == 'hold'
+
+
+def _headline(value):
+    return 'Today, ' + TITLE.replace('Guidance As', f'Guidance{value} As')
+
+
+@pytest.mark.parametrize('value', ['', ' to $6 Billion', ' to a range of $5.9 billion to $6.1 billion',
+                                   ' to $5.9–$6.1 billion', ' to $6 billion, up from $5 billion'])
+@pytest.mark.parametrize('body', [
+    'Cadence Design Systems raised revenue guidance two months ago.',
+    'Cadence Design Systems (NASDAQ: CBOE) today lowered revenue guidance to $6 billion.',
+    'Cadence Bank today raised revenue guidance as demand grew.',
+    'Cadence Design Systems raised revenue guidance to $6 billion on October 26, 2026.',
+])
+def test_amount_cannot_hide_contradiction(news, value, body):
+    for wire_source in (False, True):
+        row = item(_headline(value), publisher='Business Wire' if wire_source else 'Reuters',
+                   source_kind=wire.SOURCE_KIND if wire_source else 'headline_summary')
+        for key in ('source_excerpt', 'source_facts_json'):
+            row[key] = body if key == 'source_excerpt' else json.dumps({'source_excerpt': body})
+            assert decide(row, 'market_news').disposition == 'hold'
+            row.pop(key)
+
+
+@pytest.mark.parametrize('amount, tail, publish', [
+    (' to $6 Billion', 'raised revenue guidance two months ago.', False),
+    (' to $6 Billion', '(NASDAQ: CBOE) today lowered revenue guidance to $6 billion.', False),
+    ('', 'today raised revenue guidance as physical AI gains traction.', True),
+    (' to $6 Billion', 'today raised revenue guidance to $6 billion as demand grew.', True),
+    ('', 'today raised its full-year revenue guidance to a range of $5.9 billion to $6.1 billion.', True),
+    (' to $6 Billion', 'today raised revenue guidance to $6 billion, up from $5.8 billion.', True),
+    (' to $6 Billion', 'today raised revenue guidance to $7 billion as demand grew.', False),
+    (' to $6 Billion', 'today raised revenue guidance to $6 billion, down from $7 billion.', False),
+    (' to $6 Billion', 'raised revenue guidance to $6 billion as demand grew today.', False),
+    (' to $5.9–$6.1 billion', 'today raised revenue guidance to $5.9 billion to $6.1 billion, up from $5 billion.', True),
+    (' to $6 Billion', 'today raised revenue guidance to $6 billion, compared with $5 billion in October.', True),
+])
+def test_amount_and_reason_at_queue(news, isolated, amount, tail, publish):
+    title = _headline(amount)
+    body = 'Cadence Design Systems ' + tail
+    for publisher, kind in [('Reuters','headline_summary'), ('Business Wire',wire.SOURCE_KIND)]:
+        row = item(title, publisher=publisher, source_kind=kind,
+                   source_facts_json=json.dumps({'source_excerpt': body}))
+        assert (decide(row, 'market_news').disposition in ('direct', 'digest')) == publish
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=('CDNS',))) == publish
+
+
+@pytest.mark.parametrize('body, allowed', [
+    ('Cadence Design Systems today raised revenue guidance to $6 billion as demand grew.', True),
+    ('Cadence Design Systems raised revenue guidance two months ago.', False),
+    ('Cadence Design Systems (NASDAQ: CBOE) today lowered revenue guidance to $6 billion.', False),
+])
+def test_amount_wire_ingress(feed, monkeypatch, body, allowed):
+    _check_wire(feed, monkeypatch, True, '', body, allowed, _headline(' to $6 Billion'))
