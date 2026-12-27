@@ -468,3 +468,50 @@ def test_horizon_variants_at_queue(news, isolated, canonical, variant):
                                    HE, NOW, title=HE, tickers=('CDNS',))
             assert bool(queued) == allowed, (title, lead)
             conn.rollback()
+
+
+@pytest.mark.parametrize('action, tail, allowed', [
+    ('has today raised', '', True),
+    ('has raised', ' today', True),
+    ('today has raised', ', citing strong demand', True),
+    ('today raised', ', citing strong demand', True),
+    ('today raised', ', according to the company', True),
+    ('has raised', ', citing strong demand today', False),
+    ('has raised', ' on October 26, 2026, citing strong demand', False),
+    ('has today raised', ' on October 26, 2026', False),
+    ('had raised', ', citing strong demand today', False),
+    ('has today lowered', ', citing weak demand', False),
+])
+def test_revision_clause(news, isolated, action, tail, allowed):
+    lead = f'Cadence Design Systems (NASDAQ: CDNS) {action} its FY2026 revenue guidance to $6 billion from $5 billion{tail}.'
+    row = item(_FY_TITLE, publisher='Reuters', source_facts_json=json.dumps({'source_excerpt': lead}))
+    with isolated() as conn:
+        assert bool(queue_or_send(conn.cursor(), row, 'market-news:1:v1', 'market_news',
+                                  HE, NOW, title=HE, tickers=('CDNS',))) == allowed
+
+
+@pytest.mark.parametrize('prior, raise_ok, lower_ok', [
+    ('$5.9–$6.1', False, True),
+    ('$5.7–$5.9', True, False),
+    ('$5.7–$6.1', False, False),
+    ('$5.9–$5.95', False, False),
+    ('$5.8–$6.0', False, False),
+    ('$5.8–$5.9', True, False),
+    ('$5.9–$6.0', False, True),
+    ('$5.9', False, False),
+    ('€5.7–€5.9', False, False),
+])
+def test_range_direction(news, prior, raise_ok, lower_ok):
+    for verb, action, expected in [('Raises', 'raised', raise_ok), ('Lowers', 'lowered', lower_ok)]:
+        title = f'Cadence Design Systems (CDNS) {verb} Full-Year Revenue Guidance to $5.8–$6.0 Billion'
+        lead = f'{_ISSUER}today {action} its full-year revenue guidance to $5.8–$6.0 billion from {prior} billion.'
+        for event, allowed in [(lead, expected), (lead.replace('today', 'on October 26, 2026'), False)]:
+            row = item(title, publisher='Reuters', source_excerpt=event)
+            assert (decide(row, 'market_news').disposition in ('digest', 'direct')) == allowed, event
+
+
+@pytest.mark.parametrize('prior, allowed', [('$5.9–$6.1', False), ('$5.7–$5.9', True)])
+def test_range_wire_queue(feed, monkeypatch, prior, allowed):
+    title = 'Cadence Design Systems (CDNS) Raises Full-Year Revenue Guidance to $5.8–$6.0 Billion'
+    lead = _WIRE_PREFIX + _ISSUER + f'today raised its full-year revenue guidance to $5.8–$6.0 billion from {prior} billion.'
+    _check_wire(feed, monkeypatch, True, '', lead, allowed, title)

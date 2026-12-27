@@ -66,7 +66,13 @@ _STATEMENT = re.compile(
     rf" (?:announced|said)(?: (?P<today>today)| on (?P<date>{_DATE}))?"
     r" (?:that )?it(?: has|['’]s)? (?:(?P<event_today>today) |"
     rf"on (?P<event_date>{_DATE}) )?$", re.I)
-_REASON = re.compile(r',? (?:as|amid|after|on the back of|because of|due to|driven by|on (?=\w+ demand\b))\b\s*\S', re.I)
+# A perfect auxiliary belongs to the predicate, not to the issuer.
+# Preserve any intervening event-time phrase for the subject/statement parser.
+_AUXILIARY = re.compile(r' (?:has|have)(?= (?:(?:today|just|now|this morning|this afternoon) )?$)', re.I)
+# An explanation or attribution ends the fact. Its dates cannot date the revision.
+_ADJUNCT = re.compile(
+    r',? (?:as|amid|after|on the back of|because of|due to|driven by|citing|according to|'
+    r'on (?=\w+ demand\b))\b\s*\S', re.I)
 _SUBJECT = re.compile(
     rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? |(?P<dateline>{_DATE})\s*[,—–-]+\s*)?'
     r"(?P<issuer>[\w&.’'-]+(?: [\w&.’'-]+){0,9}?)(?:,? Inc\.?)?"
@@ -193,11 +199,27 @@ def _symbols_agree(row, *symbols):
     return True
 
 
+def _direction_agrees(amount, prior, raised):
+    """Compare like endpoints. A point is a band with identical endpoints."""
+    if amount[0][0] != prior[0][0]:
+        return False
+    low, high = amount[0][1], amount[-1][1]
+    old_low, old_high = prior[0][1], prior[-1][1]
+    if (low, high) == (old_low, old_high):
+        return False
+    if raised:
+        return low >= old_low and high >= old_high
+    return low <= old_low and high <= old_high
+
+
 def _revision(change, published):
     if not change:
         return None
     text = change.string
     prefix = text[:change.start()]
+    announcement = change['verb'].lower().endswith('s')
+    if not announcement:
+        prefix = _AUXILIARY.sub('', prefix, count=1)
     statement = _STATEMENT.search(prefix)
     if statement:
         prefix = prefix[:statement.start()] + ' '
@@ -226,15 +248,12 @@ def _revision(change, published):
         if not previous or (kind in ('up from', 'down from') and prior and previous != prior):
             return None
         prior = prior or previous
-    elif pos < len(text) and not (_STOP.match(text, pos) or _REASON.match(text, pos)):
+    elif pos < len(text) and not (_STOP.match(text, pos) or _ADJUNCT.match(text, pos)):
         return None
     if mode == 'by':
         amount = None  # A delta is not a target.
-    if amount and prior:
-        if amount[0][0] != prior[0][0]:
-            return None
-        if (raised and amount[-1][1] <= prior[0][1]) or (not raised and amount[0][1] >= prior[-1][1]):
-            return None
+    if amount and prior and not _direction_agrees(amount, prior, raised):
+        return None
     dates = [d for d in (subject['date'], subject['before'], terms['when']) if d]
     relative = subject['today'] or subject['relative'] or terms['today'] or terms['post']
     if statement:
@@ -246,8 +265,6 @@ def _revision(change, published):
         return None
     if subject['dateline'] and _date(subject['dateline'], published) != published:
         return None
-    # A direct present-tense announcement still needs every consistency check.
-    announcement = change['verb'].lower().endswith('s')
     current = bool(dates or relative or announcement)
     periods = tuple(_horizon(p) for p in (change['period'], change['horizon']) if p)
     return _Revision(subject['issuer'].casefold(), subject['symbol'], change['metric'].lower(),
