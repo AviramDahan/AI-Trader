@@ -611,15 +611,76 @@ def _dividend_recap(row, title, excerpts):
 # completion events, never the date of a later article or earnings release.
 _CLOSE = re.compile(r'\b(?:close[sd]|complete[sd]|finalize[sd])\b', re.I)
 _DEAL_NOUN = re.compile(r'\b(?:acquisition|merger|takeover|deal|buyout)\b', re.I)
-_DEAL_PRICE = r'[$€£]\d[\d,.]*(?:[- ]?(?:million|billion|bn|[mb]))?'
+_DEAL_BASIS = r'(?:enterprise[- ]value|EV|equity[- ]value)'
+_DEAL_NUMBER = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
+_DEAL_CURRENCY = r'(?:[A-Z]{1,3}\$|[$€£]|USD|EUR|GBP|CAD|AUD)'
+_DEAL_SCALE = r'(?:million|billion|bn|mn|[mb])'
+_DEAL_PRICE = rf'{_DEAL_CURRENCY} *{_DEAL_NUMBER}(?:[- ]?{_DEAL_SCALE})?(?!\w|[.,]\d)'
+_DEAL_TERMS = (rf'(?:{_DEAL_BASIS} of )?{_DEAL_PRICE}'
+               rf'(?: (?:in )?{_DEAL_BASIS}\b| (?:per|a) share\b)?')
 _DEAL_PARTIES = re.compile(
-    rf' (?:its |the )?(?:{_DEAL_PRICE} )?'
+    rf' (?:its |the )?(?:(?P<price>{_DEAL_TERMS}) )?'
     r'(?:(?:acquisition|merger|takeover|deal|buyout) (?:of|with|to acquire|to buy) '
     r'(?P<after>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?)|'
     r'(?P<before>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?) (?:acquisition|merger|takeover|deal|buyout))'
-    r'(?=$|[.,;:!?—]| (?:today|on|for|in|last|yesterday|after|and|as|but|here|this)\b)', re.I)
-_CLOSE_TIME = re.compile(
-    rf'(?: for {_DEAL_PRICE})?(?:,? (?:on (?P<date>{_DATE})(?![\w-])|(?P<today>today)\b))?', re.I)
+    r'(?=$|[.,;:!?—]| (?:today|on|for|in|last|yesterday|after|and|as|but|here|this|valued|worth)\b)', re.I)
+_CLOSE_TIME = re.compile(rf',? (?:on (?P<date>{_DATE})(?![\w-])|(?P<today>today)\b)', re.I)
+_CLOSE_VALUE = re.compile(
+    rf',? (?:for |(?:was |is )?(?:valued at |worth )|(?:has |had |with )(?:an? )?)'
+    rf'(?P<price>{_DEAL_TERMS})', re.I)
+_DEAL_REFERENCE = re.compile(
+    rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? )?'
+    rf'(?:the|this) (?:(?P<price>{_DEAL_TERMS}) )?(?:transaction|acquisition|merger|takeover|deal|buyout)\b'
+    r'(?: (?:of|with) (?P<target>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?)(?= (?:was|has|closed|completed|finalized)\b))?'
+    r'(?P<action> (?:was |has been |has )?(?:closed|completed|finalized)\b)?', re.I)
+_DEAL_UNITS = re.compile(
+    rf'(?P<currency>{_DEAL_CURRENCY}) *(?P<number>{_DEAL_NUMBER})(?:[- ]?(?P<scale>{_DEAL_SCALE}))?', re.I)
+
+
+def _deal_amount(terms):
+    """Compare only explicit consideration on the same basis, without FX."""
+    amount = _DEAL_UNITS.search(terms)
+    currency = amount['currency'].upper()
+    currency = {'$': 'USD', 'US$': 'USD', '€': 'EUR', '£': 'GBP',
+                'C$': 'CAD', 'CA$': 'CAD', 'A$': 'AUD', 'AU$': 'AUD'}.get(currency, currency)
+    value = Decimal(amount['number'].replace(',', ''))
+    scale = (amount['scale'] or '').lower()
+    if scale:
+        value *= 10**9 if scale.startswith('b') else 10**6
+    basis = 'total'
+    if re.search(r'\b(?:enterprise|EV)\b', terms, re.I):
+        basis = 'enterprise'
+    elif re.search(r'\bequity\b', terms, re.I):
+        basis = 'equity'
+    elif terms.lower().endswith(' share'):
+        basis = 'per_share'
+    return basis, currency, value
+
+
+def _closing_terms(text, pos, published, *, closing=True):
+    # Look only immediately after the closing predicate. A payment date,
+    # earnings figure or subsequent valuation cannot date the close.
+    dates, amounts = [], []
+    for _ in range(3):
+        if closing and (when := _CLOSE_TIME.match(text, pos)):
+            dates.append(_date(when['date'], published) if published and when['date'] else published)
+            pos = when.end()
+        elif price := _CLOSE_VALUE.match(text, pos):
+            amounts.append(_deal_amount(price['price']))
+            pos = price.end()
+        else:
+            break
+    if closing and re.match(r' (?:in (?!cash\b|stock\b)|last|yesterday|on|this week)\b', text[pos:], re.I):
+        dates.append(None)
+    return dates, amounts
+
+
+@dataclass(frozen=True)
+class _Closing:
+    parties: tuple[str, str]
+    symbol: str
+    dates: list[date | None]
+    amounts: list[tuple[str, str, Decimal]]
 
 
 def _close_fact(text, published):
@@ -636,23 +697,22 @@ def _close_fact(text, published):
     parties = _DEAL_PARTIES.match(text, action.end())
     if not subject or not parties or _NARRATION.search(subject['issuer']):
         return None
-    when = _CLOSE_TIME.match(text, parties.end())
+    dates, amounts = _closing_terms(text, parties.end(), published)
+    if parties['price']:
+        amounts.append(_deal_amount(parties['price']))
     issuer = re.sub(r' (?:incorporated|corporation|corp)$', '', subject['issuer'].casefold())
     target = (parties['after'] or parties['before']).casefold()
-    dates = [_date(d, published) if published else None
-             for d in (subject['date'], subject['before'], when['date']) if d]
-    relative = (subject['relative'] or '').casefold()
     if statement:
-        dates = [_date(d, published) if published else None
-                 for d in (statement['event_date'], when['date']) if d]
-        relative = ''
+        if statement['event_date']:
+            dates.append(_date(statement['event_date'], published) if published else None)
         if statement['event_today']:
             dates.append(published)
-    if (not statement and subject['today']) or relative.startswith(('today', 'this ')) or when['today']:
-        dates.append(published)
-    if re.match(r' (?:in|last|yesterday|on|this week)\b', text[when.end():], re.I):
-        dates.append(None)
-    return (issuer, target), (subject['symbol'] or '').upper(), dates
+    else:
+        dates.extend(_date(d, published) if published else None
+                     for d in (subject['date'], subject['before']) if d)
+        if subject['today'] or (subject['relative'] or '').casefold().startswith(('today', 'this ')):
+            dates.append(published)
+    return _Closing((issuer, target), (subject['symbol'] or '').upper(), dates, amounts)
 
 
 def _deal_recap(row, title, excerpts):
@@ -672,24 +732,58 @@ def _deal_recap(row, title, excerpts):
     claim = _close_fact(title, published)
     if not claim:
         return bool(immediate)
-    parties, symbol, dates = claim
+    dates, amounts = claim.dates.copy(), claim.amounts.copy()
     historical = bool(not immediate and analysis and dates
                       and all(d and published and d < published for d in dates))
-    symbols = {symbol} if symbol else set()
+    symbols = {claim.symbol} if claim.symbol else set()
     for body in set(filter(None, excerpts)):
         body = ' '.join(body.split())
         if _verified_wire(row):
             body = _WIRE_LOCATION.sub('', body)
         body = re.sub(rf'\b({_MONTH}|Inc|Corp|Ltd)\.(?= )', r'\1', body, flags=re.I)
+        # Resolve "the transaction" within one source only. Never borrow
+        # evidence from a different buyer/target or a neighbouring excerpt.
+        same, named, matched = True, False, False
         for sentence in _STOP.split(body):
+            ref = _DEAL_REFERENCE.match(sentence)
+            if ref:
+                if ref['target']:
+                    same = ref['target'].casefold() == claim.parties[1]
+                if same:
+                    if ref['price']:
+                        amounts.append(_deal_amount(ref['price']))
+                    times, prices = _closing_terms(sentence, ref.end(), published, closing=bool(ref['action']))
+                    if ref['action'] and (ref['date'] or ref['today']):
+                        times.append(_date(ref['date'], published) if published and ref['date'] else published)
+                    dates.extend(times)
+                    amounts.extend(prices)
+                continue
+            if re.match(r'^(?:another|a separate|an unrelated|the other) (?:transaction|deal|merger|acquisition)\b',
+                        sentence, re.I):
+                same = False
+                continue
             if not (_CLOSE.search(sentence) and _DEAL_NOUN.search(sentence)):
+                if _DEAL_NOUN.search(sentence) or re.search(r'\btransaction\b', sentence, re.I):
+                    same = False
                 continue
             fact = _close_fact(sentence, published)
-            if not fact or fact[0] != parties:
+            if not fact:
                 return True
-            if fact[1]:
-                symbols.add(fact[1])
-            dates.extend(fact[2])
+            named = True
+            same = fact.parties == claim.parties
+            if not same:
+                continue
+            matched = True
+            if fact.symbol:
+                symbols.add(fact.symbol)
+            dates.extend(fact.dates)
+            amounts.extend(fact.amounts)
+        if named and not matched:
+            return True
+    by_basis = {}
+    for basis, currency, value in amounts:
+        if by_basis.setdefault(basis, (currency, value)) != (currency, value):
+            return True
     # A feed ticker may designate the acquired company, not the buyer.
     if len(symbols) > 1:
         return True

@@ -33,6 +33,12 @@ def item(title=TITLE, lead='', **more):
     (FRESH.replace('Iridium', 'OtherCo'), COPY, False),
     (FRESH.replace('Rocket Lab', 'OtherCo'), COPY, False),
     (FRESH + ' ' + OLD, COPY, False),
+    (FRESH.replace('$8 billion', '$6 billion'), COPY, False),
+    (FRESH.replace('$8 billion', 'USD 8,000 million'), COPY, True),
+    (FRESH.replace('$8 billion', '€8 billion'), COPY, False),
+    (FRESH + ' The transaction closed on December 17.', COPY, False),
+    (FRESH + ' The deal was completed on December 27.', COPY, True),
+    (FRESH + ' A separate transaction closed on December 17.', COPY, True),
 ])
 def test_real_queue(news, isolated, lead, copy, expected, monkeypatch):
     monkeypatch.setenv('TELEGRAM_STOCK_NEWS_THREAD_ID', '21')
@@ -91,3 +97,56 @@ def test_visibly_dated_valuation(news):
     title = 'Rocket Lab closed its Iridium deal on December 17, 2026. Here’s what it means for valuation'
     assert not public_noise_reason(item(title, OLD))
     assert public_noise_reason(item(title, FRESH))
+
+
+@pytest.mark.parametrize('price, expected', [
+    ('$8bn', True), ('US$8.0 billion', True), ('USD 8,000 million', True),
+    ('$8,000,000,000', True), ('$8 billion in cash', True), ('$8 million', False),
+    ('$6B', False), ('CAD 8bn', False), ('C$8 billion', False), ('£8 billion', False),
+    ('$8 billion for the company', True), ('$8 per share', True),
+])
+def test_total_price(news, price, expected):
+    assert (public_noise_reason(item(lead=FRESH.replace('$8 billion', price))) is None) == expected
+
+
+@pytest.mark.parametrize('tail, allowed', [
+    ('The transaction closed on December 17.', False),
+    ('The acquisition of Iridium closed on December 17.', False),
+    ('The $8 billion transaction was finalized on December 17.', False),
+    ('The $6 billion transaction closed today.', False),
+    ('The acquisition of Cedar closed on December 17.', True),
+    ('A separate deal closed on December 17. The deal was worth $6 billion.', True),
+    ('The acquisition was completed on 2026-12-17.', False),
+    ('On December 17, the deal closed.', False),
+    ('The deal closed last month.', False),
+    ('The transaction was announced on December 17.', True),
+    ('The transaction closed today.', True),
+    ('The deal was valued at $6 billion.', False),
+    ('The deal was valued at $8bn.', True),
+    ('The combined company earned $6 billion last year.', True),
+    ('Nova completed its acquisition of Cedar for $6 billion on December 17.', True),
+    ('Rocket Lab closed its Orchid deal on December 17. The transaction was worth $6 billion.', True),
+    ('Rocket Lab closed its Iridium deal on December 17.', False),
+])
+def test_scoped_followups(news, tail, allowed):
+    assert (public_noise_reason(item(lead=FRESH + ' ' + tail)) is None) == allowed
+
+
+def test_no_borrowed_dates_or_amounts(news):
+    first = 'Nova completed the Orchid merger. The transaction closed today.'
+    assert public_noise_reason(item(lead=first))
+    assert public_noise_reason(item(lead='Rocket Lab closed its Iridium deal. ' + first))
+    assert not public_noise_reason(item(lead='Rocket Lab closed its Iridium deal. The transaction closed today.'))
+    assert public_noise_reason(item(lead=FRESH, source_excerpt='The transaction closed on December 17.'))
+    assert public_noise_reason(item(lead=FRESH, source_excerpt=FRESH.replace('$8', '$6')))
+    assert public_noise_reason(item(lead=FRESH.replace('for $8 billion', 'on December 27 for $6 billion')))
+
+
+def test_explicit_valuation_basis(news):
+    title = 'Nova just completed its $8 billion enterprise value acquisition of Cedar'
+    fresh = 'Nova today completed its acquisition of Cedar for $8 billion in enterprise value.'
+    equity = ' The transaction has an equity value of $6 billion.'
+    assert not public_noise_reason(item(title, fresh + equity))
+    assert public_noise_reason(item(title, fresh.replace('$8', '$7') + equity))
+    assert public_noise_reason(item(title, fresh + equity.replace('an equity', 'an enterprise')))
+    assert not public_noise_reason(item(title, fresh + ' The deal was valued at $6 billion in equity value.'))
