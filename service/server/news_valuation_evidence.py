@@ -17,6 +17,8 @@ def _duration(number, unit):
         return ''
     n = (number or '1').strip().lower()
     singular, plural = _DURATIONS[unit.lower().rstrip('s')]
+    if not number and unit.lower().endswith('s'):
+        return plural
     return singular if n in ('1', 'a', 'one') else n + ' ' + plural
 
 

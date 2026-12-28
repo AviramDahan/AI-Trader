@@ -51,3 +51,16 @@ def test_attribution_and_time_for_model_and_retained_text():
     assert valuation_feedback(TITLE, 'Additional source details', text)
     assert valuation_feedback(TITLE, '', 'לפי הכותבים, ' + text + ' אתמול')
     assert not valuation_feedback(TITLE, '', 'לפי הכותבים, ' + text)
+
+
+@pytest.mark.parametrize('tail,body,period', [
+    (' in days', '', 'ימים'),
+    (' over the past months', '', 'חודשים'),
+    ('', 'Bright River shares gained 8.5% in weeks', 'שבועות'),
+    ('', 'Bright River shares gained 8.5% over the past years', 'שנים'),
+])
+def test_unspecified_plural_does_not_become_one(public, monkeypatch, tail, body, period):
+    row = dict(public, title=ALT + tail, provider='yahoo_priority', scope='universe',
+               source_facts_json=json.dumps({'source_excerpt': body}))
+    monkeypatch.setattr(scanner_engine, '_ollama_json', Mock(side_effect=AssertionError))
+    assert q.translate_public_news(row, explain=True)['title_he'].endswith('במשך ' + period)
