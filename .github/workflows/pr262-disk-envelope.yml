@@ -1,0 +1,42 @@
+name: PR262 offline disk envelope (no deployment)
+on:
+  push:
+    branches: ['codex/preflight-disk-pr262-6a228fd']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 6a228fdbd9153ec2f2a8b258994f05590e6fcf07
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build pinned candidate and measure cold disk envelope
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=6a228fdbd9153ec2f2a8b258994f05590e6fcf07
+          test "$(git rev-parse HEAD)" = "$sha"
+          test "$(git rev-parse HEAD^{tree})" = "5b0b768914931e4707de2abe2dd54f5365ece578"
+          root="$(docker info --format '{{.DockerRootDir}}')"
+          free() { df -B1 --output=avail "$root" | tail -1 | tr -d ' '; }
+          before="$(free)"
+          echo "$before" > /tmp/pr262-free-samples
+          (while true; do free >> /tmp/pr262-free-samples; sleep 1; done) &
+          p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          docker build --no-cache --pull --build-arg BUILD_SHA="$sha" --label org.opencontainers.image.revision="$sha" -t ai-trader:pr262-disk-proof .
+          free >> /tmp/pr262-free-samples
+          kill "$p" 2>/dev/null || true
+          trap - EXIT
+          minimum="$(sort -n /tmp/pr262-free-samples | head -1)"
+          after="$(free)"
+          size="$(docker image inspect --format '{{.Size}}' ai-trader:pr262-disk-proof)"
+          image_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ai-trader:pr262-disk-proof)"
+          test "$image_revision" = "$sha"
+          printf 'HEAD=%s\nIMAGE_BYTES=%s\nCOLD_BUILD_PEAK_DISK_DELTA_BYTES=%s\nBUILD_END_DISK_DELTA_BYTES=%s\nSAMPLE_COUNT=%s\n' "$sha" "$size" "$((before-minimum))" "$((before-after))" "$(wc -l < /tmp/pr262-free-samples)"
+          docker system df
+
