@@ -580,6 +580,10 @@ def translate_public_news(row, *, explain=False):
     treasury = _treasury_copy(facts) if unvetoed and gate_enabled() else None
     from news_fed_survey import survey_copy
     survey = survey_copy(row, facts) if unvetoed and public_translation_only(row) else None
+    from news_auction_wire import auction_copy
+    if (not survey and unvetoed and public_translation_only(row) and gate_enabled()
+            and row.get("provider") == "telegram_channels" and row.get("scope") == "market"):
+        treasury = treasury or auction_copy(facts)
     if survey:
         draft = {'title_he': survey, 'summary_he': ''}
     elif treasury or (compact and not check_opinion):
