@@ -340,6 +340,10 @@ def is_macro_story(row):
     from news_fed_survey import survey_print
     from news_events.macro_rules import reported_activity_release
 
+    from news_auction_wire import auction_copy
+    from news_commodity_units import settlement_copy
+    if auction_copy(facts) or settlement_copy(facts):
+        return True
     if survey_print(title):
         return True
     # The admission grammar accepts free-form publisher names. Require a

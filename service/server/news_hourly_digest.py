@@ -805,6 +805,12 @@ def _delivery_content(conn, row, now):
         from news_quality import source_facts
         facts = source_facts(n)
         from news_opinion_evidence import fare_feedback
+        from news_commodity_units import unit_feedback
+        from news_valuation_evidence import valuation_feedback
+        if valuation_feedback(facts['title'], facts['source_excerpt'], article['title']):
+            continue
+        if unit_feedback(facts['title'], facts['source_excerpt'], article['title']):
+            continue
         if fare_feedback(facts['title'], article['title'], facts['source_excerpt']):
             continue
         if unattributed_valuation(facts['title'] + ' ' + facts['source_excerpt'], article['title']):

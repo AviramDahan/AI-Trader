@@ -6,6 +6,7 @@ precomputed snapshots. Filings are untrusted data, never executable prompts.
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import os
 import re
@@ -512,6 +513,23 @@ def _revalidate_prior(prior, mapping):
     return {symbol: cik for symbol, cik in prior.items() if current.get(symbol) == {cik}}
 
 
+def _discovery_read(stage, read, *args, **kwargs):
+    """Identify a failing stage without retaining URLs, headers or exception messages."""
+    try:
+        return read(*args, **kwargs)
+    except (OSError, RuntimeError, ValueError) as exc:
+        if isinstance(exc, requests.HTTPError) and exc.response is not None:
+            failure = f"http_{exc.response.status_code}"
+        elif isinstance(exc, (requests.Timeout, TimeoutError)):
+            failure = "timeout"
+        elif isinstance(exc, requests.ConnectionError):
+            failure = "connection"
+        else:
+            failure = "unavailable"
+        logging.getLogger(__name__).warning("SEC discovery stage=%s failure=%s", stage, failure)
+        raise
+
+
 def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) -> dict:
     """Round robin over the entire configured universe, never a watchlist."""
     research_controls()  # Reject invalid policy before network or checkpoint writes.
@@ -525,7 +543,7 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
     observed_at = now
     if universe is None:
         try:
-            universe = load_universe()
+            universe = _discovery_read("index_membership", load_universe)
             if isinstance(universe, UniverseSnapshot):
                 observed_at = datetime.fromtimestamp(universe.fetched_at, tz=timezone.utc)
                 # A successful request can finish just after the cycle starts.
@@ -543,7 +561,8 @@ def discover_cycle(now: datetime | None = None, *, universe=None, mapping=None) 
             fallback = True
             universe = prior
     if mapping is None:
-        mapping = _sec_ticker_map(_user_agent(), now, universe=universe)
+        agent = _discovery_read("operator_identity", _user_agent)
+        mapping = _discovery_read("issuer_mapping", _sec_ticker_map, agent, now, universe=universe)
     if fallback:
         verified = _revalidate_prior(prior, mapping)
     else:

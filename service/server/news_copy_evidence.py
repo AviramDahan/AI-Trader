@@ -69,6 +69,12 @@ def copy_feedback(title, excerpt, text):
     source = title + ' ' + excerpt
     from news_opinion_evidence import fare_feedback
 
+    from news_commodity_units import unit_feedback
+    from news_valuation_evidence import valuation_feedback
+    if feedback := valuation_feedback(title, excerpt, text):
+        return feedback
+    if feedback := unit_feedback(title, excerpt, text):
+        return feedback
     if feedback := fare_feedback(title, text, excerpt):
         return feedback
     if unattributed_valuation(source, text):
