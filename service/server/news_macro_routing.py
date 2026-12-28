@@ -337,6 +337,17 @@ _IMPORT_DUTY = re.compile(
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
+    from news_fed_survey import survey_print
+    from news_events.macro_rules import reported_activity_release
+
+    if survey_print(title):
+        return True
+    # The admission grammar accepts free-form publisher names. Require a
+    # national subject and the metric immediately after it for topic routing.
+    if (re.match(_FLAG + rf'{_AREA_NAME} (?:industrial production|(?:business|consumer) confidence index|'
+                 r'(?:services|manufacturing|composite) PMI)\b', title, re.I)
+            and reported_activity_release(title)):
+        return True
     if _IMPORT_DUTY.match(title):
         return True
     if re.fullmatch(rf"{_COUNTRY}(?:['’]s)? (?:local |regional )?state-owned (?:enterprises|companies) "

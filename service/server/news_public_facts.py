@@ -398,6 +398,12 @@ def message_reason(row, text):
     shown = re.split(r'(?m)^\s*(?:מקור:|פורסם:|📣|משמעות אפשרית|פרשנות AI)', CONTROLS.sub('', text))[0]
     if copy_feedback(title, _excerpt(row), shown):
         return UNGROUNDED
+    from news_fed_survey import survey_copy
+    from news_quality import source_facts
+
+    survey = survey_copy(row, source_facts(row))
+    if survey and shown.strip().removeprefix('📰').strip() != survey:
+        return UNGROUNDED
     trade = national_trade_copy(row)
     if trade and shown.strip().removeprefix('📰').strip() != trade:
         return UNGROUNDED
@@ -468,7 +474,7 @@ def outbox_reason(cur, key, event_type, message):
         return None
     parts = key.split(':')
     if len(parts) in (3, 4) and parts[0] == _KEYS[event_type] and parts[1].isdigit():
-        row = cur.execute("SELECT title,provider,source_facts_json FROM scanner_news WHERE id=?", (int(parts[1]),)).fetchone()
+        row = cur.execute("SELECT title,provider,scope,source_facts_json FROM scanner_news WHERE id=?", (int(parts[1]),)).fetchone()
     elif len(parts) == 2 and parts[0] == 'position-news' and event_type == 'position_news':
         row = cur.execute("SELECT title,provider,source_facts_json FROM scanner_news WHERE fingerprint=?", (parts[1],)).fetchone()
     else:
