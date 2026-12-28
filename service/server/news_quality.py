@@ -479,7 +479,16 @@ def translate_public_news(row, *, explain=False):
     if findings:
         translation_input['report_findings'] = findings
 
+    from news_opinion_evidence import opinion_title
+
+    compact = opinion_title(facts['title']) if unvetoed else None
+
     def validate_translation(result):
+        if compact and check_opinion and isinstance(result, dict):
+            result.update(title_he=compact, summary_he='')
+            for field in ('interpretation_he', 'impact_review'):
+                if field in result:
+                    result[field] = ''
         if unvetoed and row.get('provider') == 'telegram_channels' and public_translation_only(row):
             _clarify_mainland(facts, result)
             repair_ppi_label(facts, result)
@@ -536,6 +545,9 @@ def translate_public_news(row, *, explain=False):
     check_opinion = (combined and row.get('scope') in {'universe', 'watchlist'} and local_first()
                      and not openrouter_fallback_enabled()
                      and opinion_candidate(facts['title'], facts['source_excerpt']))
+    if re.search(r'\bfares?\b', facts['title'], re.I):
+        prompt += (' Distinguish trip fares from vehicle purchase prices. Preserve the measurement date, '
+                   'tracker attribution and per-distance unit. A bullish opinion is not a broker upgrade.')
     if combined and incident(facts['title'], facts['source_excerpt']):
         prompt += (' Preserve qualifiers in title_he. State potential exposure as a risk, '
                    'and keep an analyst-traced amount explicitly attributed to analysts. '
@@ -565,8 +577,8 @@ def translate_public_news(row, *, explain=False):
     # Complete source templates still undergo validation, duplicate and publication checks.
     rejection = standalone_rejection(facts) if unvetoed else None
     treasury = _treasury_copy(facts) if unvetoed and gate_enabled() else None
-    if treasury:
-        draft = {'title_he': treasury, 'summary_he': ''}
+    if treasury or (compact and not check_opinion):
+        draft = {'title_he': treasury or compact, 'summary_he': ''}
         if combined:
             draft['interpretation_he'] = ''
     elif rejection:
@@ -630,7 +642,7 @@ def translate_public_news(row, *, explain=False):
                 from news_source_signals import estimated_amounts_supported
                 if estimated_amounts_supported(facts['title'], facts['source_excerpt'], note):
                     interpretation = complementary_text(draft['title_he'], note, draft['summary_he'])
-        elif not rejection and not treasury and not is_macro_story(row):
+        elif not rejection and not treasury and not is_macro_story(row) and not compact:
             explanation_schema = object_schema({'interpretation_he': {'type': 'string'}})
             explanation = news_call(
                 'public_explanation', _optional_public_explanation,

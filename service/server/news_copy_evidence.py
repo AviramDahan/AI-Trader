@@ -67,6 +67,10 @@ def copy_feedback(title, excerpt, text):
     """Return repair instructions, never a guessed event, actor or number."""
     text = CONTROLS.sub('', text).strip()
     source = title + ' ' + excerpt
+    from news_opinion_evidence import fare_feedback
+
+    if feedback := fare_feedback(title, text, excerpt):
+        return feedback
     if unattributed_valuation(source, text):
         return 'Attribute the valuation to the author in third person. Do not speak as the investor.'
     if (re.search(r'\bdividend\b', title, re.I)
