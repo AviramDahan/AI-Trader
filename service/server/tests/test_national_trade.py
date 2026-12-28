@@ -120,3 +120,20 @@ def test_retained_malformed_copy(isolated, dispatch, monkeypatch):
     due(isolated, 'pending')
     assert scanner_engine.process_telegram_outbox()['sent'] == 0
     dispatch.post.assert_not_called()
+
+
+@pytest.mark.parametrize('sign', ['-$', '$-', '−$', '$−', '- $'])
+def test_both_sign_orders_and_retained_values(sign):
+    from news_public_facts import UNGROUNDED, message_reason, national_trade_copy
+
+    row = source(WIRE.replace('-', sign))
+    expected = EXPECTED.replace('גירעון של ', 'גירעון של $')
+    assert national_trade_copy(row) == expected
+    assert not message_reason(row, telegram_text(expected))
+    assert message_reason(row, telegram_text(expected.replace('149.68', '149.69'))) == UNGROUNDED
+
+
+@pytest.mark.parametrize('bad', ['-$-', '$--', '-$+', '+$−'])
+def test_duplicate_signs_never_render(bad):
+    from news_public_facts import national_trade_copy
+    assert national_trade_copy(source(WIRE.replace('-', bad))) is None

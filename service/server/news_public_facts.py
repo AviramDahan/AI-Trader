@@ -334,7 +334,10 @@ def national_trade_copy(row):
     subject = _NATIONAL_TRADE.match(clean)
     if not subject or swiss_trade_copy(row):
         return None
-    fields = _TRADE_FIELDS.fullmatch(clean[subject.end():])
+    # -$1B and $-1B carry one sign. Require an unsigned digit after
+    # the symbol when moving it, so a second sign never gets consumed.
+    figures = re.sub(r'([+−-])\s*([$€£¥])\s*(?=\d)', r'\2\1', clean[subject.end():])
+    fields = _TRADE_FIELDS.fullmatch(figures)
     if not fields or has_source_detail(title, _excerpt(row).replace('\ufe0f', '')):
         return None
     periods = [subject[k] for k in ('period', 'after', 'bracket') if subject[k]]
