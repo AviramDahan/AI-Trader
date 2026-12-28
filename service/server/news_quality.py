@@ -448,7 +448,8 @@ def translate_public_news(row, *, explain=False):
     from scanner_engine import _ollama_json
     import jsonschema
     facts=source_facts(row)
-    from news_public_facts import enabled as require_facts, finding_evidence, message_reason, swiss_trade_copy
+    from news_public_facts import (enabled as require_facts, finding_evidence, message_reason,
+                                   national_trade_copy, swiss_trade_copy)
 
     schema=PUBLIC_TRANSLATION_SCHEMA
     unvetoed = explain and unvetoed_public_flow()
@@ -577,7 +578,11 @@ def translate_public_news(row, *, explain=False):
     # Complete source templates still undergo validation, duplicate and publication checks.
     rejection = standalone_rejection(facts) if unvetoed else None
     treasury = _treasury_copy(facts) if unvetoed and gate_enabled() else None
-    if treasury or (compact and not check_opinion):
+    from news_fed_survey import survey_copy
+    survey = survey_copy(row, facts) if unvetoed and public_translation_only(row) else None
+    if survey:
+        draft = {'title_he': survey, 'summary_he': ''}
+    elif treasury or (compact and not check_opinion):
         draft = {'title_he': treasury or compact, 'summary_he': ''}
         if combined:
             draft['interpretation_he'] = ''
@@ -585,7 +590,7 @@ def translate_public_news(row, *, explain=False):
         draft = {'title_he': rejection.hebrew(), 'summary_he': ''}
         if combined:
             draft['interpretation_he'] = ''
-    elif unvetoed and public_translation_only(row) and (trade_copy := swiss_trade_copy(row)):
+    elif unvetoed and public_translation_only(row) and (trade_copy := swiss_trade_copy(row) or national_trade_copy(row)):
         # Keep the normal validation, duplicate, publication and routing checks.
         draft = {'title_he': trade_copy, 'summary_he': ''}
     elif unvetoed and gate_enabled():
