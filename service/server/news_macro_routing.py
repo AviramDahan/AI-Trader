@@ -93,6 +93,22 @@ _US_FLASH_PMI = re.compile(
 # Require a country and the reported value: a bare "International Trade
 # Balance" or an issuer named for the series is not itself a release.
 _WIRE_MONTH = rf'{_PERIOD}\.?(?:\s+20\d{{2}})?'
+# Match the economic subject before any quoted value. A country elsewhere
+# in a broker headline or part of a company name does not identify a release.
+_TRADE_SUBJECT = (
+    _FLAG + rf"(?P<country>{_COUNTRY}|NZ|Thailand|Thai|Taiwanese|Dutch)(?:['’]s)?(?:\s*[:–—-]\s*|\s+)"
+    rf'(?:(?P<period>{_WIRE_MONTH})\s+)?'
+    r'(?:(?P<stage>advance|preliminary|final|flash)\s+)?'
+    r'(?:(?P<series>goods(?: and services)?|merchandise|international|services|total) trade|'
+    r'trade(?: in (?P<sector>goods(?: and services)?|services))?) '
+    r'(?P<type>balance|deficit|surplus)\b'
+    rf'(?:\s+(?P<after>{_WIRE_MONTH})|\s*\((?P<bracket>{_WIRE_MONTH})\))?'
+)
+_NATIONAL_TRADE = re.compile(
+    _TRADE_SUBJECT + r'(?=\s*:?\s*(?:(?:actual|at|stood at|(?:widen(?:s|ed)|narrow(?:s|ed)|'
+    r'rose|fell|increased|decreased) to)\b\s*:?\s*)?'
+    r'[+−-]?\s*(?:(?:USD|EUR|CAD|GBP|JPY|CHF|AUD|NZD|CNY|[$€£¥])\s*)?[+−-]?\d)', re.I)
+
 _INTERNATIONAL_TRADE_BALANCE = re.compile(
     _FLAG + _AREA + rf'(?:{_WIRE_MONTH}\s+)?international trade balance\b'
     rf'(?:\s+{_WIRE_MONTH}|\s*\({_WIRE_MONTH}\))?'
@@ -350,7 +366,7 @@ def is_macro_story(row):
 
     wire_title = title.replace('−', '-')
     return bool(_WIRE_SERIES.search(title) or _US_FLASH_PMI.fullmatch(title)
-                or _INTERNATIONAL_TRADE_BALANCE.search(title)
+                or _NATIONAL_TRADE.match(title) or _INTERNATIONAL_TRADE_BALANCE.search(title)
                 or _standalone_release(_AU_INFLATION_SURVEY, wire_title, facts['source_excerpt'])
                 or _standalone_release(_NZ_EXPENDITURE_GDP, wire_title, facts['source_excerpt'])
                 or _standalone_release(_EIA_INVENTORY, wire_title, facts['source_excerpt'])

@@ -305,6 +305,73 @@ def swiss_trade_copy(row):
     return 'מאזן הסחר של שווייץ: ' + ' · '.join(parts)
 
 
+_TRADE_FIGURE = rf'(?:[$€£¥]\s*)?{_TRADE_AMOUNT}'
+_TRADE_FIELDS = re.compile(
+    rf'\s*:?\s*actual\s*:?\s*(?P<actual>{_TRADE_FIGURE})\s*'
+    rf'\((?:forecast\s+(?:(?P<forecast>{_TRADE_FIGURE})|[-–—]),\s*)?'
+    rf'(?:previous|prior)\s+(?P<previous>{_TRADE_FIGURE})(?P<revision> revised)?\)'
+    r'(?: \$MACRO)?(?:\s*\|FJ)?\.?', re.I)
+_TRADE_COUNTRIES = {
+    'us': 'ארה״ב', 'united states': 'ארה״ב', 'uk': 'בריטניה', 'united kingdom': 'בריטניה',
+    'japan': 'יפן', 'canada': 'קנדה', 'canadian': 'קנדה', 'china': 'סין', 'chinese': 'סין',
+    'australia': 'אוסטרליה', 'australian': 'אוסטרליה', 'germany': 'גרמניה', 'german': 'גרמניה',
+    'new zealand': 'ניו זילנד', 'nz': 'ניו זילנד', 'italy': 'איטליה', 'italian': 'איטליה',
+    'france': 'צרפת', 'french': 'צרפת', 'swiss': 'שווייץ', 'switzerland': 'שווייץ',
+    'eurozone': 'גוש האירו', 'euro area': 'גוש האירו', 'india': 'הודו', 'israel': 'ישראל',
+}
+
+
+def national_trade_copy(row):
+    """Render a standalone wire only. The relay tag $MACRO is not a currency."""
+    if row.get('provider') != 'telegram_channels' or row.get('scope', 'market') != 'market':
+        return None
+    from news_copy import has_source_detail
+    from news_macro_routing import _PREFIX, _NATIONAL_TRADE
+    from news_macro_release_groups import MONTHS as months
+
+    title = ' '.join(str(row.get('title') or '').split()).replace('\ufe0f', '')
+    clean = _PREFIX.sub('', title)
+    subject = _NATIONAL_TRADE.match(clean)
+    if not subject or swiss_trade_copy(row):
+        return None
+    fields = _TRADE_FIELDS.fullmatch(clean[subject.end():])
+    if not fields or has_source_detail(title, _excerpt(row).replace('\ufe0f', '')):
+        return None
+    periods = [subject[k] for k in ('period', 'after', 'bracket') if subject[k]]
+    if len(periods) > 1:
+        return None
+    country = subject['country'].lower().replace('.', '')
+    area = _TRADE_COUNTRIES.get(country, subject['country'])
+    series = (subject['series'] or subject['sector'] or '').lower()
+    label = {'goods': 'בסחורות', 'merchandise': 'בסחורות', 'services': 'בשירותים',
+             'goods and services': 'בסחורות ובשירותים', 'international': 'הבינלאומי',
+             'total': 'הכולל', '': ''}[series]
+    heading = 'מאזן הסחר' + (' ' + label if label else '') + ' של ' + area
+    if periods:
+        month, _, year = periods[0].partition(' ')
+        heading += ' · ' + months[month[:3].lower()] + (' ' + year if year else '')
+    if subject['stage']:
+        stage = {'advance': 'אומדן ראשון', 'preliminary': 'ראשוני', 'final': 'סופי', 'flash': 'אומדן בזק'}
+        heading += ' (' + stage[subject['stage'].lower()] + ')'
+    parts = []
+    for key, role in [('actual', 'בפועל'), ('forecast', 'צפי'), ('previous', 'קודם')]:
+        if not (amount := fields[key]):
+            continue
+        if key == 'previous' and fields['revision']:
+            role += ' (מתוקן)'
+        unit = 'מיליון' if amount[-1].upper() == 'M' else 'מיליארד'
+        currency = amount[0] if amount[0] in '$€£¥' else ''
+        value = amount[len(currency):-1].strip().replace('−', '-')
+        kind = subject['type'].lower()
+        if (kind == 'deficit' and value.startswith('+')) or (kind == 'surplus' and value.startswith('-')):
+            return None
+        magnitude = value.lstrip('+-')
+        deficit = value.startswith('-') or kind == 'deficit'
+        direction = ('גירעון של ' if deficit else 'עודף של ') if Decimal(magnitude.replace(',', '')) else ''
+        parts.append(f'{role} {direction}{currency}{magnitude} {unit}')
+    return heading + ': ' + ' · '.join(parts)
+
+
 def _trade_magnitudes(text):
     from news_analyst_routing import CONTROLS
 
@@ -327,6 +394,9 @@ def message_reason(row, text):
 
     shown = re.split(r'(?m)^\s*(?:מקור:|פורסם:|📣|משמעות אפשרית|פרשנות AI)', CONTROLS.sub('', text))[0]
     if copy_feedback(title, _excerpt(row), shown):
+        return UNGROUNDED
+    trade = national_trade_copy(row)
+    if trade and shown.strip().removeprefix('📰').strip() != trade:
         return UNGROUNDED
     if swiss_trade_copy(row) and _trade_magnitudes(title) != _trade_magnitudes(text):
         return UNGROUNDED
