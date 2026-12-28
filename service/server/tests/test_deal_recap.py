@@ -37,6 +37,12 @@ def item(title=TITLE, lead='', **more):
     (FRESH.replace('$8 billion', 'USD 8,000 million'), COPY, True),
     (FRESH.replace('$8 billion', '€8 billion'), COPY, False),
     (FRESH + ' The transaction closed on December 17.', COPY, False),
+    (FRESH + ' The transaction officially closed on December 17.', COPY, False),
+    (FRESH + ' The transaction was completed December 17.', COPY, False),
+    (FRESH.replace('for $8', 'for approximately $6'), COPY, False),
+    (FRESH.replace(' for $8 billion.', ', a $6 billion transaction.'), COPY, False),
+    (FRESH.replace(' for $8 billion.', ', an $8 billion transaction.'), COPY, True),
+    (FRESH + ' The transaction was officially completed December 27.', COPY, True),
     (FRESH + ' The deal was completed on December 27.', COPY, True),
     (FRESH + ' A separate transaction closed on December 17.', COPY, True),
 ])
@@ -150,3 +156,23 @@ def test_explicit_valuation_basis(news):
     assert public_noise_reason(item(title, fresh.replace('$8', '$7') + equity))
     assert public_noise_reason(item(title, fresh + equity.replace('an equity', 'an enterprise')))
     assert not public_noise_reason(item(title, fresh + ' The deal was valued at $6 billion in equity value.'))
+
+
+@pytest.mark.parametrize('closing', [
+    'The transaction officially closed', 'The deal was completed',
+    'The acquisition was formally finalized on', 'The merger closed on',
+])
+@pytest.mark.parametrize('day, allowed', [(17, False), (27, True)])
+def test_closing_dates_in_following_sentence(news, closing, day, allowed):
+    lead = FRESH + f' {closing} December {day}, 2026.'
+    assert (public_noise_reason(item(lead=lead)) is None) == allowed
+
+
+@pytest.mark.parametrize('amount, expected', [('$8B', True), ('$6B', False)])
+@pytest.mark.parametrize('phrase', [
+    'for approximately {}', 'for about {}', 'in a {} deal',
+    'valued at roughly {}', 'a transaction worth {}', 'a {} acquisition',
+])
+def test_price_in_closing_clause(news, phrase, amount, expected):
+    lead = 'Rocket Lab today completed its acquisition of Iridium, ' + phrase.format(amount) + '.'
+    assert (public_noise_reason(item(lead=lead)) is None) == expected

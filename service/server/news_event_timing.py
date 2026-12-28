@@ -616,7 +616,7 @@ _DEAL_NUMBER = r'(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?'
 _DEAL_CURRENCY = r'(?:[A-Z]{1,3}\$|[$€£]|USD|EUR|GBP|CAD|AUD)'
 _DEAL_SCALE = r'(?:million|billion|bn|mn|[mb])'
 _DEAL_PRICE = rf'{_DEAL_CURRENCY} *{_DEAL_NUMBER}(?:[- ]?{_DEAL_SCALE})?(?!\w|[.,]\d)'
-_DEAL_TERMS = (rf'(?:{_DEAL_BASIS} of )?{_DEAL_PRICE}'
+_DEAL_TERMS = (rf'(?:(?:an? )?{_DEAL_BASIS} of )?(?:(?:approximately|about|roughly|around) )?{_DEAL_PRICE}'
                rf'(?: (?:in )?{_DEAL_BASIS}\b| (?:per|a) share\b)?')
 _DEAL_PARTIES = re.compile(
     rf' (?:its |the )?(?:(?P<price>{_DEAL_TERMS}) )?'
@@ -624,15 +624,22 @@ _DEAL_PARTIES = re.compile(
     r'(?P<after>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?)|'
     r'(?P<before>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?) (?:acquisition|merger|takeover|deal|buyout))'
     r'(?=$|[.,;:!?—]| (?:today|on|for|in|last|yesterday|after|and|as|but|here|this|valued|worth)\b)', re.I)
-_CLOSE_TIME = re.compile(rf',? (?:on (?P<date>{_DATE})(?![\w-])|(?P<today>today)\b)', re.I)
+_CLOSE_TIME = re.compile(
+    rf',? (?:(?:(?:on|as of) )?(?P<date>{_DATE})(?![\w-])|(?P<today>today)\b)', re.I)
+_DEAL_LABEL = r'(?:transaction|acquisition|merger|takeover|deal|buyout)'
 _CLOSE_VALUE = re.compile(
-    rf',? (?:for |(?:was |is )?(?:valued at |worth )|(?:has |had |with )(?:an? )?)'
-    rf'(?P<price>{_DEAL_TERMS})', re.I)
+    rf',? (?:for |(?:was |is )?(?:valued at |worth )|(?:has |had |with )(?:an? )?|'
+    rf'an? {_DEAL_LABEL} (?:worth |valued at ))(?P<price>{_DEAL_TERMS})', re.I)
+# Require the transaction noun after an appositive price. A nearby
+# financing round or revenue estimate is not acquisition consideration.
+_CLOSE_APPOSITIVE = re.compile(
+    rf',? (?:in )?an? (?P<price>{_DEAL_TERMS}) {_DEAL_LABEL}\b', re.I)
 _DEAL_REFERENCE = re.compile(
     rf'^(?:(?:on (?P<date>{_DATE})|(?P<today>today)),? )?'
-    rf'(?:the|this) (?:(?P<price>{_DEAL_TERMS}) )?(?:transaction|acquisition|merger|takeover|deal|buyout)\b'
+    rf'(?:the|this) (?:(?P<price>{_DEAL_TERMS}) )?{_DEAL_LABEL}\b'
     r'(?: (?:of|with) (?P<target>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?)(?= (?:was|has|closed|completed|finalized)\b))?'
-    r'(?P<action> (?:was |has been |has )?(?:closed|completed|finalized)\b)?', re.I)
+    r'(?P<action> (?:was |has been |has )?(?:(?:officially|formally|successfully) )?'
+    r'(?:closed|completed|finalized)\b)?', re.I)
 _DEAL_UNITS = re.compile(
     rf'(?P<currency>{_DEAL_CURRENCY}) *(?P<number>{_DEAL_NUMBER})(?:[- ]?(?P<scale>{_DEAL_SCALE}))?', re.I)
 
@@ -665,12 +672,13 @@ def _closing_terms(text, pos, published, *, closing=True):
         if closing and (when := _CLOSE_TIME.match(text, pos)):
             dates.append(_date(when['date'], published) if published and when['date'] else published)
             pos = when.end()
-        elif price := _CLOSE_VALUE.match(text, pos):
+        elif price := _CLOSE_VALUE.match(text, pos) or _CLOSE_APPOSITIVE.match(text, pos):
             amounts.append(_deal_amount(price['price']))
             pos = price.end()
         else:
             break
-    if closing and re.match(r' (?:in (?!cash\b|stock\b)|last|yesterday|on|this week)\b', text[pos:], re.I):
+    if closing and re.match(rf' (?:in (?:{_MONTH}|20\d\d)|last|yesterday|on|this week|{_MONTH})\b',
+                            text[pos:], re.I):
         dates.append(None)
     return dates, amounts
 
