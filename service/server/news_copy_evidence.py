@@ -58,10 +58,17 @@ def fix_oil_terms(source, draft):
                 'דולר לגלובל', 'דולר לחבית')
 
 
+def unattributed_valuation(source, text):
+    return bool(re.search(r"\bI(?:['’]d| would) pay\b", source, re.I)
+                and re.search(r'הייתי\s+(?:מוכ(?:ן|נה) לשלם|משלם|משלמת)', CONTROLS.sub('', text)))
+
+
 def copy_feedback(title, excerpt, text):
     """Return repair instructions, never a guessed event, actor or number."""
     text = CONTROLS.sub('', text).strip()
     source = title + ' ' + excerpt
+    if unattributed_valuation(source, text):
+        return 'Attribute the valuation to the author in third person. Do not speak as the investor.'
     if (re.search(r'\bdividend\b', title, re.I)
             and re.search(r'(?:רק כעת|זה עתה|הרגע|ממש עכשיו)\s+(?:העל|הגדיל|הפחית|קיצ|הכריז)', text)
             and not re.search(r'\b(?:just|now)\s+(?:raised|boosted|increased|hiked|cut|reduced|declared|announced)\b', title, re.I)):

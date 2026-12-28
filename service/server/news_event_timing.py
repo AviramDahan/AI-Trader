@@ -607,6 +607,98 @@ def _dividend_recap(row, title, excerpts):
         'raises', 'boosts', 'increases', 'hikes', 'cuts', 'reduces', 'lowers', 'declares', 'announces'}
 
 
+# A fresh valuation is not evidence of a fresh close. Only compare named
+# completion events, never the date of a later article or earnings release.
+_CLOSE = re.compile(r'\b(?:close[sd]|complete[sd]|finalize[sd])\b', re.I)
+_DEAL_NOUN = re.compile(r'\b(?:acquisition|merger|takeover|deal|buyout)\b', re.I)
+_DEAL_PRICE = r'[$€£]\d[\d,.]*(?:[- ]?(?:million|billion|bn|[mb]))?'
+_DEAL_PARTIES = re.compile(
+    rf' (?:its |the )?(?:{_DEAL_PRICE} )?'
+    r'(?:(?:acquisition|merger|takeover|deal|buyout) (?:of|with|to acquire|to buy) '
+    r'(?P<after>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?)|'
+    r'(?P<before>[\w&’\'-]+(?: [\w&’\'-]+){0,6}?) (?:acquisition|merger|takeover|deal|buyout))'
+    r'(?=$|[.,;:!?—]| (?:today|on|for|in|last|yesterday|after|and|as|but|here|this)\b)', re.I)
+_CLOSE_TIME = re.compile(
+    rf'(?: for {_DEAL_PRICE})?(?:,? (?:on (?P<date>{_DATE})(?![\w-])|(?P<today>today)\b))?', re.I)
+
+
+def _close_fact(text, published):
+    action = _CLOSE.search(text)
+    if not action or not _DEAL_NOUN.search(text[action.end():action.end()+130]):
+        return None
+    prefix = text[:action.start()]
+    statement = _STATEMENT.search(prefix)
+    if statement:
+        # The statement can report a prior closing. Only the embedded
+        # action's time is evidence, never the announcement time.
+        prefix = prefix[:statement.start()] + ' '
+    subject = _SUBJECT.fullmatch(_AUXILIARY.sub('', prefix))
+    parties = _DEAL_PARTIES.match(text, action.end())
+    if not subject or not parties or _NARRATION.search(subject['issuer']):
+        return None
+    when = _CLOSE_TIME.match(text, parties.end())
+    issuer = re.sub(r' (?:incorporated|corporation|corp)$', '', subject['issuer'].casefold())
+    target = (parties['after'] or parties['before']).casefold()
+    dates = [_date(d, published) if published else None
+             for d in (subject['date'], subject['before'], when['date']) if d]
+    relative = (subject['relative'] or '').casefold()
+    if statement:
+        dates = [_date(d, published) if published else None
+                 for d in (statement['event_date'], when['date']) if d]
+        relative = ''
+        if statement['event_today']:
+            dates.append(published)
+    if (not statement and subject['today']) or relative.startswith(('today', 'this ')) or when['today']:
+        dates.append(published)
+    if re.match(r' (?:in|last|yesterday|on|this week)\b', text[when.end():], re.I):
+        dates.append(None)
+    return (issuer, target), (subject['symbol'] or '').upper(), dates
+
+
+def _deal_recap(row, title, excerpts):
+    from datetime import datetime, timezone
+
+    title = ' '.join(title.split())
+    action = _CLOSE.search(title)
+    if not action or not _DEAL_NOUN.search(title[action.end():action.end()+130]):
+        return False
+    immediate = re.search(r'\b(?:just|now|today)\b', title[:action.start()], re.I)
+    analysis = re.search(r"\b(?:here['’]s|valuation|what I|what it means|worth|should you)\b", title, re.I)
+    try:
+        instant = datetime.fromisoformat(str(row.get('published_at')).replace('Z', '+00:00'))
+        published = instant.astimezone(timezone.utc).date() if instant.tzinfo else None
+    except ValueError:
+        published = None
+    claim = _close_fact(title, published)
+    if not claim:
+        return bool(immediate)
+    parties, symbol, dates = claim
+    historical = bool(not immediate and analysis and dates
+                      and all(d and published and d < published for d in dates))
+    symbols = {symbol} if symbol else set()
+    for body in set(filter(None, excerpts)):
+        body = ' '.join(body.split())
+        if _verified_wire(row):
+            body = _WIRE_LOCATION.sub('', body)
+        body = re.sub(rf'\b({_MONTH}|Inc|Corp|Ltd)\.(?= )', r'\1', body, flags=re.I)
+        for sentence in _STOP.split(body):
+            if not (_CLOSE.search(sentence) and _DEAL_NOUN.search(sentence)):
+                continue
+            fact = _close_fact(sentence, published)
+            if not fact or fact[0] != parties:
+                return True
+            if fact[1]:
+                symbols.add(fact[1])
+            dates.extend(fact[2])
+    # A feed ticker may designate the acquired company, not the buyer.
+    if len(symbols) > 1:
+        return True
+    if dates:
+        expected = dates[0] if historical else published
+        return not expected or any(d != expected for d in dates)
+    return bool(immediate or analysis or action[0].lower().endswith('ed'))
+
+
 def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
@@ -620,6 +712,8 @@ def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
+    if _deal_recap(row, title, (excerpt, retained_excerpt)):
+        return 'public_news_deal_recap_without_new_close'
     if _dividend_recap(row, title, (excerpt, retained_excerpt)):
         return 'public_news_dividend_recap_without_new_declaration'
     guidance = guidance_claim(title)
