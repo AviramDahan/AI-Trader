@@ -804,6 +804,9 @@ def _delivery_content(conn, row, now):
         from news_source_signals import estimated_amounts_supported
         from news_quality import source_facts
         facts = source_facts(n)
+        from news_opinion_evidence import fare_feedback
+        if fare_feedback(facts['title'], article['title'], facts['source_excerpt']):
+            continue
         if unattributed_valuation(facts['title'] + ' ' + facts['source_excerpt'], article['title']):
             continue
         if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], article['title']):

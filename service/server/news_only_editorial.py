@@ -34,6 +34,10 @@ def _coverage_action(original, title):
 
 def qualified_copy(original, title, summary):
     """Keep preliminary or attributed claims within a visibly qualified headline."""
+    from news_opinion_evidence import opinion_title
+
+    if compact := opinion_title(original):
+        return compact, ''
     title = _coverage_action(original, title)
     if not _QUALIFIER.search(original or ''):
         return title, summary
