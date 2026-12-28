@@ -483,6 +483,10 @@ def translate_public_news(row, *, explain=False):
     from news_opinion_evidence import opinion_title
 
     compact = opinion_title(facts['title']) if unvetoed else None
+    if unvetoed and not compact and public_editorial_flow(row):
+        from news_multi_action import multi_action_title
+        from news_valuation_evidence import valuation_copy
+        compact = multi_action_title(facts['title'], facts['source_excerpt']) or valuation_copy(facts)
 
     def validate_translation(result):
         if compact and check_opinion and isinstance(result, dict):
@@ -549,6 +553,12 @@ def translate_public_news(row, *, explain=False):
     if re.search(r'\bfares?\b', facts['title'], re.I):
         prompt += (' Distinguish trip fares from vehicle purchase prices. Preserve the measurement date, '
                    'tracker attribution and per-distance unit. A bullish opinion is not a broker upgrade.')
+    if unvetoed and re.search(r'\b(?:fair value|undervalued|overvalued)\b', facts['title'], re.I):
+        prompt += (' Attribute valuation opinions to the named author or article. Keep the measurement '
+                   'period tied to the same stock and return. Never infer a period from publication time.')
+    if unvetoed and re.search(r'\b(?:price target|target price)\b', facts['title'], re.I):
+        prompt += (' Keep each rating action and target change with its own issuer and firm. '
+                   'Do not infer grades, target amounts or a rating change from a target change.')
     if combined and incident(facts['title'], facts['source_excerpt']):
         prompt += (' Preserve qualifiers in title_he. State potential exposure as a risk, '
                    'and keep an analyst-traced amount explicitly attributed to analysts. '
@@ -583,7 +593,8 @@ def translate_public_news(row, *, explain=False):
     from news_auction_wire import auction_copy
     if (not survey and unvetoed and public_translation_only(row) and gate_enabled()
             and row.get("provider") == "telegram_channels" and row.get("scope") == "market"):
-        treasury = treasury or auction_copy(facts)
+        from news_commodity_units import settlement_copy
+        treasury = treasury or auction_copy(facts) or settlement_copy(facts)
     if survey:
         draft = {'title_he': survey, 'summary_he': ''}
     elif treasury or (compact and not check_opinion):
