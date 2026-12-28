@@ -262,10 +262,14 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     required = _required(row)
     decision = publication_decision(cur, row, kind, tickers)
     if decision is not None:
+        from news_copy_evidence import unattributed_valuation
         from news_source_signals import estimated_amounts_supported
         from news_quality import source_facts
         facts = source_facts(row)
-        if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], str(title or '') + '\n' + str(detail or '')):
+        shown = str(title or '') + '\n' + str(detail or '')
+        if unattributed_valuation(facts['title'] + ' ' + facts['source_excerpt'], shown):
+            return False
+        if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], shown):
             return False
     if decision is not None and decision.reason == 'confirmed_urgent_issuer_release':
         required = False
@@ -796,9 +800,12 @@ def _delivery_content(conn, row, now):
 
             symbols = supported_symbols(n['title'], article['tickers'], lambda t: _company_for_ticker(conn.cursor(), t))
             article = {**article, 'title': clear_target_comparison(article['title']), 'tickers': symbols}
+        from news_copy_evidence import unattributed_valuation
         from news_source_signals import estimated_amounts_supported
         from news_quality import source_facts
         facts = source_facts(n)
+        if unattributed_valuation(facts['title'] + ' ' + facts['source_excerpt'], article['title']):
+            continue
         if not estimated_amounts_supported(facts['title'], facts['source_excerpt'], article['title']):
             continue
         guard_enabled = require_facts()
