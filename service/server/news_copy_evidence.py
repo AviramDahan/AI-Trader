@@ -71,6 +71,12 @@ def copy_feedback(title, excerpt, text):
 
     from news_commodity_units import unit_feedback
     from news_valuation_evidence import valuation_feedback
+    from news_contract_evidence import contract_feedback
+    from news_fiscal_context import fiscal_feedback
+    if feedback := fiscal_feedback(title, excerpt, text):
+        return feedback
+    if feedback := contract_feedback(title, excerpt, text):
+        return feedback
     if feedback := valuation_feedback(title, excerpt, text):
         return feedback
     if feedback := unit_feedback(title, excerpt, text):
