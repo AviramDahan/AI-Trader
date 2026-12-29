@@ -84,12 +84,16 @@ def test_missing_name_uses_only_fresh_local_identity(tmp_path, monkeypatch):
     members = {f"Z{i}": dict(symbol=f"Z{i}", company=f"Brand {i}", indexes=["S&P 500"])
                for i in range(450)}
     members["TMUS"] = dict(symbol="TMUS", company="T-Mobile US", indexes=["S&P 500"])
+    members["T"] = dict(symbol="T", company="AT&T Inc.", indexes=["S&P 500"])
     path = index_cache.source_path(scanner.UNIVERSE_FILE, "sp500")
     for age in (100, 3601, -300):
         at = time.time() - age
         index_cache.publish(path, dict(sources=[scanner.SP500_URL], observations={"sp500": at},
                                       fetched_at=at, members=members))
         assert labels(MOBILE, {"T": "T", "TMUS": "TMUS", "VZ": "VZ"}) == (["TMUS"] if age == 100 else [])
+        if age == 100:
+            assert labels("AT&T announces dividend", {"T": "T"}) == ["T"]
+            assert labels("AT&T and T-Mobile announce merger", {"T": "T", "TMUS": "TMUS"}) == ["T", "TMUS"]
         names = {"Z1": "Supplied Name"}
         display_names(names)
         assert names == {"Z1": "Supplied Name"}
@@ -119,3 +123,20 @@ def test_genuine_secondary_party_and_unknown_compound():
     item = dict(title="X-Retail and Lighthouse Partners sign joint agreement", provider_tickers=list(names))
     assert compound_subjects(item, "X", names) == ["XRT", "LP"]
     assert compound_subjects(dict(item, title="X-Ray announces earnings"), "X", names) is None
+
+
+def test_ampersand_bound_to_company_tokens():
+    names = {"T": "AT&T Inc.", "TMUS": "T-Mobile US", "VZ": "Verizon"}
+    assert labels("Dividend growth at T-Mobile & Verizon accelerates", names) == ["TMUS", "VZ"]
+    assert labels("AT&T and T-Mobile announce merger", names) == ["T", "TMUS"]
+    assert labels("AT & T announces a new dividend", names) == ["T"]
+    assert labels("AT&T-Mobile dispute continues", names) == []
+    assert labels("P&G announces a new product", {"G": "G", "PG": "P&G Inc."}) == ["PG"]
+
+
+def test_no_identity_no_guessing_from_ampersand(tmp_path, monkeypatch):
+    import stock_scanner
+    monkeypatch.setattr(stock_scanner, "UNIVERSE_FILE", tmp_path / "empty.json")
+    assert labels("AT&T announces dividend", {"T": "T"}) == []
+    assert labels("AT&T (T) announces dividend", {"T": "T"}) == ["T"]
+    assert labels("Retailer R&T declares a dividend", {"T": "T"}) == []

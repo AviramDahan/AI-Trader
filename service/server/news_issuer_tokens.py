@@ -86,3 +86,16 @@ def compound_subjects(item, queried, identities):
     # Do not transfer a watchlist association from the queried initial.
     return issuers + [t for t, name in names.items() if t not in issuers
                       and _headline_verifies_ticker(t, name, title, watchlist=True)]
+
+
+def ampersand_identity(company, alias, title):
+    """Require the connector inside the matched legal name, not elsewhere."""
+    words = alias.split()
+    tokens = list(re.finditer(r"[a-z0-9]+", company, re.I))
+    if [token[0].lower() for token in tokens[:len(words)]] != words:
+        return False
+    pattern = re.escape(words[0])
+    for i, word in enumerate(words[1:], 1):
+        between = company[tokens[i-1].end():tokens[i].start()]
+        pattern += (r"\s*&\s*" if "&" in between else r"[\s.,-]+") + re.escape(word)
+    return bool(re.search(rf"(?<!{_EDGE}){pattern}(?![\w‐‑‒–—−-])", title, re.I))

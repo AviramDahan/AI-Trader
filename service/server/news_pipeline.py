@@ -200,7 +200,7 @@ def _headline_verifies_ticker(ticker: str, company: str, title: str, *, watchlis
     as an ordinary word.  Company matching uses a reviewed alias or the full
     company identity, never just the first word of a legal name.
     """
-    from news_issuer_tokens import compound_brand, explicit_symbol, without_venue
+    from news_issuer_tokens import ampersand_identity, compound_brand, explicit_symbol, without_venue
 
     title = without_venue(title)
     title_normalized = _normal_title(title)
@@ -229,7 +229,9 @@ def _headline_verifies_ticker(ticker: str, company: str, title: str, *, watchlis
         normalized = _normal_title(alias)
         if not normalized:
             continue
-        if "&" in (company or "") and "&" not in title and alias not in reviewed:
+        if "&" in (company or "") and alias not in reviewed:
+            if " " in normalized and ampersand_identity(company, normalized, title):
+                return True
             continue
         if " " in normalized and f" {normalized} " in f" {title_normalized} ":
             return True
