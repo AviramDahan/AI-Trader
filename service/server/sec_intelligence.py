@@ -408,7 +408,7 @@ def save_universe(universe: dict, mapping: dict, at: datetime) -> tuple[str, dic
                for ticker, value in universe.items()}
     observed_at = _z(at)
     provenance = {"provenance": INDEX_OBSERVATION_VERSION, "observed_at": observed_at,
-                  "sources": ["sp500", "nasdaq100"]}
+                  "sources": list(getattr(universe, "index_sources", ("sp500", "nasdaq100")))}
     # Separate from legacy date-only IDs so a trustworthy observation of the
     # same members cannot collide with a potentially re-dated legacy snapshot.
     snapshot_id = _hash(provenance, members)

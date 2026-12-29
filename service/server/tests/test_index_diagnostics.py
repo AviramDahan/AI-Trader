@@ -35,7 +35,9 @@ def trace(caplog):
 
 def seed(age):
     scanner.UNIVERSE_FILE.write_text(json.dumps(dict(fetched_at=2000000-age,
-        members={str(i): {"indexes": ["S&P 500", "private"]} for i in range(100)}, sources=["https://private"])))
+        members={f"T{i}": dict(symbol=f"T{i}", company="private", indexes=(
+            ["S&P 500", "Nasdaq-100"] if i < 100 else ["S&P 500"])) for i in range(500)},
+        sources=[scanner.SP500_URL, scanner.NASDAQ100_URL])))
 
 
 @pytest.mark.parametrize("age,outcome", [(None, "miss"), (604801, "expired"), (-1, "future")])
@@ -64,7 +66,7 @@ def test_second_timeout_keeps_prior_observation_only_within_cap(upstream, caplog
     upstream.side_effect = [upstream.return_value, requests.ReadTimeout("private")]
     if age == 604800:
         result = scanner.load_universe()
-        assert result.degraded and result.fetched_at == 2000000-age and len(result) == 100
+        assert result.degraded and result.fetched_at == 2000000-age and len(result) == 500
     else:
         with pytest.raises(requests.ReadTimeout):
             scanner.load_universe()
@@ -74,7 +76,7 @@ def test_second_timeout_keeps_prior_observation_only_within_cap(upstream, caplog
     event = trace(caplog)
     assert event["partial"] and event["result"] == ("degraded" if age == 604800 else "failed")
     steps = event["steps"]
-    assert steps["fallback"]["represented_indexes"] == ["S&P 500"]
+    assert steps["fallback"]["represented_indexes"] == ["Nasdaq-100", "S&P 500"]
     assert steps["wikipedia_sp500"]["rows"] == 500
     assert steps["cache"]["age_s"] == age and steps["fallback"]["observed_at"] == 2000000-age
     assert steps["nasdaq_nasdaq100"]["error"] == "read_timeout"
