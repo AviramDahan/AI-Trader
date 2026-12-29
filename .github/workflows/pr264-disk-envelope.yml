@@ -1,0 +1,41 @@
+name: PR264 offline disk envelope (no deployment)
+on:
+  push:
+    branches: ['codex/preflight-disk-pr264-a90af10']
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a90af107c6b094a7a738779b20c870052405c156
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build pinned candidate and measure cold disk envelope
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=a90af107c6b094a7a738779b20c870052405c156
+          test "$(git rev-parse HEAD)" = "$sha"
+          test "$(git rev-parse HEAD^{tree})" = "8c440c157b99f25c9802f557abef87fb21432383"
+          root="$(docker info --format '{{.DockerRootDir}}')"
+          free() { df -B1 --output=avail "$root" | tail -1 | tr -d ' '; }
+          before="$(free)"
+          echo "$before" > /tmp/pr264-free-samples
+          (while true; do free >> /tmp/pr264-free-samples; sleep 1; done) &
+          p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          docker build --no-cache --pull --build-arg BUILD_SHA="$sha" --label org.opencontainers.image.revision="$sha" -t ai-trader:pr264-disk-proof .
+          free >> /tmp/pr264-free-samples
+          kill "$p" 2>/dev/null || true
+          trap - EXIT
+          minimum="$(sort -n /tmp/pr264-free-samples | head -1)"
+          after="$(free)"
+          size="$(docker image inspect --format '{{.Size}}' ai-trader:pr264-disk-proof)"
+          image_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ai-trader:pr264-disk-proof)"
+          test "$image_revision" = "$sha"
+          printf 'HEAD=%s\nIMAGE_BYTES=%s\nCOLD_BUILD_PEAK_DISK_DELTA_BYTES=%s\nBUILD_END_DISK_DELTA_BYTES=%s\nSAMPLE_COUNT=%s\n' "$sha" "$size" "$((before-minimum))" "$((before-after))" "$(wc -l < /tmp/pr264-free-samples)"
+          docker system df
