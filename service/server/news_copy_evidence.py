@@ -73,6 +73,9 @@ def copy_feedback(title, excerpt, text):
     from news_valuation_evidence import valuation_feedback
     from news_contract_evidence import contract_feedback
     from news_fiscal_context import fiscal_feedback
+    from news_legal_evidence import legal_feedback
+    if feedback := legal_feedback(title, text):
+        return feedback
     if feedback := fiscal_feedback(title, excerpt, text):
         return feedback
     if feedback := contract_feedback(title, excerpt, text):
