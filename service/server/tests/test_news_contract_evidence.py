@@ -75,3 +75,11 @@ def test_mock_translation_and_retained_copy(public, monkeypatch):
     assert model.call_count == 2
     assert message_reason(row, bad) == UNGROUNDED
     assert message_reason(row, good) is None
+
+
+@pytest.mark.parametrize('term', ['represents a ceiling', 'is the maximum', 'represents the maximum value'])
+def test_limit_after_amount(term):
+    title = 'Atlas wins $100 million contract'
+    body = f'The $100 million {term}, not a guaranteed payment.'
+    assert contract_feedback(title, body, 'אטלס זכתה בחוזה בשווי 100 מיליון דולר')
+    assert not contract_feedback(title, body, 'אטלס זכתה בחוזה בסך של עד 100 מיליון דולר')

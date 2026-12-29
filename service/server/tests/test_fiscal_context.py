@@ -146,3 +146,23 @@ def test_wire_ingestion_before_hold(feed, monkeypatch, body, held):
     assert bool(public_noise_reason(result)) == held
     result['source_facts_json'] = json.dumps({'source_excerpt': result.pop('source_excerpt')})
     assert bool(public_noise_reason(result)) == held
+
+
+def test_optional_year_and_contradictory_period(news):
+    from news_copy_evidence import copy_feedback
+    title = 'Nova Q3 revenue climbed 18%, while its outlook signals slower growth'
+    body = 'Nova Q3 2026 revenue climbed 18% year over year.'
+    assert not public_noise_reason(item(title, body))
+    assert not public_noise_reason(item(title.replace('Q3', 'Q3 2026'), body.replace(' 2026', '')))
+    assert public_noise_reason(item(title, body.replace('Q3', 'Q2')))
+    assert public_noise_reason(item(title.replace('Q3', 'Q3 2025'), body))
+    assert copy_feedback(title, body, GOOD.replace('2026', ''))
+    assert not copy_feedback(title, body, 'ברבעון השלישי של 2026 הכנסות Nova עלו ב־18% לעומת אשתקד, אך התחזית מצביעה על האטה')
+
+
+@pytest.mark.parametrize('source,he', [('climbed', 'עלו'), ('dropped', 'ירדו')])
+def test_direction(source, he):
+    from news_public_facts import message_reason
+    row = item(OTHER.replace('climbed', source), CONTEXT.replace('climbed', source))
+    assert not message_reason(row, GOOD.replace('עלו', he))
+    assert message_reason(row, GOOD.replace('עלו', 'ירדו' if he == 'עלו' else 'עלו'))

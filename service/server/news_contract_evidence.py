@@ -30,7 +30,7 @@ def _roles(before, after):
     roles = set()
     if (re.search(r'\b(?:up to|as much as|not to exceed|maximum|ceiling|capped at|'
                   r'[ובל]{0,2}עד|[ובלכה]{0,2}תקר[הת]|לכל היותר|מרבית?|מקסימלית?)\b', before)
-            or re.match(r'\s*(?:(?:is (?:a |the )?|contract )?(?:ceiling|maximum)|לכל היותר)\b', after)):
+            or re.match(r'\s*(?:(?:(?:is|represents|constitutes) (?:a |the )?|contract )?(?:ceiling|maximum)|לכל היותר)\b', after)):
         roles.add('limit')
     if (re.search(r'\b(?:potential(?:ly)?|could (?:reach|total)|may reach|'
                   r'פוטנציאלי[ת]?|עשוי[ה]? להגיע|יכול[ה]? להגיע)\b', before)

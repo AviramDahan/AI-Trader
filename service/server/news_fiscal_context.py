@@ -29,6 +29,10 @@ def _period(text):
     return int(quarter), m[4] or m[5]
 
 
+def _conflict(a, b):
+    return bool(a and b and (a[0] != b[0] or a[1] and b[1] and a[1] != b[1]))
+
+
 def _split(text):
     change = _CHANGE.search(text)
     if not change:
@@ -70,9 +74,13 @@ def fiscal_context(title, excerpt=''):
             if issuer and issuer == subject(lead, other) and other[0].casefold() == change[0].casefold():
                 boundary = _CONTRAST.search(lead, other.end())
                 prior = lead[:boundary.start()] if boundary else lead
-                if _period(actual) and _period(prior) and _period(actual) != _period(prior):
+                stated, measured = _period(actual), _period(prior)
+                if _conflict(stated, measured):
                     return Context('', '', change['value'])
-                actual += ' ' + prior
+                if measured and measured[1] and not (stated and stated[1]):
+                    actual = prior + ' ' + actual
+                else:
+                    actual += ' ' + prior
                 if boundary and _OUTLOOK.search(lead, boundary.end()):
                     outlook += ' ' + lead[boundary.end():]
     return Context(actual, outlook, change['value'])
@@ -86,7 +94,7 @@ def unanchored_result(title, excerpt='', retained=''):
         return True
     if retained and excerpt and retained != excerpt:
         other = fiscal_context(title, retained)
-        if not other or _period(other.actual) != _period(context.actual):
+        if not other or not _period(other.actual) or _conflict(_period(other.actual), _period(context.actual)):
             return True
     return False
 
@@ -111,11 +119,22 @@ def fiscal_feedback(title, excerpt, text):
         return 'Do not add recency to a past result or forecast from an article dateline.'
     actual = parts[0]
     outlook = parts[1] if len(parts) > 1 else ''
+    measure = re.search(rf'(?<![\d.]){re.escape(context.value)}\s*%', actual)
     if (not _period(context.actual) or not _shown(_period(context.actual), actual)
             or not re.search(r'תחזית|צופה|צופים|צפי|ציפיות|מעריכ', text)
-            or not re.search(rf'(?<![\d.]){re.escape(context.value)}\s*%', actual)
+            or not measure
             or not _shown(_period(context.outlook), outlook)):
         return 'Keep the measured change and its fiscal period separate from the forecast horizon. Never infer a period.'
+    change = _CHANGE.search(context.actual)
+    rising = change['verb'].lower() in {'jumped', 'surged', 'rose', 'climbed', 'advanced', 'grew', 'increased', 'soared'}
+    direction = re.search(
+        r'\b[והבשל]?(?:(?P<up>עלו|עלה|עלתה|עלייה|עליה|גידול|גדלו|גדל|צמחו|צמח|צמיחה|זינקו|זינק|זינוק|טיפסו|התרחבו|גדלה|צמחה|זינקה)'
+        r'|(?P<down>ירדו|ירד|ירדה|ירידה|ירידות|נפלו|נפילה|נפלה|צנחו|צניחה|קטנו|קיטון|נסיגה|הצטמצמו|פחתו|צנח|צנחה))\b(?:(?!\d).){0,24}$',
+        actual[max(0, measure.start() - 35):measure.start()])
+    if (direction and bool(direction['up']) != rising
+            or rising and re.search(r'[-−]\s*$', actual[:measure.start()].rstrip().removesuffix('ב-'))
+            or not rising and re.search(r'\+\s*$', actual[:measure.start()])):
+        return 'Preserve the direction of the reported percentage change, independently of outlook direction.'
     if _YEARLY.search(context.actual) and not re.search(r'מקביל|אשתקד|שנתי|לעומת השנה (?:שעברה|הקודמת)|YoY', actual, re.I):
         return 'Keep the year-over-year comparison with the reported change.'
     if (not _YEARLY.search(context.actual) and re.search(r'מקביל|אשתקד|YoY', actual, re.I)
