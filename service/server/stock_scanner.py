@@ -26,6 +26,7 @@ import requests
 import yfinance as yf
 import config  # loads the ignored project-root .env
 import final_ai
+import index_cache
 import index_diagnostics as index_diag
 from ai_routing import LocalBusy
 from scanner_targets import swing_zones, _completed_daily
@@ -307,73 +308,99 @@ def _clean_company(value: str) -> str:
 class UniverseSnapshot(dict):
     """Mapping-compatible index members with their original observation time."""
 
-    def __init__(self, members, fetched_at, *, degraded=False, fetched=False):
+    def __init__(self, members, fetched_at, *, sources, degraded=False, fetched=False):
         super().__init__(members)
         self.fetched_at = fetched_at
+        self.index_sources = tuple(sources)
         self.degraded = degraded
         self.fetched = fetched
 
 
-def _fetch_universe(steps) -> dict[str, dict[str, Any]]:
-    wanted = set(settings()["universe"])
-    members: dict[str, dict[str, Any]] = {}
+def _sp_members(response, step):
+    members = {}
+    tables = pd.read_html(StringIO(response.text))
+    table = next((item for item in tables if "Symbol" in item.columns and "Security" in item.columns), None)
+    step.update(stage="validate", rows=0 if table is None else len(table))
+    if table is None or len(table) < 450:
+        raise RuntimeError("S&P 500 constituent table is incomplete")
+    step["stage"] = "normalize"
+    for row in table.to_dict("records"):
+        symbol = (row["Symbol"] if isinstance(row["Symbol"], str) else "").strip().upper().replace(".", "-")
+        if not isinstance(row["Security"], str):
+            raise ValueError("Invalid constituent name")
+        members[symbol] = {"symbol": symbol, "company": _clean_company(row["Security"]),
+                           "indexes": ["S&P 500"], "market_cap": None}
+    return members
+
+
+def _nasdaq_members(response, step):
+    members = {}
+    rows = (((response.json().get("data") or {}).get("data") or {}).get("rows") or [])
+    step.update(stage="validate", rows=len(rows))
+    if len(rows) < 90:
+        raise RuntimeError("Nasdaq-100 constituent response is incomplete")
+    step["stage"] = "normalize"
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Invalid constituent row")
+        symbol = (row["symbol"] if isinstance(row.get("symbol"), str) else "").strip().upper().replace(".", "-")
+        if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", symbol):
+            raise ValueError("Invalid constituent symbol")
+        company = row.get("companyName") or symbol
+        if not isinstance(company, str):
+            raise ValueError("Invalid constituent name")
+        try:
+            cap = float(str(row.get("marketCap") or "").replace(",", ""))
+        except ValueError:
+            cap = None
+        if cap is not None and (not math.isfinite(cap) or cap < 0):
+            cap = None
+        members[symbol] = dict(symbol=symbol, company=_clean_company(company),
+                               indexes=["Nasdaq-100"], market_cap=cap)
+    return members
+
+
+def _fetch_universe(steps, sources, ttl):
+    readers = {"sp500": ("wikipedia_sp500", _sp_members),
+               "nasdaq100": ("nasdaq_nasdaq100", _nasdaq_members)}
+    parts = {}
     session = requests.Session()
     session.trust_env = False
     headers = {"User-Agent": USER_AGENT, "Accept": "application/json,text/html"}
-    if "sp500" in wanted:
-        with index_diag.observe(steps, "wikipedia_sp500", "request") as step:
-            response = session.get(SP500_URL, headers=headers, timeout=30)
-            index_diag.record_status(step, response)
-            step["stage"] = "status"
-            response.raise_for_status()
-            step["stage"] = "decode"
-            tables = pd.read_html(StringIO(response.text))
-            table = next((item for item in tables if "Symbol" in item.columns and "Security" in item.columns), None)
-            step.update(stage="validate", rows=0 if table is None else len(table))
-            if table is None or len(table) < 450:
-                raise RuntimeError("S&P 500 constituent table is incomplete")
-            step["stage"] = "normalize"
-            for row in table.to_dict("records"):
-                symbol = str(row["Symbol"]).strip().upper().replace(".", "-")
-                members[symbol] = {"symbol": symbol, "company": _clean_company(row["Security"]),
-                                   "indexes": ["S&P 500"], "market_cap": None}
-    if "nasdaq100" in wanted:
-        with index_diag.observe(steps, "nasdaq_nasdaq100", "request") as step:
-            response = session.get(NASDAQ100_URL, headers=headers, timeout=30)
-            index_diag.record_status(step, response)
-            step["stage"] = "status"
-            response.raise_for_status()
-            step["stage"] = "decode"
-            rows = (((response.json().get("data") or {}).get("data") or {}).get("rows") or [])
-            step.update(stage="validate", rows=len(rows))
-            if len(rows) < 90:
-                raise RuntimeError("Nasdaq-100 constituent response is incomplete")
-            step["stage"] = "normalize"
-            for row in rows:
-                symbol = str(row.get("symbol") or "").strip().upper().replace(".", "-")
-                if not re.fullmatch(r"[A-Z][A-Z0-9-]{0,9}", symbol):
-                    continue
-                item = members.setdefault(symbol, {"symbol": symbol, "company": _clean_company(row.get("companyName") or symbol),
-                                                    "indexes": [], "market_cap": None})
-                if "Nasdaq-100" not in item["indexes"]:
-                    item["indexes"].append("Nasdaq-100")
-                try:
-                    item["market_cap"] = float(str(row.get("marketCap") or "").replace(",", ""))
-                except ValueError:
-                    pass
+    for key, url in sources.items():
+        name, parse = readers[key]
+        with index_diag.observe(steps, name, "cache") as step:
+            part = index_cache.read_source(UNIVERSE_FILE, key, url, time.time(), ttl)
+            if part is None:
+                step["stage"] = "request"
+                response = session.get(url, headers=headers, timeout=30)
+                index_diag.record_status(step, response)
+                step["stage"] = "status"
+                response.raise_for_status()
+                observed = time.time()
+                step["stage"] = "decode"
+                members = parse(response, step)
+                step["stage"] = "validate"
+                part = dict(fetched_at=observed, sources=[url], observations={key: observed}, members=members)
+                if not index_cache.complete(part, {key: url}, time.time(), ttl):
+                    raise RuntimeError("Incomplete normalized index")
+                step["stage"] = "cache_write"
+                index_cache.publish(index_cache.source_path(UNIVERSE_FILE, key), part)
+            step.update(observed_at=part["fetched_at"], ttl_s=ttl)
+            parts[key] = part
+
     with index_diag.observe(steps, "combined", "validate") as step:
-        if len(members) < 90:
-            raise RuntimeError("Configured stock universe is empty or incomplete")
-        sources = [url for name, url in (("sp500", SP500_URL), ("nasdaq100", NASDAQ100_URL)) if name in wanted]
-        payload = {"fetched_at": time.time(), "sources": sources, "members": members}
-        step.update(stage="cache_write", members=len(members))
-        UNIVERSE_FILE.parent.mkdir(exist_ok=True)
-        UNIVERSE_FILE.write_text(json.dumps(payload, ensure_ascii=True), encoding="utf-8")
-    return UniverseSnapshot(members, payload["fetched_at"], fetched=True)
+        # The older observation sets the lifetime of the entire union, including on rollback.
+        payload = index_cache.combine(parts, sources)
+        if not index_cache.complete(payload, sources, time.time(), ttl):
+            raise RuntimeError("Incomplete or expired index observations")
+        step.update(stage="cache_write", members=len(payload["members"]))
+        index_cache.publish(UNIVERSE_FILE, payload)
+    return UniverseSnapshot(payload["members"], payload["fetched_at"], sources=sources, fetched=True)
 
 
-def _cached_universe(max_age, steps, *, degraded=False):
-    ttl = min(7 * 86400, max_age)
+def _cached_universe(max_age, steps, sources, *, degraded=False):
+    ttl = min(index_cache.MAX_AGE, max_age)
     with index_diag.observe(steps, "fallback" if degraded else "cache", "read") as step:
         step["ttl_s"] = ttl
         try:
@@ -383,12 +410,13 @@ def _cached_universe(max_age, steps, *, degraded=False):
             step["outcome"] = "miss"
         except OSError:
             step["outcome"] = "io"
-        except (ValueError, KeyError, TypeError, OverflowError):
+        except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
             step["outcome"] = "invalid"
         else:
             # Older caches listed both URLs even for one configured index.
             # Report only labels actually represented, never stored URLs or names.
-            age = time.time() - fetched_at
+            now = time.time()
+            age = now - fetched_at
             if not math.isfinite(fetched_at):
                 step["outcome"] = "invalid"
                 return None
@@ -402,22 +430,31 @@ def _cached_universe(max_age, steps, *, degraded=False):
                 step["outcome"] = "future"
             elif age > ttl:
                 step["outcome"] = "expired"
-            elif not isinstance(members, dict) or len(members) < 90:
+            elif not index_cache.complete(cached, sources, now, ttl, legacy=True):
                 step["outcome"] = "incomplete"
             else:
                 step.update(outcome="hit", members=len(members))
-                return UniverseSnapshot(members, fetched_at, degraded=degraded)
+                return UniverseSnapshot(members, fetched_at, sources=sources, degraded=degraded)
     return None
 
 
 def load_universe() -> dict[str, dict[str, Any]]:
     steps = {}
-    if cached := _cached_universe(settings()["universe_cache_ttl"], steps):
+    config = settings()
+    wanted = set(config["universe"])
+    if not wanted or not wanted.issubset(index_cache.INDEXES):
+        raise RuntimeError("Invalid index configuration")
+    sources = {k: url for k, url in (("sp500", SP500_URL), ("nasdaq100", NASDAQ100_URL)) if k in wanted}
+    ttl = min(config["universe_cache_ttl"], index_cache.MAX_AGE)
+    if cached := _cached_universe(ttl, steps, sources):
         return cached
     try:
-        fresh = _fetch_universe(steps)
+        with index_cache.refresh_lock(UNIVERSE_FILE):
+            if cached := _cached_universe(ttl, steps, sources):
+                return cached
+            fresh = _fetch_universe(steps, sources, ttl)
     except Exception:
-        cached = _cached_universe(7 * 86400, steps, degraded=True)
+        cached = _cached_universe(index_cache.MAX_AGE, steps, sources, degraded=True)
         partial = any(steps.get(key, {}).get("outcome") == "ok"
                       for key in ("wikipedia_sp500", "nasdaq_nasdaq100")) and "combined" not in steps
         LOG.warning("index_refresh %s", json.dumps(dict(result="degraded" if cached else "failed",

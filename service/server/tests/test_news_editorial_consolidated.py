@@ -104,13 +104,14 @@ def test_sec_disk_cache_does_not_extend_membership_age(isolated, news, monkeypat
     import stock_scanner
     import sec_intelligence as sec
     d0 = NOW - timedelta(days=6)
-    members = {f'T{i:02d}': dict(symbol=f'T{i:02d}', company=f'Test {i}', indexes=['S&P 500'])
-               for i in range(90)}
+    members = {f'T{i:02d}': dict(symbol=f'T{i:02d}', company=f'Test {i}', indexes=(
+        ['S&P 500', 'Nasdaq-100'] if i < 100 else ['S&P 500'])) for i in range(500)}
     cik = '0000000001'
     path = tmp_path / 'universe.json'
-    path.write_text(json.dumps(dict(fetched_at=d0.timestamp(), members=members)))
+    path.write_text(json.dumps(dict(fetched_at=d0.timestamp(), members=members,
+                                    sources=[stock_scanner.SP500_URL, stock_scanner.NASDAQ100_URL])))
     monkeypatch.setattr(stock_scanner, 'UNIVERSE_FILE', path)
-    monkeypatch.setattr(stock_scanner, 'settings', lambda: {'universe_cache_ttl': 86400})
+    monkeypatch.setattr(stock_scanner, 'settings', lambda: {'universe_cache_ttl': 86400, 'universe': ['sp500', 'nasdaq100']})
     monkeypatch.setattr(stock_scanner, '_fetch_universe', Mock(side_effect=RuntimeError('index offline')))
     monkeypatch.setattr(stock_scanner.time, 'time', lambda: d0.timestamp())
     monkeypatch.setattr(sec, '_user_agent', lambda: 'Synthetic')
