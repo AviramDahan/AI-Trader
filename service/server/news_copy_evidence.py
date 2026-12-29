@@ -74,6 +74,9 @@ def copy_feedback(title, excerpt, text):
     from news_contract_evidence import contract_feedback
     from news_fiscal_context import fiscal_feedback
     from news_legal_evidence import legal_feedback
+    from news_share_roles import share_feedback
+    if feedback := share_feedback(title, excerpt, text):
+        return feedback
     if feedback := legal_feedback(title, text, excerpt):
         return feedback
     if feedback := fiscal_feedback(title, excerpt, text):

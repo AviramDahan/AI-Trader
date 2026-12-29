@@ -485,8 +485,10 @@ def translate_public_news(row, *, explain=False):
     compact = opinion_title(facts['title']) if unvetoed else None
     if unvetoed and not compact and public_editorial_flow(row):
         from news_multi_action import multi_action_title
+        from news_share_roles import share_copy
         from news_valuation_evidence import valuation_copy
-        compact = multi_action_title(facts['title'], facts['source_excerpt']) or valuation_copy(facts)
+        compact = (share_copy(facts['title'], facts['source_excerpt'])
+                   or multi_action_title(facts['title'], facts['source_excerpt']) or valuation_copy(facts))
 
     def validate_translation(result):
         if compact and check_opinion and isinstance(result, dict):

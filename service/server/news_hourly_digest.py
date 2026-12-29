@@ -222,7 +222,10 @@ def _market_headline_tickers(cur, row, tickers, *, companies=None):
     from news_pipeline import _company_for_ticker, _notification_subject
 
     names = companies if companies is not None else {}
+    from news_issuer_tokens import display_names
+
     names.update((ticker, _company_for_ticker(cur, ticker)) for ticker in tickers)
+    display_names(names)
     # Two independent dividend predicates, not a passing comparison or a
     # watchlist match. Never expand the set admitted by the upstream checks.
     pair = re.fullmatch(
@@ -810,6 +813,9 @@ def _delivery_content(conn, row, now):
         from news_contract_evidence import contract_feedback
         from news_fiscal_context import fiscal_feedback
         from news_legal_evidence import legal_feedback
+        from news_share_roles import share_feedback
+        if share_feedback(facts['title'], facts['source_excerpt'], article['title']):
+            continue
         if legal_feedback(facts['title'], article['title'], facts['source_excerpt']):
             continue
         if fiscal_feedback(facts['title'], facts['source_excerpt'], article['title']):
