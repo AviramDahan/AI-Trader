@@ -99,12 +99,15 @@ def public_noise_reason(row):
     from news_event_timing import secondary_recap_reason, supplier_bankruptcy_subject
     from news_quality import source_facts
 
+    from news_fiscal_context import unanchored_result
+    retained = source_facts(row)['source_excerpt']
+    direct = row.get('source_excerpt')
+    excerpt = direct if isinstance(direct, str) else retained
+    if unanchored_result(title, excerpt, retained):
+        return 'public_news_unanchored_financial_recap'
     if supplier_bankruptcy_subject(title) == '':
         return 'public_news_indirect_bankruptcy_subject'
     if row.get('provider') in {'yahoo_priority', 'scanner_yahoo'}:
-        retained = source_facts(row)['source_excerpt']
-        direct = row.get('source_excerpt')
-        excerpt = direct if isinstance(direct, str) else retained
         if reason := secondary_recap_reason(row, title, excerpt, retained_excerpt=retained):
             return reason
     if (row.get('provider') == 'sec_edgar' and row.get('source_kind') == 'filing_metadata'

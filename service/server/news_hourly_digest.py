@@ -807,6 +807,12 @@ def _delivery_content(conn, row, now):
         from news_opinion_evidence import fare_feedback
         from news_commodity_units import unit_feedback
         from news_valuation_evidence import valuation_feedback
+        from news_contract_evidence import contract_feedback
+        from news_fiscal_context import fiscal_feedback
+        if fiscal_feedback(facts['title'], facts['source_excerpt'], article['title']):
+            continue
+        if contract_feedback(facts['title'], facts['source_excerpt'], article['title']):
+            continue
         if valuation_feedback(facts['title'], facts['source_excerpt'], article['title']):
             continue
         if unit_feedback(facts['title'], facts['source_excerpt'], article['title']):

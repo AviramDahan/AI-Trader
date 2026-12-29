@@ -559,6 +559,13 @@ def translate_public_news(row, *, explain=False):
     if unvetoed and re.search(r'\b(?:price target|target price)\b', facts['title'], re.I):
         prompt += (' Keep each rating action and target change with its own issuer and firm. '
                    'Do not infer grades, target amounts or a rating change from a target change.')
+    if unvetoed and re.search(r'\b(?:contracts?|awards?|agreements?)\b', facts['title'], re.I):
+        prompt += (' Keep contract value, maximum (עד), potential options and obligated funding distinct '
+                   'for each amount. Never infer a guarantee, ceiling or committed revenue from an award.')
+    from news_fiscal_context import fiscal_context
+    if unvetoed and fiscal_context(facts['title'], facts['source_excerpt']):
+        prompt += (' Separate actual results from outlook into two clauses. Keep each quarter, year, '
+                   'comparison basis, scope and amount with its own claim. Never date results by article publication.')
     if combined and incident(facts['title'], facts['source_excerpt']):
         prompt += (' Preserve qualifiers in title_he. State potential exposure as a risk, '
                    'and keep an analyst-traced amount explicitly attributed to analysts. '
