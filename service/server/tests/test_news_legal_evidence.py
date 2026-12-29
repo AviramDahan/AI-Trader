@@ -61,3 +61,23 @@ def test_lifecycle_and_fund_value(title, good, bad):
 def test_other_actions_do_not_require_closure(title):
     from news_legal_evidence import legal_feedback
     assert legal_feedback(title, 'הודעה על הסדר') is None
+
+
+@pytest.mark.parametrize("text", [
+    "בית המשפט לא סגר את קרן הפשרה בסך 40 מיליון דולר",
+    "קרן הפשרה בסך 40 מיליון דולר טרם נסגרה",
+    "בית המשפט סגר את קרן הפשרה בסך 40 מיליון דולר והטיל קנס חדש של 40 מיליון דולר",
+    "בית המשפט סגר את קרן הפשרה בסך 40 מיליון דולר ואישר הסדר חדש",
+])
+def test_closure_not_negated_or_conflated(public, text):
+    row = dict(public, title="Court closes $40 million settlement fund")
+    assert copy_feedback(row["title"], "", text)
+    assert message_reason(row, text) == UNGROUNDED
+
+
+def test_passive_decimal_and_distribution_context(public):
+    title = "Court closes $12.5M settlement fund"
+    assert message_reason(dict(public, title=title), "קרן הפשרה בסך 12.5 מיליון דולר נסגרה") is None
+    assert copy_feedback(title, "Court imposes a new fine", "בית המשפט סגר את קרן הפשרה בסך 12.5 מיליון דולר והטיל קנס חדש") is None
+    title = "Judge closes $14 million settlement fund after $15 million distribution"
+    assert copy_feedback(title, "", "השופט סגר קרן הסדר לאחר חלוקה של 14 מיליון דולר")
