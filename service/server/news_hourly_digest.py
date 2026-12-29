@@ -809,6 +809,9 @@ def _delivery_content(conn, row, now):
         from news_valuation_evidence import valuation_feedback
         from news_contract_evidence import contract_feedback
         from news_fiscal_context import fiscal_feedback
+        from news_legal_evidence import legal_feedback
+        if legal_feedback(facts['title'], article['title'], facts['source_excerpt']):
+            continue
         if fiscal_feedback(facts['title'], facts['source_excerpt'], article['title']):
             continue
         if contract_feedback(facts['title'], facts['source_excerpt'], article['title']):
