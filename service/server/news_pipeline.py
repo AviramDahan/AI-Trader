@@ -2402,7 +2402,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _public_queue_after_job = next_job
     if prioritize_bids:
         from news_bid_headlines import prefer_joint
-        rows = prefer_joint(rows)[:limit]
+        from news_target_pairs import prefer_note
+        rows = prefer_note(prefer_joint(rows))[:limit]
     conn.close()
     if not rows:
         if screened:

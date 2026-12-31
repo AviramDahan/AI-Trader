@@ -263,6 +263,9 @@ def queue_or_send(cur, row, key, kind, message, now, *, title, detail='', ticker
     from news_pipeline import _published_time
 
     required = _required(row)
+    from news_target_pairs import conflicting_prior
+    if kind in ('stock_news', 'market_news', 'analyst_update') and conflicting_prior(cur, row):
+        return False
     decision = publication_decision(cur, row, kind, tickers)
     if decision is not None:
         from news_copy_evidence import unattributed_valuation
@@ -528,6 +531,7 @@ class _Story(NamedTuple):
     market_identity: tuple[str, ...] = ()
     market_figures: frozenset[str] = frozenset()
     increase: Bid | None = None
+    target_note: tuple | None = None
 
 
 def _story(row):
@@ -535,6 +539,8 @@ def _story(row):
     from news_events.model import strong_reference
     from news_pipeline import _published_time
     from news_quality import source_facts
+
+    from news_target_pairs import target
 
     headline, day, excerpt = _source_signature(row)
     headline = headline.rstrip('.!?')
@@ -554,9 +560,13 @@ def _story(row):
     event = confirmed_market_event(facts['title'])
     identity = (event.kind, *event.identity) if event and event.identity else ()
     figures = frozenset(re.findall(r'(?<![\d.])\d+(?:[.,]\d+)*', headline)) if identity else frozenset()
+    from news_macro_routing import pmi_identity
+    from news_inventory_print import inventory_identity
+    if observation := pmi_identity(facts) or inventory_identity(facts):
+        identity, figures, passages = observation, frozenset(observation[-2:]), frozenset()
     return _Story(headline, day, url if strong_reference(url) else '', passages, comparison,
                   _published_time(row['published_at']) if (comparison or identity) else None,
-                  details, projection(row), identity, figures, bid(row) if not excerpt else None)
+                  details, projection(row), identity, figures, bid(row) if not excerpt else None, target(row))
 
 
 def _same_story(left, right):
@@ -620,6 +630,11 @@ def _fold_story(story, article, prior, detail):
     from news_copy import complementary_text
 
     article_tickers = set(article['tickers'])
+    if story.target_note:
+        from news_target_pairs import covered
+        for other, shown in prior:
+            if article_tickers == set(shown['tickers']) and covered(story.target_note, other.target_note, article_tickers):
+                return shown, ''
     if story.increase and article_tickers:
         for other, shown in prior:
             if article_tickers == set(shown['tickers']) and same_raise(story.increase, other.increase):
@@ -806,7 +821,16 @@ def _delivery_content(conn, row, now):
         from news_copy_evidence import unattributed_valuation
         from news_source_signals import estimated_amounts_supported
         from news_quality import source_facts
+        from news_target_pairs import conflicting_prior
+        if destination in ('market_news', 'analyst_update') and conflicting_prior(conn.cursor(), n):
+            continue
         facts = source_facts(n)
+        from news_editorial_context import context_copy
+        from news_claim_context import claim_copy, context_missing
+        copy = (claim_copy(facts['title'], facts['source_excerpt']) if destination == 'macro_news'
+                else context_copy(facts) if destination in {'market_news', 'analyst_update'} else None)
+        if copy:
+            article = {**article, 'title': copy}
         from news_opinion_evidence import fare_feedback
         from news_commodity_units import unit_feedback
         from news_valuation_evidence import valuation_feedback
@@ -814,6 +838,8 @@ def _delivery_content(conn, row, now):
         from news_fiscal_context import fiscal_feedback
         from news_legal_evidence import legal_feedback
         from news_share_roles import share_feedback
+        if context_missing(facts['title'], facts['source_excerpt'], article['title']):
+            continue
         if share_feedback(facts['title'], facts['source_excerpt'], article['title']):
             continue
         if legal_feedback(facts['title'], article['title'], facts['source_excerpt']):
@@ -939,6 +965,14 @@ def deliver(row, cfg, now, send):
 
     with get_db_connection() as conn:
         try:
+            from news_target_pairs import competing_note
+            page = json.loads(row['message'])
+            if cfg.get('telegram_enabled') and (resume := competing_note(conn, row, page, now)):
+                # Keep the original eligibility window. Never cancel on an unconfirmed peer.
+                conn.execute("""UPDATE scanner_telegram_outbox SET status=?,next_attempt_at=?
+                    WHERE id=? AND status=? AND next_attempt_at=?""",
+                    (PENDING, resume, row['id'], SENDING, row['next_attempt_at']))
+                return PENDING
             content = _delivery_content(conn,row,now) if cfg.get('telegram_enabled') else None
         except (ValueError,TypeError,KeyError,AttributeError):
             content = None

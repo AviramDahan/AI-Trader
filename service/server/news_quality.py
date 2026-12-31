@@ -245,6 +245,10 @@ def checked_duplicate(duplicate, facts, peers):
     previous = next((p for p in peers if p['id']==duplicate),None)
     if previous is None:
         raise ValueError('news_invalid_duplicate_reference')
+    from news_inventory_print import inventory_identity
+    current, old = inventory_identity(facts), inventory_identity(source_facts(previous))
+    if (current or old) and current != old:
+        return 0
     def numbers(source):
         text=re.sub(r'https?://\S+','',source['title']+' '+source['source_excerpt'])
         return {v.replace(',','') for v in re.findall(r'\d+(?:[.,]\d+)*',text)}
@@ -325,6 +329,9 @@ def public_headline_complete(original, translated):
     """Reject incomplete translations before a public notice is sent."""
     source = original or ''
     if isinstance(translated, str):
+        from news_copy import broken_minutes
+        if broken_minutes(source, translated):
+            return False
         if _broken_term_feedback(translated):
             return False
         if re.search(r'(?:^|\s)(?:מנכ|סמנכ|אג)["״]?[.!?…]?\s*$', translated):
@@ -341,7 +348,9 @@ def public_headline_complete(original, translated):
 
 
 def _validate_public_headline(facts, draft):
-    if (not isinstance(draft, dict) or not public_headline_complete(facts['title'], draft.get('title_he'))
+    from news_copy import broken_minutes
+    if (not isinstance(draft, dict) or broken_minutes(facts['title'], '', draft.get('summary_he'))
+            or not public_headline_complete(facts['title'], draft.get('title_he'))
             or _broken_term_feedback(draft.get('summary_he')) or _inventory_scale_changed(facts, draft)):
         raise ValueError('news_public_translation_incomplete')
 
@@ -487,8 +496,10 @@ def translate_public_news(row, *, explain=False):
         from news_multi_action import multi_action_title
         from news_share_roles import share_copy
         from news_valuation_evidence import valuation_copy
+        from news_editorial_context import context_copy
         compact = (share_copy(facts['title'], facts['source_excerpt'])
-                   or multi_action_title(facts['title'], facts['source_excerpt']) or valuation_copy(facts))
+                   or multi_action_title(facts['title'], facts['source_excerpt']) or valuation_copy(facts)
+                   or context_copy(facts))
 
     def validate_translation(result):
         if compact and check_opinion and isinstance(result, dict):
@@ -510,6 +521,9 @@ def translate_public_news(row, *, explain=False):
         if unvetoed and (not incident_copy_supported(facts['title'], result['title_he'])
                          or not estimated_amounts_supported(facts['title'], facts['source_excerpt'], draft)):
             raise ValueError('news_incident_qualifier_missing')
+        from news_claim_context import context_missing
+        if unvetoed and context_missing(facts['title'], facts['source_excerpt'], draft):
+            raise ValueError('news_public_translation_incomplete')
         if unvetoed and copy_feedback(facts['title'], facts['source_excerpt'], draft):
             raise ValueError('news_public_translation_incomplete')
         if unvetoed and reversed_roles(facts['title'], draft):

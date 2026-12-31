@@ -801,6 +801,103 @@ def _deal_recap(row, title, excerpts):
     return bool(immediate or analysis or action[0].lower().endswith('ed'))
 
 
+# Nominal corporate actions embedded in a valuation headline are context,
+# not evidence of a new declaration, a signed deal or a completed acquisition.
+_VALUE_VIEW = re.compile(
+    r"\b(?:valuations?|fair value|undervalued|overvalued|worth buying|attractive entry point)\b", re.I)
+_ACTION_CONTEXT = re.compile(
+    r"\b(?:dividend (?:raise|hike|increase|cut)|(?:deal|merger|takeover) (?:talks?|rumou?rs?)|"
+    r"(?:proposed|potential|possible|pending) (?:joint )?(?:bid|acquisition|merger|takeover)|"
+    r"(?:takeover|buyout|acquisition) (?:proposal|offer|bid)|share (?:repurchase|buyback) program)\b", re.I)
+_ACTION_OBJECT = (
+    r"(?:a |an |the |its |new |quarterly |cash |binding |revised |joint |higher |final |definitive |"
+    r"(?:US)?[$£€]\d+(?:\.\d+)?(?:\s*(?:million|billion|bn|mn|m|b))? ){0,6}"
+    r"(?P<object>dividend|offer|bid|merger|deal|takeover|acquisition|agreement|buyback)\b")
+_NEW_ACTION = re.compile(
+    r"\b(?:announces?|declares?|raises?|cuts?|increases?|launches?|submits?|rejects?|accepts?|"
+    r"approves?|signs?|completes?|withdraws?|revises?) " + _ACTION_OBJECT, re.I)
+_ANNOUNCED_ACTION = re.compile(
+    r"(?:announced|declared|raised|cut|increased|launched|submitted|rejected|accepted|approved|"
+    r"signed|completed|withdrew|revised) " + _ACTION_OBJECT, re.I)
+
+
+def _action_family(label):
+    label = label.lower()
+    if label.startswith('dividend'):
+        return 'dividend'
+    if label.startswith(('share ', 'buyback')):
+        return 'repurchase'
+    return 'deal'
+
+
+def _valuation_context(title, excerpts):
+    families = {_action_family(m[0]) for m in _ACTION_CONTEXT.finditer(title)}
+    if not families or not _VALUE_VIEW.search(title):
+        return False
+    if any(_action_family(action['object']) in families for action in _NEW_ACTION.finditer(title)):
+        return False
+    # Only a matching announcement by the subject can disambiguate a
+    # nominal title. The ordinary freshness and admission gates still apply.
+    for body in filter(None, (title, *excerpts)):
+        for sentence in re.split(r'[!?;\n]|\.\s+', body):
+            fresh = re.match(r"([A-Z][\w&.-]*(?: [A-Z][\w&.-]*){0,3}?) (?:today |has today )"
+                             r"(.+)", sentence.strip(), re.I)
+            if fresh and title.casefold().startswith(fresh[1].casefold()+' '):
+                action = _NEW_ACTION.match(fresh[2]) or _ANNOUNCED_ACTION.match(fresh[2])
+                if action and _action_family(action['object']) in families:
+                    return False
+    return True
+
+
+_PERFORMANCE_SCENARIO = re.compile(
+    r"(?:what if (?:you|an investor) (?:had )?(?:bought|invested)|"
+    r"if (?:you|an investor) (?:had )?(?:bought|invested)|how much would .{1,70} be worth)"
+    r"[^;!?]{2,150}?\b((?:19|20)\d\d)\b[^;!?]{0,90}\??", re.I)
+_DATED_RESULT = re.compile(
+    rf"(?P<issuer>{_PROPER_DEBTOR})(?: \([A-Z.-]{{1,10}}\))? "
+    r"(?P<verb>(?i:reports?|reported|announces?|announced|releases?|released|posts?|posted)) "
+    r"(?P<metric>(?i:(?:(?:Q[1-4]|(?:first|second|third|fourth)[ -]quarter|annual) (?:20\d\d )?)?"
+    r"(?:financial results|results|earnings|profits?)))"
+    rf"(?: (?i:on) (?P<when>(?i:{_DATE})))?\.?")
+_RETURN = re.compile(
+    rf"(?P<issuer>{_PROPER_DEBTOR})(?: \([A-Z.-]{{1,10}}\))? "
+    r"(?i:(?:shares?|stock) (?:rose|fell|jumped|gained|lost|rallied) (?:by )?"
+    r"(?:\$\d+(?:\.\d+)?|\d+(?:\.\d+)?%) (?:on|after) "
+    r"(?:the )?(?:CEO|chief executive)(?:['’]s)? return)"
+    rf"(?: (?i:on) (?P<when>(?i:{_DATE})))?\.?")
+
+
+def historical_action(row, title, excerpts):
+    """Keep the date bound to the actor and action, never a quarter end or dateline."""
+    try:
+        published = date.fromisoformat(str(row.get('published_at'))[:10])
+    except ValueError:
+        return False
+    bodies = {' '.join(x.split()) for x in excerpts if x and x.strip() != title.strip()}
+    scenario = _PERFORMANCE_SCENARIO.fullmatch(title)
+    if scenario and not bodies:
+        return int(scenario[1]) < published.year and not re.search(
+            r'\b(?:announces?|reports?|declares?|acquires?|issues?|approves?)\b', title, re.I)
+    for pattern in (_DATED_RESULT, _RETURN):
+        claim = pattern.fullmatch(title)
+        if not claim:
+            continue
+        dates = [claim['when']] if claim['when'] else []
+        for body in bodies:
+            detail = pattern.fullmatch(body)
+            if not detail or detail['issuer'].casefold() != claim['issuer'].casefold():
+                return False
+            if pattern is _DATED_RESULT and claim['metric'].casefold() != detail['metric'].casefold():
+                return False
+            if pattern is _RETURN and title.split(' on ')[0] != body.split(' on ')[0]:
+                return False
+            if detail['when']:
+                dates.append(detail['when'])
+        return bool(dates) and all((at := _date(value, published)) is not None
+                                   and (published-at).days >= 2 for value in dates)
+    return False
+
+
 def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     """Hold low-evidence recap formats only, not fresh issuer announcements."""
     if row.get('provider') not in _YAHOO:
@@ -814,6 +911,10 @@ def secondary_recap_reason(row, title, excerpt, *, retained_excerpt=''):
     if debtor and _dated_filing_is_old(debtor, excerpt, row.get('published_at'),
                                        match['when'] if match else None):
         return 'public_news_historical_bankruptcy_filing'
+    if historical_action(row, title, (excerpt, retained_excerpt)):
+        return 'public_news_dated_retrospective'
+    if _valuation_context(title, (excerpt, retained_excerpt)):
+        return 'public_news_valuation_without_new_action'
     if _deal_recap(row, title, (excerpt, retained_excerpt)):
         return 'public_news_deal_recap_without_new_close'
     if _dividend_recap(row, title, (excerpt, retained_excerpt)):

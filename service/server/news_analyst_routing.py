@@ -90,6 +90,9 @@ def is_analyst_update(title, excerpt=''):
     lines=[line.strip() for line in text.splitlines() if line.strip()]
     if not lines:return False
     headline=next((line.split('כותרת:',1)[1] for line in lines if line.startswith('כותרת:')),lines[0])
+    from news_editorial_context import explicit_rank
+    if explicit_rank(headline):
+        return False
     headline=TARGET_PRICE.sub('price target',headline)
     headline = re.sub(r'[, ]+(?:but |yet )?(?:still )?sees (?:[\d.]+% )?upside potential\.?$', '', headline, flags=re.I)
     if (re.search(r'\b(?:could|might|may|would|will|should|potential|expects? to)\b|\?|ייתכן|עשוי|צפוי|האם',headline,re.I)

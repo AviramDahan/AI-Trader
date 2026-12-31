@@ -334,6 +334,33 @@ _IMPORT_DUTY = re.compile(
     r"(?:imports?\b|(?:[\w-]+ ){1,5}imports?\b)", re.I)
 
 
+_REGIONAL_PMI = re.compile(
+    rf'(?P<country>{_AREA_NAME}) (?P<area>[A-Z][A-Z.-]*(?: [A-Z][A-Z.-]*){{0,2}}) '
+    rf'PMI[ :]+ACTUAL (?P<actual>{_PMI_VALUE}) \((?:FORECAST (?P<forecast>{_PMI_VALUE}), )?'
+    rf'(?:PREVIOUS|PRIOR) (?P<prior>{_PMI_VALUE})\)(?: \$MACRO)?(?:\|FJ)?', re.I)
+
+
+def regional_pmi(title):
+    m = _REGIONAL_PMI.fullmatch(_PREFIX.sub('', ' '.join(title.split())))
+    if not m or re.search(r'\b(?:inc|company|corp|stock|shares|bank|group|ltd|plc|fund|index|target|may|not)\b',
+                          m['area'], re.I):
+        return None
+    return m
+
+
+def pmi_identity(facts):
+    from decimal import Decimal
+    title = ' '.join(facts['title'].split())
+    if ' '.join(facts['source_excerpt'].split()) not in ('', title):
+        return None
+    if m := regional_pmi(title):
+        # Consensus estimates are provider-specific. Preserve the chosen source
+        # intact and keep revised actuals and revised previous prints distinct.
+        return ('pmi', m['country'].lower().replace('.', ''), m['area'].casefold(),
+                *(str(Decimal(m[k]).normalize()) for k in ('actual', 'prior')))
+    return None
+
+
 def is_macro_story(row):
     facts = source_facts(row)
     title = _PREFIX.sub('', ' '.join(facts['title'].split()))
@@ -342,9 +369,16 @@ def is_macro_story(row):
 
     from news_auction_wire import auction_copy
     from news_commodity_units import settlement_copy
+    from news_claim_context import fiscal_action
+    from news_output_series import output_copy
+    if output_copy(facts) or fiscal_action(title, routing=True):
+        return True
     if auction_copy(facts) or settlement_copy(facts):
         return True
-    if survey_print(title):
+    from news_inventory_print import inventory_print, narrative_inventory
+    if (not facts['source_excerpt'].strip() or facts['source_excerpt'].strip() == facts['title'].strip()) and narrative_inventory(title):
+        return True
+    if inventory_print(title, facts['source_excerpt']) or survey_print(title) or regional_pmi(title):
         return True
     # The admission grammar accepts free-form publisher names. Require a
     # national subject and the metric immediately after it for topic routing.

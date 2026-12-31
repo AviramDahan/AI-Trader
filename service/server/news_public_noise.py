@@ -103,6 +103,14 @@ def public_noise_reason(row):
     retained = source_facts(row)['source_excerpt']
     direct = row.get('source_excerpt')
     excerpt = direct if isinstance(direct, str) else retained
+    from news_headline_roles import ambiguous_gap
+    # A column about takeover speculation does not establish negotiations.
+    # Keep direct reporting and confirmed disclosures on their usual path.
+    if (re.search(r"\b(?:takeover|buyout|acquisition) (?:talk|rumou?rs?|speculation)\b", title, re.I)
+            and re.search(r"\b(?:winner|loser|here['’]s why|could benefit|what if|who benefits)\b", title, re.I)):
+        return 'public_news_speculative_deal_opinion'
+    if ambiguous_gap(title) and all((v or '').strip() in ('', title) for v in (excerpt, retained)):
+        return 'public_news_unspecified_gap_metric'
     if unanchored_result(title, excerpt, retained):
         return 'public_news_unanchored_financial_recap'
     if supplier_bankruptcy_subject(title) == '':

@@ -35,6 +35,9 @@ def has_reported_results(title, excerpt=''):
     if not lines:return False
     headline=next((line.split('כותרת:',1)[1] for line in lines if line.startswith('כותרת:')),lines[0])
     if headline.startswith(REPORT_PREFIX):return True
+    if (re.search(r'\b(?:to|will) (?:host|hold|schedule) (?:a |an )?(?:webcast|conference call|earnings call)\b',
+                  headline, re.I) and not has_financial_values(title, excerpt)):
+        return False
     if '?' in headline:return False  # Editorial question is not a results release.
     # The topic follows the article's subject. A share-price reaction or an
     # explanatory metrics article is news, even when earnings explain it.

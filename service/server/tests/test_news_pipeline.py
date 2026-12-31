@@ -79,6 +79,83 @@ class NewsPipelineIntegrationTests(unittest.TestCase):
             self.assertIn('17', send.call_args_list[2].args[0])
 
 
+    def test_target_commentary_first(self):
+        self._target_dispatch(False)
+
+    def test_target_note_first(self):
+        self._target_dispatch(True)
+
+    def test_target_overlapping_claims(self):
+        self._target_dispatch(False, concurrent=True)
+
+    def test_target_rate_limit(self):
+        self._target_dispatch(False, retry=True)
+
+    def test_target_terminal_failure(self):
+        self._target_dispatch(False, terminal=True)
+
+    def _target_dispatch(self, reverse, concurrent=False, retry=False, terminal=False):
+        from test_editorial_context_pairs import RECAP, NOTE
+        from news_publication_gate import FLAG
+        from news_quality import PUBLIC_EDITORIAL_VERSION
+        pair = [
+            (RECAP, 'מניית COIN בירידה חודשית כאשר BTIG מורידה את מחיר היעד של Coinbase', 'Stocktwits', 0),
+            (NOTE, 'BTIG הוריד את מחיר היעד של Coinbase Global מ־$240 ל־$170', 'MT Newswires', 76)]
+        translations = {item[0]: item[1] for item in pair}
+        items = [dict(self.item('yahoo_priority', f'https://finance.yahoo.com/news/offer-{age}.html', 'COIN'),
+                      title=title, publisher=publisher, source_excerpt='',
+                      published_at=(self.clock-timedelta(minutes=age)).isoformat())
+                 for title, _, publisher, age in pair[::(-1 if reverse else 1)]]
+        env = {'TELEGRAM_ANALYST_UPDATES_THREAD_ID':'37', 'TELEGRAM_ANALYST_UPDATES_TOPIC_ENABLED':'true', 'AI_TRADER_OPERATION_MODE':'news_only', 'NEWS_EVENTS_RUNTIME':'false',
+               'STOCK_SCANNER_PUBLIC_TRANSLATION_ONLY_ENABLED':'true',
+               'STOCK_SCANNER_PUBLIC_NEWS_STRICT_QUALITY_ENABLED':'false',
+               'TELEGRAM_NEWS_HOURLY_DIGEST_ENABLED':'true', 'TELEGRAM_NEWS_YAHOO_DIGEST_ONLY_ENABLED':'true',
+               'TELEGRAM_CHAT_ID':'-100123', 'TELEGRAM_MARKET_NEWS_THREAD_ID':'21', FLAG:'true',
+               'TELEGRAM_NEWS_SINGLE_POSTS_ENABLED':'true', 'TELEGRAM_STOCK_IMPACT_LABELS_ENABLED':'true'}
+        with (patch.object(news_pipeline, '_company_for_ticker', return_value='Coinbase Global'),
+              patch.dict(os.environ, env), patch('stock_scanner.send_telegram', return_value='sent') as send,
+              patch.object(scanner_engine, 'now_z', return_value=news_pipeline._z(self.clock)),
+              patch.object(scanner_engine, 'datetime', wraps=datetime) as clock,
+              patch('stock_scanner.settings', return_value={'telegram_enabled':True})):
+            clock.now.return_value = self.clock
+            news_pipeline.ingest_items(items, self.clock)
+            def translate(rows):
+                return [dict(id=row['id'], title_he=translations[row['title']], related=True,
+                             summary_he='', interpretation_he='', quality_version=PUBLIC_EDITORIAL_VERSION,
+                             sentiment=None) for row in rows]
+            if retry or terminal:
+                send.side_effect = [json.dumps({'http_status':429, 'retry_after':30, 'terminal':terminal}), 'sent', 'sent']
+            for _ in pair:
+                news_pipeline.analyze_news_jobs(analyzer=translate, at=self.clock, limit=1)
+                if not concurrent:
+                    scanner_engine.process_telegram_outbox()
+            if terminal:
+                self.assertEqual(send.call_count, 2)
+                self.assertIn('חודשית', send.call_args.args[0])
+                return
+            if retry:
+                self.assertEqual(send.call_count, 1)
+                clock.now.return_value = self.clock + timedelta(seconds=31)
+                scanner_engine.now_z.return_value = news_pipeline._z(clock.now.return_value)
+                scanner_engine.process_telegram_outbox()
+                self.assertEqual(send.call_count, 2)
+                self.assertIn('170', send.call_args.args[0])
+                self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox WHERE status IN ('news_digest_pending','news_digest_sending')"))
+                return
+            if concurrent:
+                from news_hourly_digest import deliver, PENDING
+                note, recap = scanner_engine._claim_telegram_outbox()
+                cfg = {'telegram_enabled': True}
+                self.assertEqual(deliver(recap, cfg, self.clock, send), PENDING)
+                send.assert_not_called()
+                self.assertEqual(deliver(note, cfg, self.clock, send), 'sent')
+                scanner_engine.process_telegram_outbox()
+            self.assertEqual(send.call_count, 1, self.rows('SELECT status,last_error FROM scanner_news_jobs'))
+            self.assertIn('170', send.call_args.args[0])
+            self.assertIn('240', send.call_args.args[0])
+            self.assertEqual(send.call_args.args[2], 'analyst_update')
+            self.assertFalse(self.rows("SELECT id FROM scanner_telegram_outbox WHERE status IN ('news_digest_pending','news_digest_sending')"))
+
     def test_joint_bid_first(self):
         self._bid_dispatch(False)
 

@@ -108,7 +108,13 @@ class TestMacroTranslation(TestCase):
                 self.assertIsNone(message_reason(row, telegram_text(title)))
 
     def test_inventory_spelling_and_stacked_units_repaired_only_from_source(self, model, peers):
-        cushing = market('EIA CRUDE CUSHING INVENTORIES ACTUAL -0.321M (FORECAST -, PREVIOUS -0.512M)')
+        wire = 'EIA CRUDE CUSHING INVENTORIES ACTUAL -0.321M (FORECAST -, PREVIOUS -0.512M)'
+        rendered = quality.analyze_one(market(wire))
+        model.assert_not_called()
+        self.assertIn('ירידה של 0.321 מיליון חביות', rendered['title_he'])
+        self.assertIn('ירידה של 0.512 מיליון חביות', rendered['title_he'])
+        # A non-echo excerpt still needs the same source-only model repair.
+        cushing = market(wire, 'Inventories fell by 0.321 million barrels at Cushing.')
         recap = market('#OOTT | US crude oil inventories -2.111M', 'Distillates +731K; Gasoline +1.123M')
         title = 'מלאי הנפט הגולמי ירד ב־2.111 מיליון חביות'
         for row, bad, good in (
