@@ -63,6 +63,7 @@ def test_wire_overlap(conflict):
     "China's Xi says GDP expected to reach $22.2 trillion, with growth of 4.6%",
     "Brazil's president expects GDP growth of 4.6% in 2027",
     "Canada projects real GDP growth of 4.6%",
+    "India’s GDP growth is expected to be around 4.6% in 2026",
 ])
 def test_output(monkeypatch, title):
     monkeypatch.setattr('news_macro_routing.enabled', lambda: True)
