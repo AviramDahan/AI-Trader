@@ -149,10 +149,22 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
             # The Hebrew preposition in ב-5.7% uses a hyphen, not a minus sign.
             visible = re.sub(r'(?<!\w)ב-(?=\d)', 'ב', visible)
     device = _device_key(facts['title'], tickers) if not detail and topic in ('market_news','stock_news') else ''
-    if not payment and not _numbers(title) <= _numbers(visible):
+    from news_macro_routing import pmi_identity
+    from news_inventory_print import inventory_identity, inventory_copy
+    standalone = not detail and not tickers and topic in ('macro_news','market_news')
+    inventory = inventory_identity(facts) if standalone else None
+    if inventory:
+        # Verbal Hebrew direction replaces the sign. Match the complete
+        # deterministic copy, including the forecast and previous change.
+        if visible.strip().removeprefix('📰').strip() != inventory_copy(facts['title'], excerpt):
+            return None
+    elif not payment and not _numbers(title) <= _numbers(visible):
         return None
+    observation = (pmi_identity(facts) or inventory) if standalone else None
+    from news_headline_roles import purchase_key
+    purchase = purchase_key(facts['title']) if not detail and topic in ('market_news','stock_news') else None
     structured = device
-    if not (device or macro_key or deal or comparison or market_event
+    if not (purchase or observation or device or macro_key or deal or comparison or market_event
             or (len(title.split()) >= 6 and (payment or FACT.search(title)))):
         # Some general broadcasts qualify via a fact in the body alone.
         # Match the complete source, never a similar headline or translation.
@@ -183,6 +195,11 @@ def evidence(row, shown, topic, tickers, epoch, direction=None):
         structured = _hash('|'.join((market_event.kind, *market_event.identity, figures)))
     if macro_key:
         structured = 'macro:' + _hash(json.dumps(macro_key[:-1])) + ':' + (_hash(macro_key[-1]) if macro_key[-1] else '')
+    if purchase:
+        structured = 'purchase:' + _hash(json.dumps(purchase))
+    if observation and (macro_binding := _binding('macro_news', None)):
+        binding = macro_binding
+        structured = observation[0] + ':' + _hash(json.dumps(observation))
     return dict(binding=binding, epoch=epoch, day=published_at.date().isoformat(),
                 audience=audience,
                 title=_hash(payment or title), detail=_hash(detail) if detail else '',
@@ -246,7 +263,7 @@ def duplicate(candidate, confirmed):
         if any(candidate[key] != item.get(key) for key in ('binding', 'epoch', 'audience')):
             continue
         # Period-specific facts may cross midnight within the bounded receipt window.
-        if candidate['structured'].startswith(('macro:', 'device:')) and candidate['structured'] == item.get('structured'):
+        if candidate['structured'].startswith(('macro:', 'device:', 'purchase:')) and candidate['structured'] == item.get('structured'):
             return True
         if (candidate['structured'].startswith('macro:') and candidate['structured'].endswith(':')
                 and str(item.get('structured')).startswith(candidate['structured'])):

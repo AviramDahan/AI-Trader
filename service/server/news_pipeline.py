@@ -200,11 +200,16 @@ def _headline_verifies_ticker(ticker: str, company: str, title: str, *, watchlis
     as an ordinary word.  Company matching uses a reviewed alias or the full
     company identity, never just the first word of a legal name.
     """
+    from news_issuer_tokens import ampersand_identity, compound_brand, explicit_symbol, without_venue
+
+    title = without_venue(title)
     title_normalized = _normal_title(title)
     words = set(title_normalized.split())
     symbol = ticker.upper().replace(".", "-")
     tickers = watchlist_issuer_tickers(symbol) if watchlist else (symbol,)
-    if any(t not in AMBIGUOUS_TICKER_WORDS and t.lower().replace("-", " ") in words for t in tickers):
+    if any(t not in AMBIGUOUS_TICKER_WORDS and explicit_symbol(t, title) for t in tickers):
+        return True
+    if compound_brand(company or "", title):
         return True
     suffixes = {"inc", "incorporated", "corp", "corporation", "company", "co", "common", "stock", "class",
                 "holdings", "holding", "group", "plc", "ltd", "limited"}
@@ -223,6 +228,10 @@ def _headline_verifies_ticker(ticker: str, company: str, title: str, *, watchlis
     for alias in sorted(aliases, key=len, reverse=True):
         normalized = _normal_title(alias)
         if not normalized:
+            continue
+        if "&" in (company or "") and alias not in reviewed:
+            if " " in normalized and ampersand_identity(company, normalized, title):
+                return True
             continue
         if " " in normalized and f" {normalized} " in f" {title_normalized} ":
             return True
@@ -856,6 +865,10 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
     output: list[dict[str, Any]] = []
     errors: list[str] = []
     received = rejected_assignment = attempted = successful = 0
+    from news_issuer_tokens import compound_subjects, display_names
+
+    identities = dict(selected)
+    display_names(identities)
     for ticker, company in selected:
         try:
             attempted += 1
@@ -868,10 +881,13 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                 received += 1
                 from news_event_timing import supplier_bankruptcy_subject
                 debtor = supplier_bankruptcy_subject(item['title'])
+                compound = None
                 if debtor is not None:
                     verified = _notification_subject(item, ticker, company, watchlist=True)
                 else:
-                    verified = _headline_verifies_ticker(ticker, company, str(item.get("title") or ""))
+                    compound = compound_subjects(item, ticker, identities)
+                    verified = bool(compound) or _headline_verifies_ticker(
+                        ticker, identities[ticker], str(item.get("title") or ""))
                     if not verified and ticker in watched and (editorial or ticker in WATCHLIST_COMPANY_ALIASES):
                         verified = _notification_subject(item, ticker, company, watchlist=True)
                 if not verified:
@@ -881,7 +897,7 @@ def _fetch_yahoo_priority(state: dict[str, Any], at: datetime) -> dict[str, Any]
                 release = ''
                 # Only the queried, headline-verified debtor is covered. The
                 # supplier's publisher-related customer tickers are not filers.
-                related = [ticker] if debtor is not None else item.get('provider_tickers') or [ticker]
+                related = [ticker] if debtor is not None else compound or item.get('provider_tickers') or [ticker]
                 sparse_release = enrich_releases and source_reason({**item, 'source_facts_json': _json({
                     'source_excerpt': excerpt})})
                 watchlist_release = editorial and wire_integration_headline(item['title']) and any(
@@ -2386,7 +2402,8 @@ def _analyze_news_jobs(limit=None, analyzer=None, at=None):
         _public_queue_after_job = next_job
     if prioritize_bids:
         from news_bid_headlines import prefer_joint
-        rows = prefer_joint(rows)[:limit]
+        from news_target_pairs import prefer_note
+        rows = prefer_note(prefer_joint(rows))[:limit]
     conn.close()
     if not rows:
         if screened:

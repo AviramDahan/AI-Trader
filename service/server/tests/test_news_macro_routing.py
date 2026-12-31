@@ -148,7 +148,7 @@ def test_weekly_money_market_series(title, expected):
 
 
 @pytest.mark.parametrize('digest', [False, True])
-@pytest.mark.parametrize('money_market', [False, True])
+@pytest.mark.parametrize('money_market', [False, True, 'regional_pmi'])
 def test_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, monkeypatch, digest, money_market):
     import scanner_engine
     from news_hourly_digest import queue_or_send
@@ -172,6 +172,13 @@ def test_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, 
     original = _ICI if money_market else '🇨🇦 Canada: Core Retail Sales MoM +0.4%'
     shown = ('נכסי הקרנות הכספיות עלו ב־13.45 מיליארד דולר בשבוע שהסתיים ב־23 בדצמבר'
              if money_market else 'המכירות הקמעונאיות בקנדה עלו ב-0.4%')
+    if money_market == 'regional_pmi':
+        from news_quality import translate_public_news
+        original = 'US CHICAGO PMI ACTUAL 53.9 (FORECAST 56, PREVIOUS 57.4) $MACRO|FJ'
+        monkeypatch.setattr(scanner_engine, '_ollama_json', Mock(side_effect=AssertionError))
+        shown = translate_public_news(dict(id=1, title=original, scope='market', provider='telegram_channels',
+                                           published_at=stamp), explain=True)['title_he']
+        assert all(token in shown for token in ('PMI', '53.9', 'תחזית 56,', '57.4'))
     with isolated() as conn:
         cur = conn.cursor()
         cur.execute("""INSERT INTO scanner_news(fingerprint,scope,title,publisher,url,published_at,fetched_at,
@@ -191,4 +198,4 @@ def test_release_uses_one_macro_send_and_keeps_original_key(isolated, dispatch, 
     with isolated() as conn:
         source = conn.execute('SELECT event_type,status FROM scanner_telegram_outbox WHERE dedupe_key=?', (key,)).fetchone()
     assert source['event_type'] == 'market_news'
-    assert source['status'] == ('news_digest_member' if digest else 'sent')
+    assert source['status'] == ('news_digest_member' if digest and money_market != 'regional_pmi' else 'sent')

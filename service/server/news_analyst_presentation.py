@@ -98,9 +98,10 @@ _NAMED = re.compile(
 
 
 # Only full templates can safely replace model copy.
+_ISSUER_NAME = rf"(?:{_NAME}|[a-z][A-Z][A-Za-z0-9.-]*)"
 _SOURCE_TARGET = re.compile(
     rf'(?P<broker>{_NAME}) (?P<verb>Adjusts|Raises|Cuts?|Lowers) '
-    rf'(?:Price Target on (?P<on>{_NAME})|(?:Its )?(?P<pre>{_NAME}) (?:Price )?Target) '
+    rf'(?:Price Target on (?P<on>{_ISSUER_NAME})|(?:Its )?(?P<pre>{_ISSUER_NAME}) (?:Price )?Target) '
     rf'(?i:to) (?P<unit>(?:US|C|A)?[$€£])(?P<new>{_NUMBER}) (?i:from) (?P=unit)(?P<old>{_NUMBER})'
     rf'(?:, (?:Maintains|Keeps) (?P<rating>(?i:{RATING})) Rating)?'
     rf'(?:\. It Still Sees (?P<upside>\d+(?:\.\d+)?)% Upside)?\.?')

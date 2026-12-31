@@ -58,6 +58,16 @@ def _same_headline(title, candidate):
             and longer == 'ה' + shorter)
 
 
+def broken_minutes(original, title, summary=''):
+    """Do not repair a dangling clause by inventing its ending."""
+    if not re.search(r'\b(?:minutes (?:of|from) (?:the )?|(?:meeting|fed|fomc|policy|bank) minutes\b)', original or '', re.I):
+        return False
+    if any(line and not isinstance(line, str) for line in (title, summary)):
+        return True
+    return any(re.search(r'(?:…|\.{3}|[,;:—–-]|\s(?:של|או|את|כי|אשר|אולם|אבל|לפי|על פי|בגלל|and|or|of|the))$',
+                         (line or '').strip(), re.I) for line in (original, title, summary))
+
+
 def complementary_text(title, text, *other_shown):
     """Remove repeated display copy without using similarity to infer meaning."""
     text = CONTROLS.sub('', str(text or '')).strip()

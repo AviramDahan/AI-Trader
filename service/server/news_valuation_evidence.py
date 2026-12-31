@@ -5,8 +5,8 @@ _PERIOD = r'(?:over|in|during) (?:the )?(?:past |last |trailing )?([1-9]\d? |one
 _MOVE = r'(fell|slid|dropped|declined|rose|gained|climbed) (?:by )?(\d+(?:\.\d+)?)%'
 _VIEW = re.compile(
     r"([A-Z][\w&.'’-]*(?: [A-Z][\w&.'’-]*){0,4}?)(?: \([A-Z][A-Z.-]{0,9}\))? "
-    r'(?i:(?:stock |shares )?(?:still )?(?:looks?|appears?|seems?) (?:to be )?'
-    r'(below fair value|above fair value|undervalued|overvalued) (?:as|after) (?:its )?shares '
+    r'(?i:(?:stock |shares )?(?:still )?(?:looks?|appears?|seems?|trades?) (?:to be )?'
+    r'(at a discount|below fair value|above fair value|undervalued|overvalued) (?:as|after) (?:its )?shares '
     + _MOVE + rf'(?: {_PERIOD})?\.?)')
 _DURATIONS = {'day': ('יום', 'ימים'), 'week': ('שבוע', 'שבועות'),
               'month': ('חודש', 'חודשים'), 'year': ('שנה', 'שנים')}
@@ -45,7 +45,7 @@ def valuation_copy(facts):
     publisher = (facts.get('publisher') or '').strip().rstrip('.')
     byline = ('לפי הערכת ' + publisher if re.fullmatch(r"[A-Za-z][\w .&'’-]{1,55}", publisher)
               else 'לפי הערכת כותבי הכתבה')
-    relation = 'מתחת לשווי ההוגן' if view.lower() in ('below fair value', 'undervalued') else 'מעל לשווי ההוגן'
+    relation = 'מתחת לשווי ההוגן' if view.lower() in ('at a discount', 'below fair value', 'undervalued') else 'מעל לשווי ההוגן'
     move = 'עלתה' if action.lower() in ('rose', 'gained', 'climbed') else 'ירדה'
     interval = 'במשך ' + period if period else '(התקופה לא צוינה בכותרת)'
     return f'{byline}, מניית {issuer} נסחרת {relation}. המניה {move} ב־{amount}% {interval}'
