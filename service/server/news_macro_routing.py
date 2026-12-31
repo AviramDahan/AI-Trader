@@ -259,7 +259,7 @@ _GDP_OUTLOOK = re.compile(
     r"(?:annual |real )?(?:GDP|gross domestic product) (?:growth )?"
     r"(?:(?:is |was )?(?:expected|projected|forecast) (?:to |at )?|will |could |of )?"
     r"(?:(?:reach|total) (?:about )?\$[\d,.]+ (?:trillion|billion),? (?:with )?growth of |"
-    r"(?:be|grow|expand|rise|increase)(?: by)? )?(?:about |around |roughly )?([+-]?\d+(?:\.\d+)?)%", re.I)
+    r"(?:be|reach|grow|expand|rise|increase)(?: by)? )?(?:about |around |roughly )?([+-]?\d+(?:\.\d+)?)%", re.I)
 
 
 def missing_forecast_percent(original, translated):
