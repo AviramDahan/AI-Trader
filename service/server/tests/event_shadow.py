@@ -36,6 +36,9 @@ def _number(value):
 
 
 def _parse(line):
+    from shadow_claims import reading
+    if claims := reading(line):
+        return claims
     if index := pmi_print(line):
         return index
     """Reuse source grammars. Never propagate an issuer, date or unit to another line."""
@@ -236,7 +239,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
             by_metric[fact.metric].append(fact)
         amounts = {f.values[3] for f in facts if f.subject[0] == 'auction' and len(f.values) == 4
                    and f.values[3] is not None}
-        if subject[0]=='pmi':
+        if subject[0] in ('pmi', 'weekly_claims'):
             # Survey estimates belong to a source. Keep a single intact
             # reading, and do not suppress a separate component on conflict.
             pool=by_metric['index']
@@ -278,7 +281,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
         provisional = not facts[0].item.release and len(keys) > 1
         result[token] = dict(subject=key[-1], evidence=selected, provisional=provisional,
                              sources=sorted(keys))
-        if subject[0]=='pmi':
+        if subject[0] in ('pmi', 'weekly_claims'):
             actual,previous,forecast=by_metric['index'][0].values
             result[token].update(topic='macro_news',actual=str(actual),
                 previous=str(previous) if previous is not None else None,

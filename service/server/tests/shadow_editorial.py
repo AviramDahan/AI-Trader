@@ -2,7 +2,7 @@
 import re
 from urllib.parse import urlsplit
 
-_OFFICIAL = {'federal_reserve','ecb','bea','eia','bls','sec_edgar','ftc','doj','fda'}
+_OFFICIAL = {'dol_eta','federal_reserve','ecb','bea','eia','bls','sec_edgar','ftc','doj','fda'}
 _MIXED = {'yahoo_priority','scanner_yahoo','existing_market'}
 _FORMATS = (
     ('affiliate', re.compile(

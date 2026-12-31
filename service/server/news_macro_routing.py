@@ -252,12 +252,23 @@ def norges_projection(title, excerpt):
     return metric
 
 
+# Bind the percentage to the national output forecast, never to issuer sales.
+_GDP_OUTLOOK = re.compile(
+    rf"^(?:(?:[\w.-]+ ){{1,4}}(?:says|expects|forecasts|projects) )?"
+    rf"(?:the )?{_AREA_NAME} (?:(?:[\w.-]+ ){{0,3}}(?:says|expects|forecasts|projects) )?"
+    r"(?:annual |real )?(?:GDP|gross domestic product) (?:growth )?"
+    r"(?:(?:is |was )?(?:expected|projected|forecast) (?:to |at )?|will |could |of )?"
+    r"(?:(?:reach|total) (?:about )?\$[\d,.]+ (?:trillion|billion),? (?:with )?growth of |"
+    r"(?:grow|expand|rise|increase)(?: by)? )?(?:about |around |roughly )?([+-]?\d+(?:\.\d+)?)%", re.I)
+
+
 def missing_forecast_percent(original, translated):
     from decimal import Decimal
 
     if '−' in original and norges_projection(original, ''):
         original = original.replace('−', '-')
-    if (match := _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
+    if (match := _GDP_OUTLOOK.match(_PREFIX.sub('', ' '.join(original.split()))) or
+            _FORECAST_VALUE.search(original.split('(', 1)[0])) and is_macro_story({'title': original}):
         expected = Decimal(match[1])
         shown = _SHOWN_PERCENT.findall(translated.replace('−', '-'))
         if not any((-abs(Decimal(value)) if trailing else Decimal(value)) == expected
@@ -371,7 +382,7 @@ def is_macro_story(row):
     from news_commodity_units import settlement_copy
     from news_claim_context import fiscal_action
     from news_output_series import output_copy
-    if output_copy(facts) or fiscal_action(title, routing=True):
+    if _GDP_OUTLOOK.match(title) or output_copy(facts) or fiscal_action(title, routing=True):
         return True
     if auction_copy(facts) or settlement_copy(facts):
         return True

@@ -332,6 +332,9 @@ def public_headline_complete(original, translated):
         from news_copy import broken_minutes
         if broken_minutes(source, translated):
             return False
+        if (re.search(r'\b(?:GDP|gross domestic product)\b', source, re.I)
+                and re.search(r'(?:^|\s)[בלוהשכמ]?תמ["״]?[.!?…]?\s*$', translated)):
+            return False
         if _broken_term_feedback(translated):
             return False
         if re.search(r'(?:^|\s)(?:מנכ|סמנכ|אג)["״]?[.!?…]?\s*$', translated):
