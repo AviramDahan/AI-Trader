@@ -114,7 +114,7 @@ def _equivalent_close(item, lines, decision, cutoff, as_of):
     return bool(select([equivalent], cutoff=cutoff, as_of=as_of)[0])
 
 
-def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compare_unit_forms=False):
+def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compare_unit_forms=False, source_profile=False):
     """Snapshot only. Acknowledgements are supplied by the offline harness.
 
     Opaque proposals preserve the previous single-story path. For structured
@@ -124,6 +124,10 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
     from shadow_editorial import priority
     from itertools import islice
     rows = list(islice(inputs, MAX_BATCH + 1))
+    held = {}
+    if source_profile:
+        from shadow_source_profile import filter_snapshot
+        rows, held = filter_snapshot(rows)
     old, reasons = select(rows, cutoff=cutoff, as_of=as_of, budget=budget)
     prior = frozenset(receipts)
     chosen = {v['key']: k for k, v in old.items()}
@@ -280,4 +284,4 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
                 previous=str(previous) if previous is not None else None,
                 forecast=str(forecast) if forecast is not None else None,
                 forecast_source=selected['index'][0] if forecast is not None else None)
-    return result, reasons
+    return result, {**reasons, **held}

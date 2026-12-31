@@ -30,6 +30,9 @@ class Input:
     event_at: str = ''
     # Common external release identifier, including round/period, not a gold label.
     release: str = ''
+    # Optional verified event provenance supplied independently of publisher text.
+    # Never populated from a headline, domain, relevance label or model prediction.
+    verified_origin: str = ''
 
 
 def instant(value):
