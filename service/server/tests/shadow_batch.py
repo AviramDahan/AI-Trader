@@ -172,6 +172,9 @@ def evaluate(samples, *, budget=MAX_RECHECKS):
         result['second_pass'] = 'confirmed' if proof else 'insufficient'
         if proof:
             result.update(candidate=True, reason=proof[0], evidence=proof[1])
+    from shadow_editorial import apply_policy
+    for s in rows:
+        apply_policy(s,decisions[s.key])
     return decisions
 
 
@@ -262,10 +265,13 @@ def select(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS):
             reasons[item.sample.key] = 'outside_or_unknown_window'
             continue
         accepted.append((item, pub, got))
-    # Prefer the newest source, then earliest receipt and stable key.
+    # Preserve evaluation/budget order. Prefer primary evidence only during
+    # selection of equivalent eligible observations, never during assessment.
     # Input enumeration order and provider names never break ties.
     accepted.sort(key=lambda x: (-x[1].timestamp(), x[2], x[0].sample.key))
     decisions = evaluate((i.sample for i, _, _ in accepted), budget=budget)
+    from shadow_editorial import priority
+    accepted.sort(key=lambda triple:priority(triple[0]))
     chosen = {}
     previous = frozenset(receipts)
     for item, pub, got in accepted:

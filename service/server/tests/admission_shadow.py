@@ -27,6 +27,9 @@ class Sample:
     # Only an explicit source-side product tag may qualify the subject.
     product: str = ''
     published: str = ''
+    original_publisher: str = ''
+    source_kind: str = ''
+    url: str = ''
 
 
 _NUM = r'[+-]?\d+(?:\.\d+)?'

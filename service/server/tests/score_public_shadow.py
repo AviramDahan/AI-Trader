@@ -17,7 +17,9 @@ def predict(rows):
     # Snapshot identity stays fixed as wall time advances. Check age separately.
     start=min(instant(t) for t in times.values()) - timedelta(seconds=90)
     samples = [Sample(r['key'],'observed',r['title'],r['excerpt'],provider=r['provider'],
-                      published=r['published']) for r in rows]
+                      published=r['published'],url=r.get('url',''),
+                      original_publisher=next((p for n,p,_ in FEEDS+INSTITUTIONS if n==r['provider']),''),
+                      source_kind='headline_summary') for r in rows]
     # Diagnostic only; no source age gate here. Do not simulate early arrival.
     decisions = evaluate(samples)
     predictions = {}
@@ -35,7 +37,7 @@ def predict(rows):
             picks, why = {}, {s.key:'outside_or_unknown_window'}
         receipts.update(picks)
         row = dict(title=s.title,provider=s.provider,source_facts_json=json.dumps({'source_excerpt':s.excerpt}))
-        predictions[s.key] = dict(age_s=age, baseline=d['baseline'], candidate=d['candidate'],
+        predictions[s.key] = dict(age_s=age,source=d['source'], baseline=d['baseline'], candidate=d['candidate'],
             reason=d['reason'],baseline_reason=d['baseline_reason'],macro=is_macro_story(row),
             within90=bool(picks),reject=why.get(s.key),tokens=sorted(picks))
     return predictions

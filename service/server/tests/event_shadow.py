@@ -121,6 +121,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
     proposals the stable token indexes the event, not its mutable measurements.
     Revisions after confirmation require review, never an automatic second post.
     """
+    from shadow_editorial import priority
     from itertools import islice
     rows = list(islice(inputs, MAX_BATCH + 1))
     old, reasons = select(rows, cutoff=cutoff, as_of=as_of, budget=budget)
@@ -131,6 +132,8 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
     for item in sorted(rows, key=lambda x: (x.received, x.sample.key)):
         s = item.sample
         if s.topic != 'market_news' or s.watched or reasons.get(s.key) in ('outside_or_unknown_window', 'invalid_inventory_context'):
+            continue
+        if reasons.get(s.key,'').startswith('editorial_'):
             continue
         lines = _lines(s)
         title = ' '.join(s.title.split())
@@ -234,7 +237,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
             # reading, and do not suppress a separate component on conflict.
             pool=by_metric['index']
             if all(len({f.values[i] for f in pool if f.values[i] is not None})<=1 for i in (0,1)):
-                by_metric['index']=[max(pool,key=lambda f: (instant(f.item.sample.published),
+                by_metric['index']=[max(pool,key=lambda f: (-priority(f.item), instant(f.item.sample.published),
                     f.values[1] is not None,f.values[2] is not None,f.item.sample.key))]
         if subject[0] == 'inventory':
             # Forecasts belong to the wire, not the observation. Select one intact
@@ -242,7 +245,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
             pool = by_metric['change']
             if all(len({f.values[i] for f in pool if len(f.values)>i and f.values[i] is not None}) <= 1
                    for i in (0, 1, 3, 4)):
-                preferred = max(pool, key=lambda f: (instant(f.item.sample.published),
+                preferred = max(pool, key=lambda f: (-priority(f.item), instant(f.item.sample.published),
                                                    f.values[1] is not None, f.values[2] is not None,
                                                    -instant(f.item.received).timestamp(), f.item.sample.key))
                 by_metric['change'] = [preferred]
@@ -264,7 +267,7 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
             continue
         selected = {}
         for metric, pool in sorted(by_metric.items()):
-            best = min(pool, key=lambda f: (-instant(f.item.sample.published).timestamp(),
+            best = min(pool, key=lambda f: (priority(f.item),-instant(f.item.sample.published).timestamp(),
                                              instant(f.item.received), f.item.sample.key, f.index))
             selected[metric] = (best.item.sample.key, best.index, best.line)
         keys = {f.item.sample.key for f in facts}

@@ -25,7 +25,9 @@ def _load(folder, name):
 def _sample(r):
     return Sample(r['key'], r['source'], r['title'], topic=r['topic'],
                   provider=r['provider'], published=r.get('published', ''),
-                  observed_reason=r.get('observed_reason', ''))
+                  observed_reason=r.get('observed_reason', ''),
+                  original_publisher=r.get('original_publisher') or r.get('publisher') or '',
+                  source_kind=r.get('source_kind',''),url=r.get('url',''))
 
 
 def predict(records):
