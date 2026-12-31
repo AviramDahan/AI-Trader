@@ -13,7 +13,10 @@ _FORMATS = (
         r'proof of claim|submit (?:your |a )?claim|how to (?:claim|apply for|collect)|'
         r'settlement (?:checks|payouts|eligibility)|opt[- ]out deadline)\b',re.I)),
     ('retrospective', re.compile(
-        r'\b(?:years? ago|looking back|back in (?:19|20)\d\d|'
+        r'\b(?:(?:reported|announced|published|declared|closed|acquired) '
+        r'(?:(?:its |the )?(?:quarterly |annual )?(?:results|earnings|deal|dividend|guidance) )?'
+        r'(?:a|one|\d+) years? ago|'
+        r'looking back|back in (?:19|20)\d\d|'
         r'(?:if (?:you|an investor) (?:had )?(?:bought|invested))|'
         r'(?:investors|shareholders) who reinvested|(?:raised|grew|increased|cut) '
         r'[^.!?]{0,48}\b(?:dividend|payout)s? [^.!?]{0,40}\bthis year while\b|'
@@ -66,7 +69,7 @@ def classify(sample):
 def apply_policy(sample, decision):
     meta=classify(sample)
     decision['source']=meta
-    if (sample.topic not in {'market_news','stock_news'} or sample.watched or
+    if (sample.topic not in {'market_news','stock_news'} or
             decision['disposition']=='specialist' or decision['reason']=='baseline_drift'):
         return
     if meta['category'] and decision['candidate']:
@@ -80,7 +83,8 @@ def priority(item):
     source=classify(item.sample)
     if source['transport']=='official':
         return 0
-    if source['transport']=='wire':
+    if (source['transport']=='wire' and source['kind']=='telegram_post'
+            and source['domain']=='t.me' and (source['publisher'] or '').startswith('Telegram @')):
         # Only the existing adapter establishes wire provenance. A suffix
         # or a URL in a headline cannot authenticate the original publisher.
         return 1

@@ -91,3 +91,33 @@ def test_routed_official_survey_is_not_overwritten_by_later_copy():
     pick,=choices.values()
     assert pick['forecast_source']=='original' and pick['topic']=='macro_news'
     assert not run(other,receipts=choices)[0]
+
+
+def test_wire_adapter_requires_provenance_not_a_headline_suffix():
+    from shadow_editorial import priority
+    s=row('relay',NEWS+'|FJ',provider='telegram_channels',source_kind='telegram_post',
+          original_publisher='Telegram @fixture',url='https://t.me/fixture/1')
+    assert priority(Input(s,STAMP))==1
+    assert priority(Input(replace(s,original_publisher=''),STAMP))==2
+    assert priority(Input(replace(s,url='https://t.me.example.org/fixture/1'),STAMP))==2
+
+
+@pytest.mark.parametrize('provider',['yahoo_priority','telegram_channels'])
+@pytest.mark.parametrize('title',['Cedar reports quarterly earnings of $5 per share, up from $4 a year ago',
+                                  'Cedar reports quarterly revenue of $5 billion versus $4 billion a year ago'])
+def test_current_result_with_comparison(provider,title):
+    s=row(title=title,provider=provider,source_kind='issuer_release')
+    assert run(Input(s,STAMP,event_at=STAMP))[0]
+
+
+@pytest.mark.parametrize('topic',['market_news','stock_news'])
+def test_watch_metadata_not_exemption(topic):
+    s=row(title='Court approves $25 million settlement: How to file a claim',
+          watched=(('CDR','Cedar'),),topic=topic)
+    assert not run(Input(s,STAMP))[0]
+
+
+def test_older_action_vs_comparison():
+    from shadow_editorial import classify
+    assert classify(row(title='Cedar reported quarterly results a year ago'))['category']=='retrospective'
+    assert not classify(row(title='Cedar reported quarterly earnings of $5 vs $2 a year ago'))['category']
