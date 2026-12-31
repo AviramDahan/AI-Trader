@@ -192,8 +192,14 @@ def proposals(inputs, *, cutoff, as_of, receipts=(), budget=MAX_RECHECKS, compar
             continue
         reasons.pop(s.key, None)
         for fact in facts:
-            # Session is a comparison boundary only, never an inferred event date.
-            anchor = ('release', item.release) if item.release else ('window', instant(cutoff).isoformat())
+            # A weekly series has one release per Eastern publication day.
+            # This is a comparison key, never an inferred reference week.
+            if fact.subject[0] == 'weekly_claims':
+                from zoneinfo import ZoneInfo
+                pub = instant(item.sample.published).astimezone(ZoneInfo('America/New_York'))
+                anchor = ('claims_day', pub.date().isoformat())
+            else:
+                anchor = ('release', item.release) if item.release else ('window', instant(cutoff).isoformat())
             groups[(anchor, fact.subject)].append(fact)
 
     result = {k: v for k, v in old.items() if k not in prior}

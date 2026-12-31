@@ -77,3 +77,16 @@ def test_output(monkeypatch, title):
 def test_equity(monkeypatch, title):
     monkeypatch.setattr('news_macro_routing.enabled', lambda: True)
     assert _route({'title': title}, 'market_news', title) == 'market_news'
+
+
+def test_rolling_cutoff_does_not_reset_receipts():
+    _, rows = extract()
+    first, _ = proposals(rows, cutoff='2026-07-01T12:29:30Z', as_of=NOW.isoformat())
+    assert len(first) == 2
+    for day in ('01', '08'):
+        stamp = f'2026-07-{day}T12:31:00Z'
+        line = 'US INITIAL JOBLESS CLAIMS ACTUAL 223K (FORECAST 200K, PREVIOUS 221K) $MACRO|FJ'
+        wire = Input(Sample('w', 'fixture', line, published=stamp), stamp)
+        next_batch, _ = proposals([wire], cutoff=f'2026-07-{day}T12:29:40Z',
+                                  as_of=f'2026-07-{day}T12:31:10Z', receipts=first)
+        assert len(next_batch) == int(day == '08')
